@@ -1,0 +1,19 @@
+name: PR 885 gate dry run
+on:
+  push:
+    branches: [ci/727-pr-gate-dry-run]
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Run upstream dry run
+        run: |
+          echo "Official gate script blob: $(git hash-object .github/scripts/pr_gate.py)"
+          test "$(git hash-object .github/scripts/pr_gate.py)" = "fc2886d0ef8e80e5be0b6826568b12c1492dca34"
+          GITHUB_REPOSITORY=danieldaeschle/rusty-teams python3 .github/scripts/pr_gate.py --dry-run 885
