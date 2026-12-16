@@ -1,0 +1,82 @@
+name: French localization validation
+on:
+  push:
+    branches:
+      - ci/727-localization-validation
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  visual:
+    name: French UI demo and layout
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CC: clang-21
+      CXX: clang++-21
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang-21
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-linux
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+      - name: Formatting check
+        continue-on-error: true
+        run: cargo fmt --check
+      - name: Install headless demo dependencies
+        run: |
+          sudo apt-get install -y xvfb xdotool xclip imagemagick mesa-vulkan-drivers locales
+          sudo locale-gen fr_FR.UTF-8
+      - name: Build exact PR code
+        run: cargo build -p app
+      - name: French demo screenshots
+        env:
+          LANG: fr_FR.UTF-8
+          LC_ALL: fr_FR.UTF-8
+        run: |
+          mkdir -p screenshots
+          scripts/headless-shot.sh screenshots/french-main.png --window 1280x800
+          scripts/headless-shot.sh screenshots/french-settings.png --window 1280x800 -- "mousemove 500 350" "key ctrl+comma"
+          scripts/headless-shot.sh screenshots/french-settings-narrow.png --window 960x640 -- "mousemove 400 300" "key ctrl+comma"
+          scripts/headless-shot.sh screenshots/french-shortcuts.png --window 1280x800 -- "mousemove 500 350" "key ctrl+period"
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: french-demo-screenshots
+          path: screenshots/
+          if-no-files-found: warn
+      - name: Run existing settings layout test explicitly in French
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("crates/app/src/layout_guard.rs")
+          old = "fn settings_dialog_keeps_its_inset_at_every_size(cx: &mut TestAppContext) {"
+          new = old + '\n        let _locale = crate::i18n::locale_test_lock();\n        app_base::ui_locale::apply_locale("fr");'
+          text = p.read_text()
+          assert text.count(old) == 1
+          p.write_text(text.replace(old, new))
+          PY
+          cargo test -p app layout_guard::frames::settings_dialog_keeps_its_inset_at_every_size -- --nocapture
+
+  macos:
+    name: macOS check and loaded org tests
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-run
+      - run: cargo check -p app --all-targets
+      - run: cargo test -p app loaded_orgs
