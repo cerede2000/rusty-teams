@@ -308,7 +308,10 @@ mod tests {
         let item = child_version(body.clone(), &parent).unwrap();
         assert!(item.can_replace());
         let request = guarded_item_request(&parent, &item, Method::Delete, None).unwrap();
-        assert_eq!(request.headers, vec![("If-Match".to_owned(), "version".to_owned())]);
+        assert_eq!(
+            request.headers,
+            vec![("If-Match".to_owned(), "version".to_owned())]
+        );
         assert!(request.url.ends_with("/drives/drive/items/item"));
         body["parentReference"]["id"] = json!("elsewhere");
         assert!(child_version(body.clone(), &parent).is_err());

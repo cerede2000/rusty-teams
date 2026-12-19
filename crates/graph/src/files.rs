@@ -668,7 +668,10 @@ mod tests {
         let item: crate::LibraryConflict = serde_json::from_value(body.clone()).unwrap();
         let request = super::library_replace_request(&folder, &item).unwrap();
         assert!(request.url.ends_with("/items/existing/createUploadSession"));
-        assert_eq!(request.headers, vec![("If-Match".to_owned(), "version".to_owned())]);
+        assert_eq!(
+            request.headers,
+            vec![("If-Match".to_owned(), "version".to_owned())]
+        );
         assert_eq!(
             request.body.unwrap()["item"]["@microsoft.graph.conflictBehavior"],
             "replace"
