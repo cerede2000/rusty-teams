@@ -1,0 +1,131 @@
+name: Windows channel library actions validation
+on:
+  push:
+    branches: [ci/1127-channel-library-actions-windows]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: library-actions-windows
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.100.1
+  SOURCE_SHA: fe56cfdcf92c78e8bec36a7a20133d0ed8b6bbfc
+jobs:
+  format:
+    name: Rust formatting
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - name: Formatting (head and exact upstream baseline)
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
+          BASE_SHA: ebb5d844285efaf81a0deab72da59c353750ce4b
+        run: |
+          head_rc=0
+          cargo fmt -- --check > "$RUNNER_TEMP/head-fmt.txt" 2>&1 || head_rc=$?
+          cat "$RUNNER_TEMP/head-fmt.txt"
+          if [[ "$head_rc" == 0 ]]; then
+            echo "Full workspace formatting passed"
+            exit 0
+          fi
+          git fetch --depth=1 origin "$BASE_SHA"
+          git checkout --detach "$BASE_SHA"
+          base_rc=0
+          cargo fmt -- --check > "$RUNNER_TEMP/base-fmt.txt" 2>&1 || base_rc=$?
+          git checkout --detach "$SOURCE_SHA"
+          cat "$RUNNER_TEMP/base-fmt.txt"
+          # Do not let a pre-existing, identical upstream formatting failure prevent the Windows trial.
+          # Fail on any new difference, mismatched exit code, or unexpected tool failure.
+          if [[ "$head_rc" != 1 || "$base_rc" != 1 ]]; then
+            echo "::error::Formatting failed outside the expected upstream baseline"
+            exit 1
+          fi
+          if diff -u "$RUNNER_TEMP/base-fmt.txt" "$RUNNER_TEMP/head-fmt.txt"; then
+            echo "::warning::Full workspace formatting fails identically on upstream and feature; no new rustfmt violations"
+            exit 0
+          fi
+          # Only produce a candidate for changed Rust paths. Never publish or apply it automatically.
+          mkdir -p format-evidence
+          git rev-parse HEAD > format-evidence/SOURCE-COMMIT.txt
+          mapfile -t changed < <(git diff --name-only "$BASE_SHA" "$SOURCE_SHA" -- '*.rs')
+          cargo fmt
+          git diff --binary -- "${changed[@]}" > format-evidence/rustfmt.patch
+          cat format-evidence/rustfmt.patch
+          exit 1
+      - name: Save formatting candidate for review
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: library-actions-format-candidate
+          path: format-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+  test:
+    needs: format
+    name: Windows workspace tests
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: library-actions-test
+      - uses: ./.github/actions/setup-windows
+      - name: Workspace tests
+        run: cargo test --workspace --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
+  build:
+    needs: format
+    name: Windows x64 release binary
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: library-actions-release
+      - uses: ./.github/actions/setup-windows
+      - name: Build
+        run: cargo build -p app --release --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
+      - name: Package exact source revision and checksum
+        run: |
+          mkdir -p validation-artifact
+          cp target/release/teams.exe validation-artifact/
+          git rev-parse HEAD > validation-artifact/SOURCE-COMMIT.txt
+          cd validation-artifact
+          sha256sum teams.exe > SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rusty-teams-library-actions-windows-amd64
+          path: validation-artifact/
+          if-no-files-found: error
+          retention-days: 14
