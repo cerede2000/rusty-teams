@@ -493,15 +493,15 @@ impl Graph {
                         Some(json!({"parentReference": parent_ref})),
                     )
                     .await?;
-                let monitor = answer.body["location"].as_str().filter(|url| {
-                    use session::trusted_url::{HostRule, is_trusted_https_url};
-                    is_trusted_https_url(url, &[
-                        HostRule::Domain("sharepoint.com"),
-                        HostRule::Domain("onedrive.com"),
-                        HostRule::Domain("microsoft.com"),
-                        HostRule::Domain("1drv.com"),
-                    ])
-                }).ok_or_else(|| Error::Upload("copy was submitted but its completion cannot be verified; refresh the destination".into()))?;
+                let monitor = answer.body["location"]
+                    .as_str()
+                    .and_then(session::trusted_url::copy_monitor_url)
+                    .ok_or_else(|| {
+                        Error::Upload(
+                            "copy was submitted but its completion cannot be verified; refresh the destination"
+                                .into(),
+                        )
+                    })?;
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
                 let copied_id = loop {
                     if tokio::time::Instant::now() >= deadline {
@@ -515,7 +515,7 @@ impl Graph {
                         .send(
                             Request {
                                 anonymous: true,
-                                ..Request::get(monitor)
+                                ..Request::get(monitor.as_str())
                             },
                             &scope,
                         )
