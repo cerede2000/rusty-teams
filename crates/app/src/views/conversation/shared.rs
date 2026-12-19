@@ -584,7 +584,7 @@ impl ConversationView {
                     self.begin_delete(self.shared.selected_entries(), cx);
                 }
             }
-            SharedCommand::ConfirmDelete => self.confirm_delete(cx),
+            SharedCommand::ConfirmDelete => self.confirm_library_delete(cx),
             SharedCommand::CancelDelete => {
                 self.shared.pending_delete.clear();
                 cx.notify();
@@ -889,7 +889,7 @@ impl ConversationView {
         cx.notify();
     }
 
-    fn confirm_delete(&mut self, cx: &mut Context<Self>) {
+    fn confirm_library_delete(&mut self, cx: &mut Context<Self>) {
         if self.shared.mutation_running || self.shared.upload_batch.is_some() {
             return;
         }
