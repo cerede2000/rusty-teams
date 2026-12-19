@@ -188,6 +188,7 @@ Teams on the web links (opened in a window, not requested by us): `crates/app-st
 | `media*.giphy.com/...` (URL from message or GIF search) | GET | `crates/app-base/src/remote_image.rs`, `crates/graph/src/content.rs` | GIF display | R | no |
 | `{site}/_api/v2.1/shares/{shareId}/driveItem`, `/drives/{d}/items/{i}/listItem`, `/media/transcripts`, `/media/transcripts/{t}/streamContent`, `DELETE /items/{i}` | GET, DELETE | `crates/chatsvc/src/recap.rs`, `crates/chatsvc/src/transcripts.rs` | recording item, expiry, transcripts, delete recording | R/W | partly - Graph `/shares`, listItem, `/onlineMeetings/{id}/transcripts` (vtt only, meeting-scoped), `DELETE /drives/{d}/items/{i}` |
 | pre-authenticated `downloadUrl` / `uploadUrl` (`*.sharepoint.com`, issued by Graph) | GET, PUT, DELETE | `crates/graph/src/files.rs` | file download, chunked upload | R/W | already Graph-issued; chunk PUT is the documented protocol |
+| Graph-issued `Location` for an async driveItem copy (HTTPS; `sharepoint.com`, `onedrive.com`, `microsoft.com`, `1drv.com` host families) | GET | `crates/session/src/trusted_url.rs` (`copy_monitor_url`), `crates/graph/src/library.rs` | poll the service-issued copy monitor without a bearer token; confirm the destination item by ID | R | already Graph-issued; [documented async copy protocol](https://learn.microsoft.com/en-us/graph/api/driveitem-copy) |
 
 ## Local (not Microsoft)
 
