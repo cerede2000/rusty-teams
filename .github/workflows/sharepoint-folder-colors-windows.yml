@@ -11,10 +11,28 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 1d30e294bc3072c45a4f490f45faa3c4df6764bc
+  SOURCE_SHA: d02d103e30cdf51946ed4d967fec6360b1ea61ae
 jobs:
+  format:
+    name: Rust formatting
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - name: Formatting
+        run: cargo fmt -- --check
   test:
-    name: Windows format and tests
+    needs: format
+    name: Windows workspace tests
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -32,12 +50,10 @@ jobs:
         with:
           key: folder-colors-test
       - uses: ./.github/actions/setup-windows
-      - name: Formatting
-        run: cargo fmt -- --check
       - name: Workspace tests
-        if: ${{ !cancelled() }}
         run: cargo test --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
   build:
+    needs: format
     name: Windows x64 release binary
     runs-on: windows-latest
     timeout-minutes: 90
