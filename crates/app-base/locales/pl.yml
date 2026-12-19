@@ -2549,6 +2549,7 @@ share_bar:
   keep_visible: "Zostaw pasek widoczny"
   unpin: "Odepnij pasek"
 shared_tab:
+  upload_files: "Przekaż pliki"
   upload_folder: "Przekaż folder"
   upload_remaining: "Przygotowywanie transferu — pozostało: %{count}"
   upload_progress: "Przekazywanie: %{percent}% · %{sent} / %{total} · %{speed}/s · pozostało: %{count}"

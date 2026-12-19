@@ -2549,6 +2549,7 @@ share_bar:
   keep_visible: "保持工具列顯示"
   unpin: "取消釘選工具列"
 shared_tab:
+  upload_files: "上傳檔案"
   upload_folder: "上傳資料夾"
   upload_remaining: "準備傳輸中 — 剩餘 %{count} 項"
   upload_progress: "上傳：%{percent}% · %{sent} / %{total} · %{speed}/秒 · 剩餘 %{count} 項"

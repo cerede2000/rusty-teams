@@ -2436,6 +2436,7 @@ share_bar:
   keep_visible: "バーを常に表示"
   unpin: "バーのピン留めを外す"
 shared_tab:
+  upload_files: "ファイルをアップロード"
   upload_folder: "フォルダーをアップロード"
   upload_remaining: "転送を準備中 — 残り %{count} 件"
   upload_progress: "アップロード: %{percent}% · %{sent} / %{total} · %{speed}/秒 · 残り %{count} 件"

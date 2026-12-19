@@ -122,11 +122,58 @@ pub(super) fn scan_upload_tree(
     Ok((tasks, skipped, details))
 }
 
+/// A drop can contain both files and directories. Use the same recursive planner as
+/// the folder chooser before starting any upload; a directory is never a File task.
+pub(super) fn scan_upload_paths(
+    paths: &[PathBuf],
+) -> Result<(VecDeque<UploadTask>, usize, Vec<String>), &'static str> {
+    if paths.len() > MAX_TREE_ENTRIES {
+        return Err("entry-limit");
+    }
+    let mut tasks = VecDeque::new();
+    let mut skipped = 0;
+    let mut details = Vec::new();
+    let mut folder_names = BTreeSet::new();
+    for path in paths {
+        if tasks.len() + skipped >= MAX_TREE_ENTRIES {
+            return Err("entry-limit");
+        }
+        if !regular_local_path(path) {
+            skipped += 1;
+            if details.len() < 5 {
+                details.push(display_name(path));
+            }
+        } else if path.is_dir() {
+            // Different selected roots must not share a remote parent-map key.
+            let name = path.file_name().ok_or("invalid-folder-root")?;
+            if !folder_names.insert(name.to_string_lossy().to_lowercase()) {
+                return Err("duplicate-folder-root");
+            }
+            let (mut tree, tree_skipped, tree_details) =
+                scan_upload_tree(path).map_err(|_| "tree-unreadable-or-limit")?;
+            if tasks.len() + skipped + tree.len() + tree_skipped > MAX_TREE_ENTRIES {
+                return Err("entry-limit");
+            }
+            tasks.append(&mut tree);
+            skipped += tree_skipped;
+            let remaining_details = 5usize.saturating_sub(details.len());
+            details.extend(tree_details.into_iter().take(remaining_details));
+        } else {
+            tasks.push_back(UploadTask::File {
+                path: path.clone(),
+                parent: PathBuf::new(),
+                root: None,
+            });
+        }
+    }
+    Ok((tasks, skipped, details))
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
     use super::safe_upload_file;
-    use super::{UploadTask, scan_upload_tree};
+    use super::{MAX_TREE_ENTRIES, UploadTask, scan_upload_paths, scan_upload_tree};
     #[cfg(unix)]
     #[test]
     fn upload_scan_and_download_path_check_do_not_follow_links() {
@@ -150,7 +197,77 @@ mod tests {
             Some(&root)
         ));
         assert!(!safe_upload_file(&root.join("link/nested"), Some(&root)));
+        let (tasks, skipped, _) = scan_upload_paths(&[root.join("link")]).unwrap();
+        assert!(tasks.is_empty());
+        assert_eq!(skipped, 1);
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn dropped_paths_plan_files_and_folders_before_upload() {
+        let path = std::env::temp_dir().join(format!(
+            "rusty-library-drop-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let folder = path.join("folder");
+        let file = path.join("standalone.txt");
+        std::fs::create_dir_all(folder.join("nested/empty")).unwrap();
+        std::fs::write(folder.join("nested/file.txt"), b"demo").unwrap();
+        std::fs::write(&file, b"demo").unwrap();
+        let missing = path.join("missing");
+        let (tasks, skipped, details) =
+            scan_upload_paths(&[file.clone(), folder.clone(), missing]).unwrap();
+        assert_eq!(tasks.len(), 5);
+        assert_eq!(skipped, 1);
+        assert_eq!(details.len(), 1);
+        assert!(matches!(
+            tasks.front(),
+            Some(UploadTask::File { path, parent, root: None })
+                if path == &file && parent.as_os_str().is_empty()
+        ));
+        assert!(matches!(
+            tasks.get(1),
+            Some(UploadTask::Folder { path, relative, root })
+                if path == &folder && relative.ends_with("folder") && root == &folder
+        ));
+        assert!(tasks.iter().any(|task| matches!(
+            task,
+            UploadTask::File { parent, root: Some(root), .. }
+                if parent.ends_with("folder/nested") && root == &folder
+        )));
+        assert!(tasks.iter().any(|task| matches!(
+            task,
+            UploadTask::Folder { relative, .. } if relative.ends_with("nested/empty")
+        )));
+        assert!(!tasks.iter().any(|task| matches!(
+            task, UploadTask::File { path, .. } if path == &folder
+        )));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn dropped_paths_reject_ambiguous_folder_roots() {
+        let path = std::env::temp_dir().join(format!(
+            "rusty-library-drop-duplicates-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let first = path.join("first/folder");
+        let second = path.join("second/Folder");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        assert!(matches!(
+            scan_upload_paths(&[first, second]),
+            Err("duplicate-folder-root")
+        ));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn dropped_paths_reject_oversized_selections_before_scanning() {
+        let paths = vec![std::path::PathBuf::new(); MAX_TREE_ENTRIES + 1];
+        assert!(matches!(scan_upload_paths(&paths), Err("entry-limit")));
     }
 
     #[test]
@@ -232,7 +349,7 @@ impl ConversationView {
         cx: &mut Context<Self>,
     ) {
         if entries.is_empty()
-            || self.shared.upload_batch.is_some()
+            || self.shared.upload_busy()
             || self.shared.mutation_running
             || self.shared.transfer_picker.is_some()
         {
@@ -894,7 +1011,7 @@ impl ConversationView {
     pub(super) fn pick_bulk_download(&mut self, entries: Vec<DriveEntry>, cx: &mut Context<Self>) {
         if entries.is_empty()
             || self.shared.mutation_running
-            || self.shared.upload_batch.is_some()
+            || self.shared.upload_busy()
             || self.shared.transfer_picker.is_some()
         {
             return;
@@ -918,7 +1035,7 @@ impl ConversationView {
                     || !this.shared_active()
                     || this.shared.scope != SharedScope::Library
                     || this.shared.mutation_running
-                    || this.shared.upload_batch.is_some()
+                    || this.shared.upload_busy()
                     || this.shared.transfer_picker.is_some()
                 {
                     return;

@@ -2549,6 +2549,7 @@ share_bar:
   keep_visible: "Garder la barre visible"
   unpin: "Désépingler la barre"
 shared_tab:
+  upload_files: "Importer des fichiers"
   upload_folder: "Importer un dossier"
   upload_remaining: "Préparation du transfert — %{count} restant(s)"
   upload_progress: "Importation : %{percent}% · %{sent} / %{total} · %{speed}/s · %{count} restant(s)"

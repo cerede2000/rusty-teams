@@ -835,6 +835,7 @@ regional:
     se: Zweden
     us: Verenigde Staten
 shared_tab:
+  upload_files: "Bestanden uploaden"
   upload_folder: "Map uploaden"
   upload_remaining: "Overdracht voorbereiden — %{count} resterend"
   upload_progress: "Uploaden: %{percent}% · %{sent} / %{total} · %{speed}/s · %{count} resterend"

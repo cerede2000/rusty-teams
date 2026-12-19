@@ -33,11 +33,31 @@ use crate::views::shared_tab::{
 };
 
 mod advanced;
-use advanced::{AdvancedOperation, TransferPicker, UploadTask, safe_upload_file, scan_upload_tree};
+use advanced::{
+    AdvancedOperation, TransferPicker, UploadTask, safe_upload_file, scan_upload_paths,
+    scan_upload_tree,
+};
 
 const LIBRARY_KEY: &str = "library";
 const NEW_FOLDER_PLACEHOLDER: &str = "conversation.shared.folder_name";
 const ITEM_SCAN_LIMIT: usize = 5000;
+
+#[derive(Clone, Copy)]
+enum UploadSource {
+    Drop,
+    FilePicker,
+    FolderPicker,
+}
+
+impl UploadSource {
+    fn diagnostic_name(self) -> &'static str {
+        match self {
+            Self::Drop => "drop",
+            Self::FilePicker => "file-picker",
+            Self::FolderPicker => "folder-picker",
+        }
+    }
+}
 
 #[derive(Clone)]
 struct UploadFile {
@@ -102,6 +122,7 @@ pub(super) struct SharedState {
     new_folder_open: bool,
     uploads_running: usize,
     upload_progress: Option<UploadProgress>,
+    upload_scan: Option<Arc<()>>,
     upload_batch: Option<UploadBatch>,
     rename_entry: Option<DriveEntry>,
     pending_delete: Vec<DriveEntry>,
@@ -125,6 +146,7 @@ impl Default for SharedState {
             new_folder_open: false,
             uploads_running: 0,
             upload_progress: None,
+            upload_scan: None,
             upload_batch: None,
             rename_entry: None,
             pending_delete: Vec::new(),
@@ -184,11 +206,16 @@ impl SharedState {
             .collect()
     }
 
+    fn upload_busy(&self) -> bool {
+        self.upload_scan.is_some() || self.upload_batch.is_some()
+    }
+
     fn cancel_folder_actions(&mut self) {
         self.new_folder_open = false;
         self.rename_entry = None;
         self.pending_delete.clear();
         self.upload_batch = None;
+        self.upload_scan = None;
         self.uploads_running = 0;
         self.upload_progress = None;
         self.mutation_running = false;
@@ -533,7 +560,7 @@ impl ConversationView {
                         progress: percent,
                         writable: !state.mode.read_only,
                         busy: self.shared.mutation_running
-                            || self.shared.upload_batch.is_some()
+                            || self.shared.upload_busy()
                             || self.shared.transfer_picker.is_some(),
                         generation: self.shared.generation,
                         status: status.as_deref(),
@@ -569,8 +596,8 @@ impl ConversationView {
                 | SharedCommand::ConfirmDelete
                 | SharedCommand::SubmitName
                 | SharedCommand::ToggleNewFolder
-                | SharedCommand::Upload
-                | SharedCommand::UploadFolder
+                | SharedCommand::Upload(_)
+                | SharedCommand::UploadFolder(_)
                 | SharedCommand::CreateMissingUpload
                 | SharedCommand::Transfer(..)
                 | SharedCommand::TransferSelected(..)
@@ -585,7 +612,7 @@ impl ConversationView {
             return;
         }
         let busy = self.shared.mutation_running
-            || self.shared.upload_batch.is_some()
+            || self.shared.upload_busy()
             || self.shared.transfer_picker.is_some();
         if busy
             && matches!(
@@ -594,8 +621,8 @@ impl ConversationView {
                     | SharedCommand::Delete(..)
                     | SharedCommand::DeleteSelected(_)
                     | SharedCommand::ToggleNewFolder
-                    | SharedCommand::Upload
-                    | SharedCommand::UploadFolder
+                    | SharedCommand::Upload(_)
+                    | SharedCommand::UploadFolder(_)
                     | SharedCommand::Transfer(..)
                     | SharedCommand::TransferSelected(..)
                     | SharedCommand::Retry
@@ -614,7 +641,7 @@ impl ConversationView {
                     self.shared.cancel_folder_actions();
                     self.refresh_shared_items(cx);
                 } else if self.channel_id().is_some()
-                    && self.shared.upload_batch.is_none()
+                    && !self.shared.upload_busy()
                     && !self.shared.mutation_running
                 {
                     self.load_library(cx);
@@ -779,8 +806,16 @@ impl ConversationView {
                 self.load_library(cx);
             }
             SharedCommand::ToggleNewFolder => self.toggle_new_folder(window, cx),
-            SharedCommand::Upload => self.pick_upload(cx),
-            SharedCommand::UploadFolder => self.pick_upload_folder(cx),
+            SharedCommand::Upload(generation) => {
+                if self.shared.generation == generation {
+                    self.pick_upload(UploadSource::FilePicker, cx);
+                }
+            }
+            SharedCommand::UploadFolder(generation) => {
+                if self.shared.generation == generation {
+                    self.pick_upload(UploadSource::FolderPicker, cx);
+                }
+            }
             SharedCommand::OpenSharePoint => {
                 if let Some(path) = &self.shared.path {
                     app_base::open_link::open_url(cx, path.current_web_url());
@@ -989,7 +1024,7 @@ impl ConversationView {
             || self.pane != ChannelPane::Shared
             || self.shared.scope != SharedScope::Library
             || self.channel_id().is_none()
-            || self.shared.upload_batch.is_some()
+            || self.shared.upload_busy()
             || self.shared.mutation_running
         {
             return;
@@ -1062,7 +1097,7 @@ impl ConversationView {
     }
 
     fn confirm_library_delete(&mut self, cx: &mut Context<Self>) {
-        if self.shared.mutation_running || self.shared.upload_batch.is_some() {
+        if self.shared.mutation_running || self.shared.upload_busy() {
             return;
         }
         let entries = std::mem::take(&mut self.shared.pending_delete);
@@ -1212,19 +1247,20 @@ impl ConversationView {
         }
     }
 
-    fn pick_upload(&mut self, cx: &mut Context<Self>) {
+    fn pick_upload(&mut self, source: UploadSource, cx: &mut Context<Self>) {
         let generation = self.shared.generation;
+        let folder_picker = matches!(source, UploadSource::FolderPicker);
         let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
+            files: !folder_picker,
+            directories: folder_picker,
+            multiple: !folder_picker,
             prompt: None,
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 this.update(cx, |this, cx| {
                     if this.shared.generation == generation && this.shared_active() {
-                        this.upload_paths(paths, cx);
+                        this.start_upload_scan(paths, source, cx);
                     }
                 })
                 .ok();
@@ -1233,34 +1269,92 @@ impl ConversationView {
         .detach();
     }
 
-    fn pick_upload_folder(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn upload_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.start_upload_scan(paths, UploadSource::Drop, cx);
+    }
+
+    fn start_upload_scan(
+        &mut self,
+        paths: Vec<PathBuf>,
+        source: UploadSource,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty()
+            || !self.shared_active()
+            || self.shared.scope != SharedScope::Library
+            || self.shared.upload_busy()
+            || self.shared.mutation_running
+            || self.shared.transfer_picker.is_some()
+            || self.app.read(cx).mode.read_only
+            || self.channel_id().is_none()
+        {
+            return;
+        }
         let generation = self.shared.generation;
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: None,
-        });
+        let token = Arc::new(());
+        self.shared.upload_scan = Some(token.clone());
+        self.shared.uploads_running = paths.len();
+        let source_name = source.diagnostic_name();
+        log::info!(
+            "library action=upload-scan source={source_name} start selected={}",
+            paths.len()
+        );
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else {
-                return;
-            };
-            let Some(root) = paths.into_iter().next() else {
-                return;
-            };
+            let started = Instant::now();
             let result = cx
                 .background_executor()
-                .spawn(async move { scan_upload_tree(&root) })
+                .spawn(async move {
+                    if matches!(source, UploadSource::FolderPicker) {
+                        let root = paths.first().ok_or("no-eligible-items")?;
+                        scan_upload_tree(root).map_err(|_| "tree-unreadable-or-limit")
+                    } else {
+                        scan_upload_paths(&paths)
+                    }
+                })
                 .await;
             this.update(cx, |this, cx| {
-                if this.shared.generation != generation || !this.shared_active() {
+                if !this
+                    .shared
+                    .upload_scan
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, &token))
+                {
                     return;
                 }
+                this.shared.upload_scan = None;
+                this.shared.uploads_running = 0;
+                cx.notify();
+                if this.shared.generation != generation
+                    || !this.shared_active()
+                    || this.shared.scope != SharedScope::Library
+                    || this.shared.upload_busy()
+                    || this.shared.mutation_running
+                    || this.shared.transfer_picker.is_some()
+                    || this.app.read(cx).mode.read_only
+                {
+                    return;
+                }
+                let elapsed = started.elapsed().as_millis();
                 match result {
-                    Ok((tasks, skipped, details)) => {
-                        this.begin_upload_batch(tasks, skipped, details, cx)
+                    Ok((tasks, skipped, details)) if !tasks.is_empty() => {
+                        let folders = tasks
+                            .iter()
+                            .filter(|task| matches!(task, UploadTask::Folder { .. }))
+                            .count();
+                        log::info!(
+                            "library action=upload-scan source={source_name} result=ok folders={folders} files={} skipped={skipped} elapsed_ms={elapsed}",
+                            tasks.len() - folders
+                        );
+                        this.begin_upload_batch(tasks, skipped, details, cx);
                     }
-                    Err(()) => {
+                    Ok(_) => {
+                        log::info!("library action=upload-scan source={source_name} result=failed reason=no-eligible-items elapsed_ms={elapsed}");
+                        this.notice = Some(tr("shared_tab.upload_tree_failed"));
+                        cx.notify();
+                    }
+                    Err(reason) => {
+                        log::info!("library action=upload-scan source={source_name} result=failed reason={reason} elapsed_ms={elapsed}");
                         this.notice = Some(tr("shared_tab.upload_tree_failed"));
                         cx.notify();
                     }
@@ -1269,18 +1363,6 @@ impl ConversationView {
             .ok();
         })
         .detach();
-    }
-
-    pub(super) fn upload_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let tasks = paths
-            .into_iter()
-            .map(|path| UploadTask::File {
-                path,
-                parent: PathBuf::new(),
-                root: None,
-            })
-            .collect();
-        self.begin_upload_batch(tasks, 0, Vec::new(), cx);
     }
 
     fn begin_upload_batch(
@@ -1292,7 +1374,7 @@ impl ConversationView {
     ) {
         if tasks.is_empty()
             || !self.shared_active()
-            || self.shared.upload_batch.is_some()
+            || self.shared.upload_busy()
             || self.shared.mutation_running
             || self.shared.transfer_picker.is_some()
             || self.app.read(cx).mode.read_only
@@ -1813,6 +1895,18 @@ mod tests {
         assert!(state.pending_delete.is_empty());
         assert!(state.rename_entry.is_none());
         assert!(state.upload_batch.is_none());
+    }
+
+    #[test]
+    fn cancelling_folder_actions_invalidates_an_upload_scan() {
+        let mut state = library();
+        state.upload_scan = Some(std::sync::Arc::new(()));
+        state.uploads_running = 1;
+        assert!(state.upload_busy());
+        state.cancel_folder_actions();
+        assert!(state.upload_scan.is_none());
+        assert_eq!(state.uploads_running, 0);
+        assert!(!state.upload_busy());
     }
 
     #[test]

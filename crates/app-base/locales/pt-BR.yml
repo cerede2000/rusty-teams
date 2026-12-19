@@ -866,6 +866,7 @@ text_viewer:
   cant_preview: Não é possível visualizar este arquivo.
   failed: "Não foi possível carregar o arquivo: %{detail}"
 shared_tab:
+  upload_files: "Carregar arquivos"
   upload_folder: "Carregar pasta"
   upload_remaining: "Preparando transferência — %{count} restantes"
   upload_progress: "Carregando: %{percent}% · %{sent} / %{total} · %{speed}/s · %{count} restantes"

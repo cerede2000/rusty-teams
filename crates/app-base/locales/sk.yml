@@ -2549,6 +2549,7 @@ share_bar:
   keep_visible: "Ponechať panel viditeľný"
   unpin: "Odopnúť panel"
 shared_tab:
+  upload_files: "Nahrať súbory"
   upload_folder: "Nahrať priečinok"
   upload_remaining: "Príprava prenosu — zostáva %{count}"
   upload_progress: "Nahrávanie: %{percent}% · %{sent} / %{total} · %{speed}/s · zostáva %{count}"

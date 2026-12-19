@@ -10,7 +10,7 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     h_flex,
     input::{Input, InputState},
-    menu::{ContextMenuExt as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -78,8 +78,8 @@ pub enum SharedCommand {
     CancelUpload,
     Retry,
     ToggleNewFolder,
-    Upload,
-    UploadFolder,
+    Upload(u64),
+    UploadFolder(u64),
     OpenSharePoint,
     OpenItem(usize),
     JumpToPost(usize),
@@ -205,6 +205,31 @@ fn tool_button(
         .icon(glyph)
         .label(label)
         .on_click(move |_, window, cx| run(command, window, cx))
+}
+
+fn upload_menu(generation: u64, run: &SharedRun) -> impl IntoElement {
+    let run = run.clone();
+    Button::new("library-upload")
+        .ghost()
+        .compact()
+        .icon(IconName::Upload)
+        .label(tr("common.upload"))
+        .dropdown_menu(move |menu, _, _| {
+            let files = run.clone();
+            let folder = run.clone();
+            menu.item(
+                PopupMenuItem::new(tr("shared_tab.upload_files"))
+                    .icon(menu_icon(IconName::Upload))
+                    .on_click(move |_, window, cx| files(SharedCommand::Upload(generation), window, cx)),
+            )
+            .item(
+                PopupMenuItem::new(tr("shared_tab.upload_folder"))
+                    .icon(menu_icon(IconName::Folder))
+                    .on_click(move |_, window, cx| {
+                        folder(SharedCommand::UploadFolder(generation), window, cx)
+                    }),
+            )
+        })
 }
 
 fn header(
@@ -810,19 +835,7 @@ pub fn render_library(mut view: LibraryView, run: &SharedRun) -> AnyElement {
                         SharedCommand::ToggleNewFolder,
                         run,
                     ))
-                    .child(tool_button(
-                        "library-upload",
-                        tr("common.upload"),
-                        IconName::Upload,
-                        SharedCommand::Upload,
-                        run,
-                    ))
-                    .child(action_button(
-                        "library-upload-folder",
-                        tr("shared_tab.upload_folder"),
-                        SharedCommand::UploadFolder,
-                        run,
-                    ))
+                    .child(upload_menu(view.generation, run))
             })
             .child(
                 action_button(

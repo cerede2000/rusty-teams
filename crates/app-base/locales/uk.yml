@@ -2549,6 +2549,7 @@ share_bar:
   keep_visible: "Завжди показувати панель"
   unpin: "Відкріпити панель"
 shared_tab:
+  upload_files: "Передати файли"
   upload_folder: "Передати папку"
   upload_remaining: "Підготовка передавання — залишилося %{count}"
   upload_progress: "Передавання: %{percent}% · %{sent} / %{total} · %{speed}/с · залишилося %{count}"

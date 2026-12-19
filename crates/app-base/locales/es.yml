@@ -835,6 +835,7 @@ regional:
     se: Suecia
     us: Estados Unidos
 shared_tab:
+  upload_files: "Cargar archivos"
   upload_folder: "Cargar carpeta"
   upload_remaining: "Preparando transferencia — quedan %{count}"
   upload_progress: "Carga: %{percent}% · %{sent} / %{total} · %{speed}/s · quedan %{count}"

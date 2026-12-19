@@ -2549,6 +2549,7 @@ share_bar:
   keep_visible: "Leiste sichtbar halten"
   unpin: "Leiste lösen"
 shared_tab:
+  upload_files: "Dateien hochladen"
   upload_folder: "Ordner hochladen"
   upload_remaining: "Übertragung vorbereiten – %{count} verbleibend"
   upload_progress: "Upload: %{percent}% · %{sent} / %{total} · %{speed}/s · %{count} verbleibend"

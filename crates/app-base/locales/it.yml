@@ -2549,6 +2549,7 @@ share_bar:
   keep_visible: Mantieni visibile la barra
   unpin: Non fissare più la barra
 shared_tab:
+  upload_files: "Carica file"
   upload_folder: "Carica cartella"
   upload_remaining: "Preparazione del trasferimento — %{count} rimanenti"
   upload_progress: "Caricamento: %{percent}% · %{sent} / %{total} · %{speed}/s · %{count} rimanenti"

@@ -2549,6 +2549,7 @@ share_bar:
   keep_visible: Çubuğu görünür tut
   unpin: Çubuğun sabitlemesini kaldır
 shared_tab:
+  upload_files: "Dosyaları karşıya yükle"
   upload_folder: "Klasör yükle"
   upload_remaining: "Aktarım hazırlanıyor — %{count} kaldı"
   upload_progress: "Yükleniyor: %{percent}% · %{sent} / %{total} · %{speed}/sn · %{count} kaldı"

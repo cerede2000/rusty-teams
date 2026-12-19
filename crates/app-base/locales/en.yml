@@ -2549,6 +2549,7 @@ share_bar:
   keep_visible: "Keep the bar visible"
   unpin: "Unpin the bar"
 shared_tab:
+  upload_files: "Upload files"
   upload_folder: "Upload folder"
   upload_remaining: "Preparing transfer — %{count} remaining"
   upload_progress: "Uploading: %{percent}% · %{sent} / %{total} · %{speed}/s · %{count} remaining"

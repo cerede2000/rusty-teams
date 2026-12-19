@@ -2549,6 +2549,7 @@ share_bar:
   keep_visible: "도구 모음 고정"
   unpin: "도구 모음을 고정 해제"
 shared_tab:
+  upload_files: "파일 업로드"
   upload_folder: "폴더 업로드"
   upload_remaining: "전송 준비 중 — %{count}개 남음"
   upload_progress: "업로드: %{percent}% · %{sent} / %{total} · %{speed}/초 · %{count}개 남음"
