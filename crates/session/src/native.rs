@@ -750,10 +750,16 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut original, _) = listener.accept().await.unwrap();
             let request = read_request(&mut original).await;
-            let response = format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {base}/different\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let response = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {base}/different\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
             original.write_all(response.as_bytes()).await.unwrap();
             assert!(request.starts_with("POST /original"));
-            assert!(tokio::time::timeout(Duration::from_millis(250), listener.accept()).await.is_err());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(250), listener.accept())
+                    .await
+                    .is_err()
+            );
         });
         let http = NativeHttp::new(Duration::from_secs(5), 1024).unwrap();
         let mut request = Request::with_body(Method::Post, &url, json!({"color": 10}));

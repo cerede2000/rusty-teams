@@ -508,7 +508,11 @@ impl ConversationView {
                     .as_ref()
                     .map(|operation| operation.status.clone())
                     .or(status)
-                    .or_else(|| self.shared.color_running.then(|| tr("shared_tab.color_changing")));
+                    .or_else(|| {
+                        self.shared
+                            .color_running
+                            .then(|| tr("shared_tab.color_changing"))
+                    });
                 let percent = self
                     .shared
                     .advanced_operation
@@ -561,7 +565,11 @@ impl ConversationView {
                             .as_ref()
                             .filter(|_| self.shared.new_folder_open),
                         renaming: self.shared.rename_entry.is_some(),
-                        color_picker: self.shared.color_entry.as_ref().map(|(index, entry)| (*index, entry)),
+                        color_picker: self
+                            .shared
+                            .color_entry
+                            .as_ref()
+                            .map(|(index, entry)| (*index, entry)),
                         delete_confirmation: delete_confirmation.as_deref(),
                         conflict,
                         missing: missing.as_deref(),
@@ -645,7 +653,13 @@ impl ConversationView {
         {
             return;
         }
-        if !matches!(command, SharedCommand::OpenFolderColors(..) | SharedCommand::SetFolderColor(..) | SharedCommand::CancelFolderColors) && self.shared.color_entry.take().is_some() {
+        if !matches!(
+            command,
+            SharedCommand::OpenFolderColors(..)
+                | SharedCommand::SetFolderColor(..)
+                | SharedCommand::CancelFolderColors
+        ) && self.shared.color_entry.take().is_some()
+        {
             cx.notify();
         }
         match command {
@@ -768,7 +782,8 @@ impl ConversationView {
                     && teams_core::folder_color_name(color).is_some()
                     && let Some((selected, entry)) = self.shared.color_entry.as_ref()
                     && *selected == index
-                    && let Some(folder) = self.shared.path.as_ref().map(|path| path.current().clone())
+                    && let Some(folder) =
+                        self.shared.path.as_ref().map(|path| path.current().clone())
                     && entry.is_folder()
                     && entry.id != folder.item_id
                     && entry.drive_id == folder.drive_id
@@ -1227,7 +1242,9 @@ impl ConversationView {
         self.notice = None;
         log::info!("library action=folder-color phase=start color={color} demo={demo}");
         if demo {
-            let changed = self.demo_library.set_folder_color(&folder.item_id, &entry.id, color);
+            let changed = self
+                .demo_library
+                .set_folder_color(&folder.item_id, &entry.id, color);
             log::info!("library action=folder-color phase=verify demo=true confirmed={changed}");
             if !changed {
                 self.notice = Some(tr("shared_tab.color_failed"));
@@ -1245,30 +1262,53 @@ impl ConversationView {
         self.shared.color_running = true;
         let generation = self.shared.generation;
         let receiver = runtime::spawn(async move {
-            let changed = engine.set_library_folder_color(&folder, &entry, color, |phase, status| {
-                log::info!("library action=folder-color phase={phase} status={status:?} elapsed_ms={}", started.elapsed().as_millis());
-            }).await;
+            let changed = engine
+                .set_library_folder_color(&folder, &entry, color, |phase, status| {
+                    log::info!(
+                        "library action=folder-color phase={phase} status={status:?} elapsed_ms={}",
+                        started.elapsed().as_millis()
+                    );
+                })
+                .await;
             if let Err(failure) = changed {
-                log::info!("library action=folder-color phase={} result={} status={:?} elapsed_ms={}",
-                    failure.phase, failure.reason, failure.status, started.elapsed().as_millis());
+                log::info!(
+                    "library action=folder-color phase={} result={} status={:?} elapsed_ms={}",
+                    failure.phase,
+                    failure.reason,
+                    failure.status,
+                    started.elapsed().as_millis()
+                );
                 return Err(failure);
             }
             log::info!("library action=folder-color phase=verify");
             let entries = engine.library_children(&folder).await;
             let verification = match &entries {
-                Ok(items) => match items.iter().find(|item| item.id == entry.id && item.drive_id == entry.drive_id && item.is_folder()) {
+                Ok(items) => match items.iter().find(|item| {
+                    item.id == entry.id && item.drive_id == entry.drive_id && item.is_folder()
+                }) {
                     None => "entry_missing",
                     Some(item) if item.folder_color.is_none() => "metadata_missing",
-                    Some(item) if item.folder_color.as_deref() == teams_core::folder_color_name(color)
-                        || (color == 8 && item.folder_color.as_deref() == Some("grey")) => "confirmed",
+                    Some(item)
+                        if item.folder_color.as_deref() == teams_core::folder_color_name(color)
+                            || (color == 8 && item.folder_color.as_deref() == Some("grey")) =>
+                    {
+                        "confirmed"
+                    }
                     Some(_) => "color_mismatch",
                 },
                 Err(_) => "refresh_failed",
             };
             let confirmed = verification == "confirmed";
             match &entries {
-                Ok(_) => log::info!("library action=folder-color phase=verify result={verification} elapsed_ms={}", started.elapsed().as_millis()),
-                Err(error) => log::info!("library action=folder-color phase=verify result={verification} status={} elapsed_ms={}", library_error_status(error), started.elapsed().as_millis()),
+                Ok(_) => log::info!(
+                    "library action=folder-color phase=verify result={verification} elapsed_ms={}",
+                    started.elapsed().as_millis()
+                ),
+                Err(error) => log::info!(
+                    "library action=folder-color phase=verify result={verification} status={} elapsed_ms={}",
+                    library_error_status(error),
+                    started.elapsed().as_millis()
+                ),
             }
             Ok((entries.ok(), confirmed))
         });
@@ -1293,7 +1333,10 @@ impl ConversationView {
                         }
                     }
                     Ok(Err(failure)) => {
-                        let key = if matches!(failure.reason, "authorization" | "consent_required" | "interaction_required") {
+                        let key = if matches!(
+                            failure.reason,
+                            "authorization" | "consent_required" | "interaction_required"
+                        ) {
                             "shared_tab.color_denied"
                         } else if failure.reason == "unconfirmed" {
                             "shared_tab.color_unconfirmed"
@@ -1311,8 +1354,10 @@ impl ConversationView {
                     }
                 }
                 cx.notify();
-            }).ok();
-        }).detach();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -2050,8 +2095,14 @@ mod tests {
     #[test]
     fn navigation_cancels_the_folder_color_picker() {
         let mut state = library();
-        let Listing::Ready(entries) = &state.listing else { unreachable!() };
-        let (index, entry) = entries.iter().enumerate().find(|(_, entry)| entry.is_folder()).unwrap();
+        let Listing::Ready(entries) = &state.listing else {
+            unreachable!()
+        };
+        let (index, entry) = entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.is_folder())
+            .unwrap();
         state.color_entry = Some((index, entry.clone()));
         state.cancel_folder_actions();
         assert!(state.color_entry.is_none());

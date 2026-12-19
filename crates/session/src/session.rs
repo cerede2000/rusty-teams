@@ -277,9 +277,10 @@ impl Session {
                 trace.set_phase(Phase::RetryWait);
             }
             let unauthorized_first_try = attempt == 0
-                && pending.iter().zip(&answers).any(|(&index, answer)| {
-                    !requests[index].no_retries && answer.status == 401
-                });
+                && pending
+                    .iter()
+                    .zip(&answers)
+                    .any(|(&index, answer)| !requests[index].no_retries && answer.status == 401);
             if unauthorized_first_try {
                 // A CAE-revoked token stays unexpired in the app cache, so only a refresh-token grant replaces it.
                 forced.arm();
@@ -1302,10 +1303,19 @@ mod tests {
     async fn path_writes_are_not_replayed_after_401_or_429() {
         for status in [401, 429] {
             let tab = ScriptedTab::answering(vec![page_result(status, None)]);
-            let session = Session::with_transport(tab.clone(), SessionConfig::default()).await.unwrap();
-            let mut request = Request::with_body(Method::Post, "https://graph.microsoft.com/v1.0/example", json!({}));
+            let session = Session::with_transport(tab.clone(), SessionConfig::default())
+                .await
+                .unwrap();
+            let mut request = Request::with_body(
+                Method::Post,
+                "https://graph.microsoft.com/v1.0/example",
+                json!({}),
+            );
             request.no_retries = true;
-            let response = session.batch(&[request], &Scope::graph("Files.ReadWrite")).await.unwrap();
+            let response = session
+                .batch(&[request], &Scope::graph("Files.ReadWrite"))
+                .await
+                .unwrap();
             assert_eq!(response[0].status, status);
             assert_eq!(tab.expressions().len(), 1);
             assert!(!forced_in(&tab.expressions()[0]));

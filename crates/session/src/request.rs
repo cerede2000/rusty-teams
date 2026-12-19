@@ -361,9 +361,15 @@ mod tests {
     #[test]
     fn exact_endpoint_redirect_policy_reaches_the_page_transport() {
         let mut request = Request::with_body(Method::Post, "u", json!({}));
-        assert_eq!(serde_json::to_value(WireRequest::from(&request)).unwrap()["noRedirects"], false);
+        assert_eq!(
+            serde_json::to_value(WireRequest::from(&request)).unwrap()["noRedirects"],
+            false
+        );
         request.no_redirects = true;
-        assert_eq!(serde_json::to_value(WireRequest::from(&request)).unwrap()["noRedirects"], true);
+        assert_eq!(
+            serde_json::to_value(WireRequest::from(&request)).unwrap()["noRedirects"],
+            true
+        );
     }
 
     #[test]

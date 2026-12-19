@@ -202,7 +202,9 @@ impl DemoLibrary {
             return false;
         };
         let Some(entry) = self.children.get_mut(parent_id).and_then(|entries| {
-            entries.iter_mut().find(|entry| entry.id == item_id && entry.is_folder())
+            entries
+                .iter_mut()
+                .find(|entry| entry.id == item_id && entry.is_folder())
         }) else {
             return false;
         };
@@ -365,10 +367,27 @@ mod tests {
         assert!(!library.set_folder_color(&root.id, &folder.id, 16));
         assert!(library.set_folder_color(&root.id, &folder.id, 10));
         let changed = library.children(&root.id);
-        assert_eq!(changed.iter().find(|entry| entry.id == folder.id).unwrap().folder_color.as_deref(), Some("lightOrange"));
+        assert_eq!(
+            changed
+                .iter()
+                .find(|entry| entry.id == folder.id)
+                .unwrap()
+                .folder_color
+                .as_deref(),
+            Some("lightOrange")
+        );
         assert_eq!(changed.iter().find(|entry| entry.id == file.id), Some(file));
         assert!(library.set_folder_color(&root.id, &folder.id, 0));
-        assert_eq!(library.children(&root.id).iter().find(|entry| entry.id == folder.id).unwrap().folder_color.as_deref(), Some("yellow"));
+        assert_eq!(
+            library
+                .children(&root.id)
+                .iter()
+                .find(|entry| entry.id == folder.id)
+                .unwrap()
+                .folder_color
+                .as_deref(),
+            Some("yellow")
+        );
     }
 
     #[test]

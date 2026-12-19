@@ -1,6 +1,6 @@
 use graph::{
-    DriveEntry, DriveFolder, FolderColorFailure, LibraryConflict, LibraryTransfer, LibraryUpload, LibraryUploadEvent,
-    UploadDestination, UploadedFile,
+    DriveEntry, DriveFolder, FolderColorFailure, LibraryConflict, LibraryTransfer, LibraryUpload,
+    LibraryUploadEvent, UploadDestination, UploadedFile,
 };
 
 use crate::engine::{Conversation, SyncEngine};
@@ -81,7 +81,9 @@ impl<R: Remote> SyncEngine<R> {
         color: u8,
         phase: impl Fn(&'static str, Option<u16>) + Send + Sync,
     ) -> std::result::Result<(), FolderColorFailure> {
-        self.remote.set_library_folder_color(parent, entry, color, &phase).await
+        self.remote
+            .set_library_folder_color(parent, entry, color, &phase)
+            .await
     }
 
     pub async fn delete_library_item(
