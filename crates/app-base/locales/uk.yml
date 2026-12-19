@@ -299,6 +299,8 @@ settings:
   appearance:
     color_scheme: Колірна схема
     color_scheme_detail: Кольори для Rusty Teams
+    sharepoint_folder_colors: "Використовувати кольори папок SharePoint"
+    sharepoint_folder_colors_detail: "Відображати кольори, задані в SharePoint, якщо вони доступні, інакше використовувати колір теми"
     theme: Тема
     theme_detail: Тема для Teams
     theme_follow_os: Як в операційній системі

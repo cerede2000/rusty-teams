@@ -19,6 +19,7 @@ pub struct DriveEntry {
     pub modified_at: Option<DateTime<Utc>>,
     pub modified_by: Option<String>,
     pub child_count: Option<u64>,
+    pub folder_color: Option<String>,
     pub download_url: Option<String>,
 }
 
@@ -53,6 +54,7 @@ struct RawEntry {
     last_modified_date_time: Option<DateTime<Utc>>,
     last_modified_by: Option<RawActor>,
     folder: Option<RawFolder>,
+    decorator: Option<serde_json::Value>,
     #[serde(default, rename = "@microsoft.graph.downloadUrl")]
     download_url: Option<String>,
     parent_reference: Option<RawParent>,
@@ -83,6 +85,14 @@ struct RawParent {
     drive_id: Option<String>,
 }
 
+pub(crate) fn folder_icon_color(decorator: &serde_json::Value) -> Option<String> {
+    decorator
+        .get("iconColor")?
+        .as_str()
+        .filter(|color| !color.is_empty())
+        .map(str::to_owned)
+}
+
 impl From<RawEntry> for DriveEntry {
     fn from(raw: RawEntry) -> Self {
         let modified_by = raw.last_modified_by.and_then(|actor| {
@@ -91,6 +101,11 @@ impl From<RawEntry> for DriveEntry {
                 .or(actor.application)
                 .and_then(|identity| identity.display_name)
         });
+        let folder_color = if raw.folder.is_some() {
+            raw.decorator.as_ref().and_then(folder_icon_color)
+        } else {
+            None
+        };
         DriveEntry {
             drive_id: raw
                 .parent_reference
@@ -103,6 +118,7 @@ impl From<RawEntry> for DriveEntry {
             modified_at: raw.last_modified_date_time,
             modified_by,
             child_count: raw.folder.map(|folder| folder.child_count),
+            folder_color,
             download_url: raw.download_url.filter(|url| !url.is_empty()),
         }
     }
@@ -201,6 +217,24 @@ mod tests {
             Some("https://dl.example/plan")
         );
         assert_eq!(file.modified_at, None);
+    }
+
+    #[test]
+    fn folder_colors_are_optional_and_do_not_affect_listing() {
+        let entries = page(json!({"value": [
+            {"id": "red", "name": "Red", "folder": {}, "decorator": {"iconColor": "darkRed"}},
+            {"id": "plain", "name": "Plain", "folder": {}},
+            {"id": "unknown", "name": "Unknown", "folder": {}, "decorator": {"iconColor": "futureColor"}},
+            {"id": "invalid", "name": "Invalid", "folder": {}, "decorator": {"iconColor": 42}},
+            {"id": "null", "name": "Null", "folder": {}, "decorator": null},
+            {"id": "file", "name": "File.pdf", "decorator": {"iconColor": "darkOrange"}}
+        ]})).items;
+        assert_eq!(entries[0].folder_color.as_deref(), Some("darkRed"));
+        assert_eq!(entries[1].folder_color, None);
+        assert_eq!(entries[2].folder_color.as_deref(), Some("futureColor"));
+        assert_eq!(entries[3].folder_color, None);
+        assert_eq!(entries[4].folder_color, None);
+        assert_eq!(entries[5].folder_color, None);
     }
 
     #[test]

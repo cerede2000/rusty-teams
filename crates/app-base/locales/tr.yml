@@ -299,6 +299,8 @@ settings:
   appearance:
     color_scheme: Renk şeması
     color_scheme_detail: Rusty Teams için kullanılacak renkler
+    sharepoint_folder_colors: "SharePoint klasör renklerini kullan"
+    sharepoint_folder_colors_detail: "Varsa SharePoint'te ayarlanan renkleri göster, yoksa tema rengini kullan"
     theme: Tema
     theme_detail: Teams için kullanılacak tema
     theme_follow_os: İşletim sistemi temasını izle

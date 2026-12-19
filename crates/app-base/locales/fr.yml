@@ -299,6 +299,8 @@ settings:
   appearance:
     color_scheme: Jeu de couleurs
     color_scheme_detail: Les couleurs de Rusty Teams
+    sharepoint_folder_colors: "Utiliser les couleurs de dossiers SharePoint"
+    sharepoint_folder_colors_detail: "Afficher les couleurs définies dans SharePoint si disponibles, sinon utiliser la couleur du thème"
     theme: Thème
     theme_detail: Le thème de Teams
     theme_follow_os: "Suivre le thème du système d'exploitation"

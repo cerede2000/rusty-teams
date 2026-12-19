@@ -100,6 +100,12 @@ fn shared_entry(item: &Value) -> Option<DriveEntry> {
         child_count: remote
             .get("folder")
             .map(|folder| folder["childCount"].as_u64().unwrap_or(0)),
+        folder_color: if remote["folder"].is_object() {
+            crate::library::folder_icon_color(&remote["decorator"])
+                .or_else(|| crate::library::folder_icon_color(&item["decorator"]))
+        } else {
+            None
+        },
         download_url: None,
     })
 }
