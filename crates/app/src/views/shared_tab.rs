@@ -625,6 +625,7 @@ fn render_destination(view: DestinationView<'_>, run: &SharedRun) -> AnyElement 
                     ))
                     .w_full()
                     .h(px(ROW_HEIGHT))
+                    .flex_none()
                     .px(px(12.))
                     .gap(px(8.))
                     .items_center()
