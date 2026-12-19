@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: b771359271cf8e62f085d9e7093ae2a86395c182
+  SOURCE_SHA: 341c32cf7a2f37acd03ec35bdd0395cf6fcaf3c2
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -232,6 +232,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/library-demo-upload"
           printf 'Fictional demo content\n' > "$RUNNER_TEMP/library-demo-upload/Rollout-Plan.pdf"
           click_label screenshots/demo-deleted.png "Upload" 350 100 1270 280
+          shot screenshots/demo-upload-menu.png
+          locate screenshots/demo-upload-menu.png "Upload files" 350 100 1270 790 >/dev/null
+          locate screenshots/demo-upload-menu.png "Upload folder" 350 100 1270 790 >/dev/null
+          echo "Unified Upload menu visibly provides both file and folder choices." >> screenshots/UI-CHECKS.txt
+          click_label screenshots/demo-upload-menu.png "Upload files" 350 100 1270 790
           sleep 3
           shot screenshots/demo-upload-picker.png
           xdotool key ctrl+l
@@ -250,9 +255,7 @@ jobs:
           xdotool key Escape
           sleep 1
           shot screenshots/demo-final-library.png
-          if locate screenshots/demo-final-library.png "Upload folder" 350 100 1270 300 >/dev/null; then
-            echo "Folder upload command visible; native chooser and transfer progress require interactive Windows testing." >> screenshots/UI-CHECKS.txt
-          fi
+          echo "Native chooser, drag-and-drop and transfer progress require interactive Windows testing; mixed path planning is covered by workspace tests." >> screenshots/UI-CHECKS.txt
       - name: Upload unmodified demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
