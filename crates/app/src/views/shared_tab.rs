@@ -270,14 +270,11 @@ pub(crate) fn entry_badge(entry: &DriveEntry, use_sharepoint_colors: bool) -> Di
             .items_center()
             .justify_center();
         return match sharepoint_folder_color(entry, use_sharepoint_colors, theme::shade()) {
-            Some(color) => badge
-                .rounded(px(7.))
-                .bg(theme::color(color))
-                .child(icon(
-                    IconName::Folder,
-                    18.,
-                    theme::color(folder_badge_ink(color)),
-                )),
+            Some(color) => badge.rounded(px(7.)).bg(theme::color(color)).child(icon(
+                IconName::Folder,
+                18.,
+                theme::color(folder_badge_ink(color)),
+            )),
             None => badge.child(icon(IconName::Folder, 22., theme::accent_text())),
         };
     }
