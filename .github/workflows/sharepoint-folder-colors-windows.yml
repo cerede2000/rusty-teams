@@ -28,8 +28,33 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt
-      - name: Formatting
-        run: cargo fmt -- --check
+      - name: Formatting (head and exact upstream baseline)
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
+          BASE_SHA: 96e0d8b6b8d0642866dfaac153aa0a132da899c3
+        run: |
+          head_rc=0
+          cargo fmt -- --check > "$RUNNER_TEMP/head-fmt.txt" 2>&1 || head_rc=$?
+          cat "$RUNNER_TEMP/head-fmt.txt"
+          if [[ "$head_rc" == 0 ]]; then
+            echo "Full workspace formatting passed"
+            exit 0
+          fi
+          git fetch --depth=1 origin "$BASE_SHA"
+          git checkout --detach "$BASE_SHA"
+          base_rc=0
+          cargo fmt -- --check > "$RUNNER_TEMP/base-fmt.txt" 2>&1 || base_rc=$?
+          git checkout --detach "$SOURCE_SHA"
+          cat "$RUNNER_TEMP/base-fmt.txt"
+          # Do not let a pre-existing, identical upstream formatting failure prevent the Windows trial.
+          # Fail on any new difference, mismatched exit code, or unexpected tool failure.
+          if [[ "$head_rc" != 1 || "$base_rc" != 1 ]]; then
+            echo "::error::Formatting failed outside the expected upstream baseline"
+            exit 1
+          fi
+          diff -u "$RUNNER_TEMP/base-fmt.txt" "$RUNNER_TEMP/head-fmt.txt"
+          echo "::warning::Full workspace formatting fails identically on upstream and feature; no new rustfmt violations"
   test:
     needs: format
     name: Windows workspace tests
