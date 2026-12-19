@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: c2379073656f63349f120e010f855f0d45fb2b9a
+  SOURCE_SHA: b771359271cf8e62f085d9e7093ae2a86395c182
 jobs:
   format:
     name: Rust formatting
@@ -97,7 +97,7 @@ jobs:
       - name: Workspace tests
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          cargo test --workspace --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
+          cargo test --workspace --no-fail-fast --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
   build:
     needs: format
     name: Windows x64 release binary
