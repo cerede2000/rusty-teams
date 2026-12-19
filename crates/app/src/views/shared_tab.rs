@@ -20,7 +20,8 @@ use teams_core::{DriveEntry, FileKind, LibraryTransfer, QuickSite};
 use super::attachments::file_badge;
 use super::widgets::{icon, menu_icon};
 use crate::channel_files::{
-    LibraryPath, MessageFilter, SharedContent, SharedItem, grouped_items, size_label,
+    LibraryPath, MessageFilter, SharedContent, SharedItem, folder_badge_ink, grouped_items,
+    sharepoint_folder_color, size_label,
 };
 use crate::downloads::{DownloadState, percent_label};
 use crate::format;
@@ -122,6 +123,7 @@ pub struct LibraryView<'a> {
     pub generation: u64,
     pub status: Option<&'a str>,
     pub download_states: Vec<Option<DownloadState>>,
+    pub sharepoint_folder_colors: bool,
 }
 
 pub struct MessagesView<'a> {
@@ -331,15 +333,22 @@ fn column_header(files: usize, selected: usize, run: &SharedRun) -> Div {
         .child(column(Some(SIZE_WIDTH)).child(tr("shared_tab.size")))
 }
 
-pub(crate) fn entry_badge(entry: &DriveEntry) -> Div {
+pub(crate) fn entry_badge(entry: &DriveEntry, use_sharepoint_colors: bool) -> Div {
     if entry.is_folder() {
-        return div()
+        let badge = div()
             .size(px(BADGE_SIZE))
             .flex_none()
             .flex()
             .items_center()
-            .justify_center()
-            .child(icon(IconName::Folder, 22., theme::accent_text()));
+            .justify_center();
+        return match sharepoint_folder_color(entry, use_sharepoint_colors, theme::shade()) {
+            Some(color) => badge.rounded(px(7.)).bg(theme::color(color)).child(icon(
+                IconName::Folder,
+                18.,
+                theme::color(folder_badge_ink(color)),
+            )),
+            None => badge.child(icon(IconName::Folder, 22., theme::accent_text())),
+        };
     }
     file_badge(FileKind::from_name(&entry.name), BADGE_SIZE)
 }
@@ -358,6 +367,7 @@ fn entry_row(
     download: Option<String>,
     writable: bool,
     generation: u64,
+    use_sharepoint_colors: bool,
     run: &SharedRun,
 ) -> impl IntoElement {
     let folder = entry.is_folder();
@@ -368,7 +378,7 @@ fn entry_row(
         .min_w_0()
         .gap(px(8.))
         .items_center()
-        .child(entry_badge(entry))
+        .child(entry_badge(entry, use_sharepoint_colors))
         .child(
             div()
                 .truncate()
@@ -591,7 +601,11 @@ fn confirmation_row(text: &str, actions: Vec<Button>) -> Div {
         .child(h_flex().gap(px(8.)).children(actions))
 }
 
-fn render_destination(view: DestinationView<'_>, run: &SharedRun) -> AnyElement {
+fn render_destination(
+    view: DestinationView<'_>,
+    use_sharepoint_colors: bool,
+    run: &SharedRun,
+) -> AnyElement {
     let action = if view.action == LibraryTransfer::Move {
         tr("shared_tab.move_to")
     } else {
@@ -665,7 +679,7 @@ fn render_destination(view: DestinationView<'_>, run: &SharedRun) -> AnyElement 
                             cx,
                         )
                     })
-                    .child(entry_badge(folder))
+                    .child(entry_badge(folder, use_sharepoint_colors))
                     .child(div().truncate().child(folder.name.clone()))
             }))
             .into_any_element()
@@ -753,7 +767,7 @@ fn render_destination(view: DestinationView<'_>, run: &SharedRun) -> AnyElement 
 
 pub fn render_library(mut view: LibraryView, run: &SharedRun) -> AnyElement {
     if let Some(destination) = view.destination.take() {
-        return render_destination(destination, run);
+        return render_destination(destination, view.sharepoint_folder_colors, run);
     }
     let entries = match view.listing {
         Listing::Ready(entries) => entries.as_slice(),
@@ -899,6 +913,7 @@ pub fn render_library(mut view: LibraryView, run: &SharedRun) -> AnyElement {
                     download,
                     view.writable && !view.busy,
                     view.generation,
+                    view.sharepoint_folder_colors,
                     run,
                 )
             }))

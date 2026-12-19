@@ -565,6 +565,8 @@ impl ConversationView {
                         generation: self.shared.generation,
                         status: status.as_deref(),
                         download_states: self.library_download_states(downloads),
+                        sharepoint_folder_colors: crate::active_appearance::current(cx)
+                            .sharepoint_folder_colors,
                     },
                     &run,
                 )
