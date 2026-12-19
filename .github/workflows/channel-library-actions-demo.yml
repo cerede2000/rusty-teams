@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 368c4c8b27e5b7454f1df3d43b81e4cf248148b3
+  SOURCE_SHA: 484e5e1f9e4ad200e11d00f7309aec21c9204d63
 jobs:
   demo:
     name: Authentic Linux demo screenshots
