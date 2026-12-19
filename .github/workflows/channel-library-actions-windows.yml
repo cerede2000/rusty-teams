@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 7d11528ec02062077043ec725df616114fdb8725
+  SOURCE_SHA: 6005878b6e5ead40c0d7b4bfaee0f4815c328d3b
 jobs:
   format:
     name: Rust formatting
@@ -131,7 +131,7 @@ jobs:
           sha256sum teams.exe > SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: rusty-teams-library-transfer-windows-amd64
+          name: rusty-teams-library-lots-1-5-windows-amd64
           path: validation-artifact/
           if-no-files-found: error
           retention-days: 14
