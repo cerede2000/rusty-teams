@@ -1,4 +1,4 @@
-name: Windows channel library actions validation
+name: Windows advanced channel library transfer validation
 on:
   push:
     branches: [ci/1127-channel-library-actions-windows]
@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 9d18053084ff3eda8c78a72454573f314fa963ff
+  SOURCE_SHA: 636690c3b73f5ccf418ed1e548964dc0c51d5b34
 jobs:
   format:
     name: Rust formatting
@@ -95,7 +95,9 @@ jobs:
           cache-on-failure: true
       - uses: ./.github/actions/setup-windows
       - name: Workspace tests
-        run: cargo test --workspace --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          cargo test --workspace --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
   build:
     needs: format
     name: Windows x64 release binary
@@ -117,7 +119,9 @@ jobs:
           cache-on-failure: true
       - uses: ./.github/actions/setup-windows
       - name: Build
-        run: cargo build -p app --release --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          cargo build -p app --release --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
       - name: Package exact source revision and checksum
         run: |
           mkdir -p validation-artifact
@@ -127,7 +131,7 @@ jobs:
           sha256sum teams.exe > SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: rusty-teams-library-actions-windows-amd64
+          name: rusty-teams-library-transfer-windows-amd64
           path: validation-artifact/
           if-no-files-found: error
           retention-days: 14
