@@ -136,6 +136,65 @@ pub enum LibraryUpload {
     Replace(LibraryConflict),
 }
 
+/// Safe operational events for the UI and local diagnostics, never names, URLs or IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryUploadEvent {
+    Phase(&'static str),
+    Progress { sent: u64, total: u64, percent: u8 },
+    Fragment { start: u64, bytes: u64, status: Option<u16>, elapsed_ms: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryTransfer {
+    Move,
+    Copy,
+}
+
+fn transfer_destination(
+    parent: &DriveFolder,
+    item: &LibraryConflict,
+    target: &DriveFolder,
+    action: LibraryTransfer,
+) -> Result<()> {
+    if target.item_id.is_empty() || target.drive_id.is_empty()
+        || target == parent
+        || (target.drive_id == parent.drive_id && target.item_id == item.id)
+        || (action == LibraryTransfer::Move && target.drive_id != parent.drive_id)
+    {
+        return Err(Error::Upload("invalid transfer destination".into()));
+    }
+    Ok(())
+}
+
+fn checked_folder(body: serde_json::Value, drive_id: &str) -> Result<DriveFolder> {
+    let root = body["root"].is_object();
+    let entry: DriveEntry = serde_json::from_value(body)?;
+    if !entry.is_folder() || entry.id.is_empty()
+        || (entry.drive_id != drive_id && !(root && entry.drive_id.is_empty()))
+    {
+        return Err(Error::Upload("destination is not a folder in the selected drive".into()));
+    }
+    Ok(DriveFolder { drive_id: drive_id.to_owned(), item_id: entry.id })
+}
+
+/// A queued response is not a successful copy. Require the monitor's new item ID and
+/// independently verify it at the chosen destination before claiming success.
+fn copy_state(body: &serde_json::Value, destination: &DriveFolder) -> Result<Option<String>> {
+    match body["status"].as_str() {
+        Some("completed") => body["resourceId"].as_str().filter(|id| !id.is_empty())
+            .map(|id| Some(id.to_owned()))
+            .ok_or_else(|| Error::Upload("copy completed without a verifiable item identity".into())),
+        Some("notStarted" | "inProgress" | "updating" | "waiting") => Ok(None),
+        Some("failed" | "deletePending" | "deleteFailed") => {
+            Err(Error::Upload("server-side copy failed".into()))
+        }
+        None if body["id"].as_str().is_some() && body["parentReference"].is_object() => {
+            Ok(Some(child_version(body.clone(), destination)?.id))
+        }
+        _ => Err(Error::Upload("copy completion could not be verified".into())),
+    }
+}
+
 fn child_version(body: serde_json::Value, parent: &DriveFolder) -> Result<LibraryConflict> {
     let identity = &body["parentReference"];
     if identity["id"].as_str() != Some(parent.item_id.as_str())
@@ -263,6 +322,159 @@ impl Graph {
         Ok(())
     }
 
+    pub async fn library_destination(&self, folder: &DriveFolder) -> Result<DriveFolder> {
+        let url = if folder.item_id == "root" {
+            urls::drive_root_item(&folder.drive_id)
+        } else {
+            urls::drive_item(&folder.drive_id, &folder.item_id)
+        };
+        let body = self.get(&url, &Scope::graph(FILES_SCOPE)).await?;
+        if folder.item_id == "root" && !body["root"].is_object() {
+            return Err(Error::Upload("drive root could not be verified".into()));
+        }
+        let resolved = checked_folder(body, &folder.drive_id)?;
+        if folder.item_id != "root" && folder.item_id != resolved.item_id {
+            return Err(Error::Upload("destination folder identity changed".into()));
+        }
+        Ok(resolved)
+    }
+
+    /// Existing folders may be reused, but a file or a concurrent conflicting creation is
+    /// never replaced or silently renamed while importing a folder tree.
+    pub async fn ensure_library_folder(&self, parent: &DriveFolder, name: &str) -> Result<DriveFolder> {
+        let scope = Scope::graph(FILES_SCOPE);
+        let url = urls::folder_item(&parent.drive_id, &parent.item_id, name);
+        let session = self.session();
+        match session.request(Method::Get, &url, &scope, None).await {
+            Ok(answer) => {
+                let version = child_version(answer.body.clone(), parent)?;
+                if !version.name.eq_ignore_ascii_case(name) {
+                    return Err(Error::Upload("existing folder name changed".into()));
+                }
+                return checked_folder(answer.body, &parent.drive_id);
+            }
+            Err(session::Error::Api { status: 404, .. }) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let answer = match session.request(
+            Method::Post,
+            &urls::folder_create(&parent.drive_id, &parent.item_id),
+            &scope,
+            Some(json!({
+                "name": name, "folder": {}, "@microsoft.graph.conflictBehavior": "fail",
+            })),
+        ).await {
+            Ok(answer) => answer,
+            Err(session::Error::Api { status: 409, .. }) => {
+                session.request(Method::Get, &url, &scope, None).await?
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let version = child_version(answer.body.clone(), parent)?;
+        if !version.name.eq_ignore_ascii_case(name) {
+            return Err(Error::Upload("created folder name changed".into()));
+        }
+        checked_folder(answer.body, &parent.drive_id)
+    }
+
+    /// Server-side move in one drive or copy to another accessible drive. No copy-then-delete.
+    /// A collision fails closed. Copy completion is reported only from the service monitor.
+    pub async fn transfer_library_item(
+        &self,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+        destination: &DriveFolder,
+        action: LibraryTransfer,
+    ) -> Result<()> {
+        let item = self.checked_library_item(parent, entry).await?;
+        let target = self.library_destination(destination).await?;
+        transfer_destination(parent, &item, &target, action)?;
+        // Refuse the selected folder and its descendants, even when a caller bypasses the picker.
+        if entry.is_folder() && target.drive_id == parent.drive_id {
+            let mut ancestor = target.item_id.clone();
+            for _ in 0..128 {
+                if ancestor == item.id {
+                    return Err(Error::Upload("a folder cannot be transferred into itself".into()));
+                }
+                let body = self.get(
+                    &urls::drive_item(&target.drive_id, &ancestor),
+                    &Scope::graph(FILES_SCOPE),
+                ).await?;
+                if body["root"].is_object() {
+                    break;
+                }
+                let next = body["parentReference"]["id"].as_str()
+                    .ok_or_else(|| Error::Upload("cannot verify the destination ancestry".into()))?;
+                if next == ancestor {
+                    return Err(Error::Upload("invalid destination ancestry".into()));
+                }
+                // Refuse unbounded or cyclic ancestry if the drive root was not reached.
+                ancestor = next.to_owned();
+            }
+            let body = self.get(&urls::drive_item(&target.drive_id, &ancestor), &Scope::graph(FILES_SCOPE)).await?;
+            if !body["root"].is_object() {
+                return Err(Error::Upload("cannot verify the destination ancestry".into()));
+            }
+        }
+        if self.library_conflict(&target, &item.name).await?.is_some() {
+            return Err(Error::LibraryConflictChanged);
+        }
+        let scope = Scope::graph(FILES_SCOPE);
+        let session = self.session();
+        let parent_ref = json!({"driveId": target.drive_id, "id": target.item_id});
+        match action {
+            LibraryTransfer::Move => {
+                let request = guarded_item_request(parent, &item, Method::Patch, Some(json!({
+                    "parentReference": parent_ref,
+                })))?;
+                let answer = session.send(request, &scope).await?;
+                if child_version(answer.body, &target)?.id != item.id {
+                    return Err(Error::Upload("move identity could not be verified".into()));
+                }
+            }
+            LibraryTransfer::Copy => {
+                if self.checked_library_item(parent, entry).await? != item {
+                    return Err(Error::LibraryConflictChanged);
+                }
+                let answer = session.request(
+                    Method::Post,
+                    &format!("{}/copy?%40microsoft.graph.conflictBehavior=fail", urls::drive_item(&parent.drive_id, &item.id)),
+                    &scope,
+                    Some(json!({"parentReference": parent_ref})),
+                ).await?;
+                let monitor = answer.body["location"].as_str().filter(|url| {
+                    use session::trusted_url::{HostRule, is_trusted_https_url};
+                    is_trusted_https_url(url, &[
+                        HostRule::Domain("sharepoint.com"),
+                        HostRule::Domain("onedrive.com"),
+                        HostRule::Domain("microsoft.com"),
+                        HostRule::Domain("1drv.com"),
+                    ])
+                }).ok_or_else(|| Error::Upload("copy was submitted but its completion cannot be verified; refresh the destination".into()))?;
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+                let copied_id = loop {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(Error::Upload("copy may still be running; refresh the destination before retrying".into()));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let response = session.send(Request { anonymous: true, ..Request::get(monitor) }, &scope).await?;
+                    if response.status == 202 && response.body.is_null() {
+                        continue;
+                    }
+                    if let Some(id) = copy_state(&response.body, &target)? {
+                        break id;
+                    }
+                };
+                if (target.drive_id == parent.drive_id && copied_id == item.id)
+                    || self.library_conflict(&target, &item.name).await?.is_none_or(|copy| copy.id != copied_id)
+                {
+                    return Err(Error::Upload("copy completion could not be verified at the destination".into()));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn create_folder(&self, parent: &DriveFolder, name: &str) -> Result<DriveEntry> {
         let answer = self
             .session()
@@ -293,6 +505,42 @@ mod tests {
 
     fn page(body: serde_json::Value) -> Page<DriveEntry> {
         Page::parse(body, Scope::graph(FILES_SCOPE)).unwrap()
+    }
+
+    #[test]
+    fn transfer_rejects_source_folder_same_destination_and_cross_drive_move() {
+        let parent = DriveFolder { drive_id: "drive".into(), item_id: "parent".into() };
+        let item = child_version(json!({
+            "id": "item", "name": "folder", "folder": {}, "eTag": "v1",
+            "parentReference": {"driveId": "drive", "id": "parent"}
+        }), &parent).unwrap();
+        let same = DriveFolder { drive_id: "drive".into(), item_id: "item".into() };
+        let other = DriveFolder { drive_id: "other".into(), item_id: "target".into() };
+        assert!(transfer_destination(&parent, &item, &parent, LibraryTransfer::Copy).is_err());
+        assert!(transfer_destination(&parent, &item, &same, LibraryTransfer::Move).is_err());
+        assert!(transfer_destination(&parent, &item, &other, LibraryTransfer::Move).is_err());
+        assert!(transfer_destination(&parent, &item, &other, LibraryTransfer::Copy).is_ok());
+    }
+
+    #[test]
+    fn root_lookup_allows_omitted_parent_but_refuses_a_conflicting_drive() {
+        let body = json!({"id":"actual-root", "name":"Root", "root":{}, "folder":{}});
+        assert_eq!(checked_folder(body.clone(), "drive").unwrap().item_id, "actual-root");
+        let mut wrong = body;
+        wrong["parentReference"] = json!({"driveId":"other"});
+        assert!(checked_folder(wrong, "drive").is_err());
+        assert!(checked_folder(json!({"id":"x","name":"Folder","folder":{}}), "drive").is_err());
+    }
+
+    #[test]
+    fn copy_monitor_does_not_claim_queued_or_failed_copies_are_complete() {
+        let target = DriveFolder { drive_id: "drive".into(), item_id: "parent".into() };
+        assert_eq!(copy_state(&json!({"status":"inProgress"}), &target).unwrap(), None);
+        assert_eq!(copy_state(&json!({"status":"completed","resourceId":"new"}), &target).unwrap(), Some("new".to_owned()));
+        assert!(copy_state(&json!({"status":"completed"}), &target).is_err());
+        assert!(copy_state(&json!({"status":"failed"}), &target).is_err());
+        assert!(copy_state(&json!({}), &target).is_err());
+        assert!(copy_state(&json!({"id":"x","name":"X","parentReference":{"driveId":"other","id":"parent"}}), &target).is_err());
     }
 
     #[test]

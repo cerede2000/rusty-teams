@@ -23,7 +23,7 @@ use chatsvc::{
 };
 use chrono::{DateTime, Utc};
 use graph::{
-    Channel, Chat, CloudFile, DriveEntry, DriveFolder, Graph, LibraryConflict, LibraryUpload,
+    Channel, Chat, CloudFile, DriveEntry, DriveFolder, Graph, LibraryConflict, LibraryTransfer, LibraryUpload, LibraryUploadEvent,
     Member, Message, MessageExtras, MessageTarget, OutgoingMention, Photo, Presence, QuickSite,
     Recipient, SharedFile, Tag, Team, UploadDestination, UploadedFile, User,
 };
@@ -268,13 +268,25 @@ pub trait Remote {
         Err(Error::Unsupported("deleting a library item"))
     }
 
+    async fn library_destination(&self, _folder: &DriveFolder) -> Result<DriveFolder> {
+        Err(Error::Unsupported("a library destination"))
+    }
+
+    async fn ensure_library_folder(&self, _parent: &DriveFolder, _name: &str) -> Result<DriveFolder> {
+        Err(Error::Unsupported("importing a folder"))
+    }
+
+    async fn transfer_library_item(&self, _parent: &DriveFolder, _entry: &DriveEntry, _destination: &DriveFolder, _action: LibraryTransfer) -> Result<()> {
+        Err(Error::Unsupported("transferring a library item"))
+    }
+
     async fn upload_library_file(
         &self,
         _parent: &DriveFolder,
         _name: &str,
         _bytes: &[u8],
         _decision: &LibraryUpload,
-        _progress: &(dyn Fn(u8) + Send + Sync),
+        _progress: &(dyn Fn(LibraryUploadEvent) + Send + Sync),
     ) -> Result<UploadedFile> {
         Err(Error::Unsupported("a library upload"))
     }
@@ -1249,13 +1261,25 @@ impl Remote for Graph {
         Ok(Graph::delete_library_item(self, parent, entry).await?)
     }
 
+    async fn library_destination(&self, folder: &DriveFolder) -> Result<DriveFolder> {
+        Ok(Graph::library_destination(self, folder).await?)
+    }
+
+    async fn ensure_library_folder(&self, parent: &DriveFolder, name: &str) -> Result<DriveFolder> {
+        Ok(Graph::ensure_library_folder(self, parent, name).await?)
+    }
+
+    async fn transfer_library_item(&self, parent: &DriveFolder, entry: &DriveEntry, destination: &DriveFolder, action: LibraryTransfer) -> Result<()> {
+        Ok(Graph::transfer_library_item(self, parent, entry, destination, action).await?)
+    }
+
     async fn upload_library_file(
         &self,
         parent: &DriveFolder,
         name: &str,
         bytes: &[u8],
         decision: &LibraryUpload,
-        progress: &(dyn Fn(u8) + Send + Sync),
+        progress: &(dyn Fn(LibraryUploadEvent) + Send + Sync),
     ) -> Result<UploadedFile> {
         Ok(Graph::upload_library_file(self, parent, name, bytes, decision, progress).await?)
     }

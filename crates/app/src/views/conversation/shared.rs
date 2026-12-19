@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -8,7 +8,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use store::ChannelTabRecord;
 use teams_core::{
-    DriveEntry, DriveFolder, LibraryConflict, LibraryUpload, is_library_upload_conflict,
+    DriveEntry, DriveFolder, LibraryConflict, LibraryUpload, LibraryUploadEvent, is_library_upload_conflict,
+    is_library_upload_missing,
     library_error_status,
 };
 
@@ -32,22 +33,64 @@ use crate::views::shared_tab::{
     render_messages,
 };
 
+mod advanced;
+use advanced::{AdvancedOperation, TransferPicker, UploadTask, safe_upload_file, scan_upload_tree};
+
 const LIBRARY_KEY: &str = "library";
 const NEW_FOLDER_PLACEHOLDER: &str = "conversation.shared.folder_name";
 const ITEM_SCAN_LIMIT: usize = 5000;
+
+#[derive(Clone)]
+struct UploadFile {
+    path: PathBuf,
+    label: String,
+    target: DriveFolder,
+    root: Option<PathBuf>,
+}
 
 struct UploadBatch {
     token: Arc<()>,
     channel_id: String,
     folder: DriveFolder,
-    remaining: VecDeque<PathBuf>,
-    conflict: Option<(PathBuf, LibraryConflict)>,
+    remaining: VecDeque<UploadTask>,
+    folders: BTreeMap<PathBuf, DriveFolder>,
+    prompt: Option<(UploadFile, UploadPrompt)>,
+    failed: usize,
+    skipped: usize,
+    details: Vec<String>,
+}
+
+impl UploadBatch {
+    fn detail(&mut self, label: String) {
+        if self.details.len() < 5 {
+            self.details.push(label);
+        }
+    }
+
+    fn fail(&mut self, label: String) {
+        self.failed += 1;
+        self.detail(label);
+    }
+}
+
+enum UploadPrompt {
+    Conflict(LibraryConflict),
+    Missing,
 }
 
 enum UploadOutcome {
     Done,
     Conflict(LibraryConflict),
+    Missing,
     Failed(String),
+}
+
+struct UploadProgress {
+    attempt: Arc<()>,
+    percent: u8,
+    sent: u64,
+    total: u64,
+    started: Instant,
 }
 
 pub(super) struct SharedState {
@@ -59,10 +102,14 @@ pub(super) struct SharedState {
     generation: u64,
     new_folder_open: bool,
     uploads_running: usize,
+    upload_progress: Option<UploadProgress>,
     upload_batch: Option<UploadBatch>,
     rename_entry: Option<DriveEntry>,
     pending_delete: Vec<DriveEntry>,
     mutation_running: bool,
+    transfer_picker: Option<TransferPicker>,
+    transfer_revision: u64,
+    advanced_operation: Option<AdvancedOperation>,
     pub(super) items: Vec<SharedItem>,
     listed_at: Option<Instant>,
 }
@@ -78,10 +125,14 @@ impl Default for SharedState {
             generation: 0,
             new_folder_open: false,
             uploads_running: 0,
+            upload_progress: None,
             upload_batch: None,
             rename_entry: None,
             pending_delete: Vec::new(),
             mutation_running: false,
+            transfer_picker: None,
+            transfer_revision: 0,
+            advanced_operation: None,
             items: Vec::new(),
             listed_at: None,
         }
@@ -140,7 +191,12 @@ impl SharedState {
         self.pending_delete.clear();
         self.upload_batch = None;
         self.uploads_running = 0;
+        self.upload_progress = None;
         self.mutation_running = false;
+        self.transfer_picker = None;
+        if let Some(operation) = self.advanced_operation.take() {
+            operation.cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     fn selected_links(&self) -> Option<String> {
@@ -182,8 +238,10 @@ impl ConversationView {
     pub(super) fn reset_channel_tabs(&mut self, cx: &mut Context<Self>) {
         self.pane = ChannelPane::Posts;
         self.tab_links.clear();
+        self.shared.cancel_folder_actions();
         self.shared = SharedState {
             generation: self.shared.generation + 1,
+            transfer_revision: self.shared.transfer_revision,
             ..SharedState::default()
         };
         if self.channel_details_open {
@@ -384,12 +442,23 @@ impl ConversationView {
         let downloads = &state.downloads;
         match self.shared.scope {
             SharedScope::Library => {
+                let progress = self.shared.upload_progress.as_ref();
                 let status = (self.shared.uploads_running > 0).then(|| {
-                    crate::i18n::tr_with(
-                        "conversation.notice.uploading",
-                        &[("count", &self.shared.uploads_running.to_string())],
-                    )
+                    if let Some(progress) = progress.filter(|progress| progress.total > 0) {
+                        let elapsed = progress.started.elapsed().as_secs_f64().max(0.001);
+                        tr_with("shared_tab.upload_progress", &[
+                            ("count", &self.shared.uploads_running.to_string()),
+                            ("percent", &progress.percent.to_string()),
+                            ("sent", &crate::format::file_size_label(progress.sent)),
+                            ("total", &crate::format::file_size_label(progress.total)),
+                            ("speed", &crate::format::file_size_label((progress.sent as f64 / elapsed) as u64)),
+                        ])
+                    } else {
+                        tr_with("shared_tab.upload_remaining", &[("count", &self.shared.uploads_running.to_string())])
+                    }
                 });
+                let status = self.shared.advanced_operation.as_ref().map(|operation| operation.status.clone()).or(status);
+                let percent = self.shared.advanced_operation.as_ref().and_then(|op| op.percent).or_else(|| progress.filter(|progress| progress.total > 0).map(|progress| progress.percent));
                 let delete_confirmation = match self.shared.pending_delete.as_slice() {
                     [] => None,
                     [entry] => Some(tr_with("shared_tab.delete_one", &[("name", &entry.name)])),
@@ -398,14 +467,18 @@ impl ConversationView {
                         &[("count", &entries.len().to_string())],
                     )),
                 };
-                let conflict = self
-                    .shared
-                    .upload_batch
-                    .as_ref()
-                    .and_then(|batch| batch.conflict.as_ref())
-                    .map(|(_, item)| (item.name.as_str(), item.can_replace()));
+                let conflict = self.shared.upload_batch.as_ref()
+                    .and_then(|batch| batch.prompt.as_ref())
+                    .and_then(|(file, prompt)| match prompt {
+                        UploadPrompt::Conflict(item) => Some((file.label.as_str(), item.can_replace())),
+                        UploadPrompt::Missing => None,
+                    });
+                let missing = self.shared.upload_batch.as_ref()
+                    .and_then(|batch| batch.prompt.as_ref())
+                    .and_then(|(file, prompt)| matches!(prompt, UploadPrompt::Missing).then(|| file.label.clone()));
                 render_library(
                     LibraryView {
+                        destination: self.shared.transfer_picker.as_ref().map(TransferPicker::view),
                         path: self.shared.path.as_ref(),
                         listing: &self.shared.listing,
                         selected: &self.shared.selected,
@@ -416,8 +489,10 @@ impl ConversationView {
                         renaming: self.shared.rename_entry.is_some(),
                         delete_confirmation: delete_confirmation.as_deref(),
                         conflict,
+                        missing: missing.as_deref(),
+                        progress: percent,
                         writable: !state.mode.read_only,
-                        busy: self.shared.mutation_running || self.shared.upload_batch.is_some(),
+                        busy: self.shared.mutation_running || self.shared.upload_batch.is_some() || self.shared.transfer_picker.is_some(),
                         generation: self.shared.generation,
                         status: status.as_deref(),
                         download_states: self.library_download_states(downloads),
@@ -453,6 +528,11 @@ impl ConversationView {
                 | SharedCommand::SubmitName
                 | SharedCommand::ToggleNewFolder
                 | SharedCommand::Upload
+                | SharedCommand::UploadFolder
+                | SharedCommand::CreateMissingUpload
+                | SharedCommand::Transfer(..)
+                | SharedCommand::TransferSelected(..)
+                | SharedCommand::ConfirmTransfer(..)
                 | SharedCommand::ReplaceUpload
                 | SharedCommand::KeepBothUpload
         ) && (self.app.read(cx).mode.read_only
@@ -462,7 +542,7 @@ impl ConversationView {
         {
             return;
         }
-        let busy = self.shared.mutation_running || self.shared.upload_batch.is_some();
+        let busy = self.shared.mutation_running || self.shared.upload_batch.is_some() || self.shared.transfer_picker.is_some();
         if busy
             && matches!(
                 command,
@@ -471,6 +551,9 @@ impl ConversationView {
                     | SharedCommand::DeleteSelected(_)
                     | SharedCommand::ToggleNewFolder
                     | SharedCommand::Upload
+                    | SharedCommand::UploadFolder
+                    | SharedCommand::Transfer(..)
+                    | SharedCommand::TransferSelected(..)
                     | SharedCommand::Retry
                     | SharedCommand::SubmitName
             )
@@ -553,6 +636,16 @@ impl ConversationView {
                     self.download_library_entry(&conversation_id, &entry, cx);
                 }
             }
+            SharedCommand::DownloadTree(index, generation) => {
+                if generation == self.shared.generation && let Some(entry) = self.library_entry(index) {
+                    self.pick_bulk_download(vec![entry], cx);
+                }
+            }
+            SharedCommand::DownloadSelected(generation) => {
+                if generation == self.shared.generation {
+                    self.pick_bulk_download(self.shared.selected_entries(), cx);
+                }
+            }
             SharedCommand::CopyLink(index) => {
                 if let Some(entry) = self.library_entry(index) {
                     cx.write_to_clipboard(ClipboardItem::new_string(entry.web_url));
@@ -584,6 +677,26 @@ impl ConversationView {
                     self.begin_delete(self.shared.selected_entries(), cx);
                 }
             }
+            SharedCommand::Transfer(index, generation, action) => {
+                if generation == self.shared.generation && let Some(entry) = self.library_entry(index) {
+                    self.begin_transfer(vec![entry], action, cx);
+                }
+            }
+            SharedCommand::TransferSelected(generation, action) => {
+                if generation == self.shared.generation {
+                    self.begin_transfer(self.shared.selected_entries(), action, cx);
+                }
+            }
+            SharedCommand::DestinationFolder(index, revision) => self.destination_folder(index, revision, cx),
+            SharedCommand::DestinationCrumb(index, revision) => self.destination_crumb(index, revision, cx),
+            SharedCommand::DestinationChannel(revision) => self.destination_channel(revision, cx),
+            SharedCommand::DestinationSite(index, revision) => self.destination_site(Some(index), revision, cx),
+            SharedCommand::DestinationOneDrive(revision) => self.destination_site(None, revision, cx),
+            SharedCommand::ConfirmTransfer(revision) => self.confirm_transfer(revision, cx),
+            SharedCommand::CancelTransfer => {
+                self.shared.transfer_picker = None;
+                cx.notify();
+            }
             SharedCommand::ConfirmDelete => self.confirm_library_delete(cx),
             SharedCommand::CancelDelete => {
                 self.shared.pending_delete.clear();
@@ -594,10 +707,12 @@ impl ConversationView {
                 self.close_new_folder(cx);
             }
             SharedCommand::ReplaceUpload => self.choose_upload(true, cx),
+            SharedCommand::CreateMissingUpload => self.create_missing_upload(cx),
             SharedCommand::KeepBothUpload => self.choose_upload(false, cx),
             SharedCommand::CancelUpload => {
                 if let Some(batch) = self.shared.upload_batch.as_mut() {
-                    if batch.conflict.take().is_some() {
+                    if batch.prompt.take().is_some() {
+                        batch.skipped += 1;
                         log::info!("library action=upload choice=cancel");
                         self.start_next_upload(cx);
                     }
@@ -609,6 +724,7 @@ impl ConversationView {
             }
             SharedCommand::ToggleNewFolder => self.toggle_new_folder(window, cx),
             SharedCommand::Upload => self.pick_upload(cx),
+            SharedCommand::UploadFolder => self.pick_upload_folder(cx),
             SharedCommand::OpenSharePoint => {
                 if let Some(path) = &self.shared.path {
                     app_base::open_link::open_url(cx, path.current_web_url());
@@ -1061,11 +1177,46 @@ impl ConversationView {
         .detach();
     }
 
+    fn pick_upload_folder(&mut self, cx: &mut Context<Self>) {
+        let generation = self.shared.generation;
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return; };
+            let Some(root) = paths.into_iter().next() else { return; };
+            let result = cx.background_executor().spawn(async move { scan_upload_tree(&root) }).await;
+            this.update(cx, |this, cx| {
+                if this.shared.generation != generation || !this.shared_active() {
+                    return;
+                }
+                match result {
+                    Ok((tasks, skipped, details)) => this.begin_upload_batch(tasks, skipped, details, cx),
+                    Err(()) => {
+                        this.notice = Some(tr("shared_tab.upload_tree_failed"));
+                        cx.notify();
+                    }
+                }
+            }).ok();
+        }).detach();
+    }
+
     pub(super) fn upload_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if paths.is_empty()
+        let tasks = paths.into_iter().map(|path| UploadTask::File {
+            path, parent: PathBuf::new(), root: None,
+        }).collect();
+        self.begin_upload_batch(tasks, 0, Vec::new(), cx);
+    }
+
+    fn begin_upload_batch(&mut self, tasks: VecDeque<UploadTask>, skipped: usize, details: Vec<String>, cx: &mut Context<Self>) {
+        if tasks.is_empty()
             || !self.shared_active()
             || self.shared.upload_batch.is_some()
             || self.shared.mutation_running
+            || self.shared.transfer_picker.is_some()
             || self.app.read(cx).mode.read_only
             || self.shared.scope != SharedScope::Library
         {
@@ -1074,17 +1225,22 @@ impl ConversationView {
         let Some(folder) = self.shared.path.as_ref().map(|path| path.current().clone()) else {
             return;
         };
-        let Some(channel_id) = self.channel_id() else {
-            return;
-        };
+        let Some(channel_id) = self.channel_id() else { return; };
         self.close_new_folder(cx);
         self.shared.pending_delete.clear();
+        let mut folders = BTreeMap::new();
+        folders.insert(PathBuf::new(), folder.clone());
+        log::info!("library action=upload-batch start count={} skipped={skipped}", tasks.len());
         self.shared.upload_batch = Some(UploadBatch {
             channel_id,
             folder,
             token: Arc::new(()),
-            remaining: paths.into(),
-            conflict: None,
+            remaining: tasks,
+            folders,
+            prompt: None,
+            failed: 0,
+            skipped,
+            details,
         });
         self.start_next_upload(cx);
     }
@@ -1095,115 +1251,165 @@ impl ConversationView {
             && self.shared.upload_batch.as_ref().is_some_and(|batch| {
                 Arc::ptr_eq(&batch.token, token)
                     && self.channel_id().as_deref() == Some(batch.channel_id.as_str())
-                    && self
-                        .shared
-                        .path
-                        .as_ref()
-                        .is_some_and(|path| path.current() == &batch.folder)
+                    && self.shared.path.as_ref().is_some_and(|path| path.current() == &batch.folder)
             })
     }
 
     fn start_next_upload(&mut self, cx: &mut Context<Self>) {
-        let Some(batch) = self.shared.upload_batch.as_mut() else {
-            return;
-        };
-        let Some(path) = batch.remaining.pop_front() else {
-            self.shared.upload_batch = None;
-            self.shared.uploads_running = 0;
-            self.load_library(cx);
-            return;
-        };
-        let (folder, token) = (batch.folder.clone(), batch.token.clone());
-        self.shared.uploads_running = batch.remaining.len() + 1;
-        cx.notify();
+        self.shared.upload_progress = None;
+        loop {
+            let Some(batch) = self.shared.upload_batch.as_mut() else { return; };
+            let Some(task) = batch.remaining.pop_front() else {
+                let (failed, skipped) = (batch.failed, batch.skipped);
+                let details = batch.details.join(" · ");
+                log::info!("library action=upload-batch result=finished failed={failed} skipped={skipped}");
+                self.shared.upload_batch = None;
+                self.shared.uploads_running = 0;
+                if failed + skipped > 0 {
+                    let status = tr_with("shared_tab.batch_result", &[
+                        ("failed", &failed.to_string()), ("skipped", &skipped.to_string()),
+                    ]);
+                    self.notice = Some(if details.is_empty() { status } else { format!("{status} — {details}") });
+                }
+                self.load_library(cx);
+                return;
+            };
+            let token = batch.token.clone();
+            self.shared.uploads_running = batch.remaining.len() + 1;
+            cx.notify();
+            match task {
+                UploadTask::Folder { path, relative, root } => {
+                    let parent_key = relative.parent().unwrap_or(std::path::Path::new(""));
+                    let Some(parent) = batch.folders.get(parent_key).cloned() else {
+                        batch.fail(relative.display().to_string());
+                        continue;
+                    };
+                    self.ensure_upload_folder(token, parent, path, relative, root, cx);
+                    return;
+                }
+                UploadTask::File { path, parent, root } => {
+                    let label = parent.join(display_name(&path)).display().to_string();
+                    let Some(target) = batch.folders.get(&parent).cloned() else {
+                        batch.fail(label);
+                        continue;
+                    };
+                    self.lookup_upload_file(token, UploadFile { path, label, target, root }, cx);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn ensure_upload_folder(&mut self, token: Arc<()>, parent: DriveFolder, path: PathBuf, relative: PathBuf, root: PathBuf, cx: &mut Context<Self>) {
         let name = display_name(&path);
         let state = self.app.read(cx);
         let (demo, engine) = (state.mode.demo, state.engine.clone());
+        cx.spawn(async move |this, cx| {
+            let valid = cx.background_executor().spawn(async move {
+                safe_upload_file(&path, Some(&root)) && path.is_dir()
+            }).await;
+            let name_for_demo = name.clone();
+            let current = this.update(cx, |this, cx| {
+                this.batch_current(&token) && !this.app.read(cx).mode.read_only
+            }).unwrap_or(false);
+            if !current { return; }
+            let folder = if !valid {
+                None
+            } else if demo {
+                this.update(cx, |this, _| this.demo_library.ensure_folder(&parent.item_id, &name_for_demo)).ok().flatten()
+            } else if let Some(engine) = engine {
+                let receiver = runtime::spawn(async move { engine.ensure_library_folder(&parent, &name).await });
+                match receiver.await {
+                    Ok(Ok(folder)) => Some(folder),
+                    Ok(Err(error)) => {
+                        log::info!("library action=upload-folder result={}", library_error_status(&error));
+                        None
+                    }
+                    Err(_) => None,
+                }
+            } else { None };
+            this.update(cx, |this, cx| {
+                if !this.batch_current(&token) { return; }
+                let batch = this.shared.upload_batch.as_mut().unwrap();
+                if let Some(folder) = folder {
+                    log::info!("library action=upload-folder result=ok");
+                    batch.folders.insert(relative, folder);
+                } else {
+                    batch.fail(relative.display().to_string());
+                }
+                this.start_next_upload(cx);
+            }).ok();
+        }).detach();
+    }
+
+    fn lookup_upload_file(&mut self, token: Arc<()>, file: UploadFile, cx: &mut Context<Self>) {
+        let name = display_name(&file.path);
+        let target = file.target.clone();
+        let state = self.app.read(cx);
+        let (demo, engine) = (state.mode.demo, state.engine.clone());
         if demo {
-            if let Some(conflict) = self.demo_library.conflict(&folder.item_id, &name) {
-                self.finish_upload_step(token, path, UploadOutcome::Conflict(conflict), cx);
+            if let Some(conflict) = self.demo_library.conflict(&target.item_id, &name) {
+                self.finish_upload_step(token, file, UploadOutcome::Conflict(conflict), cx);
             } else {
-                self.perform_upload(token, path, LibraryUpload::Create, cx);
+                self.perform_upload(token, file, LibraryUpload::Create, cx);
             }
             return;
         }
         let Some(engine) = engine else {
-            self.finish_upload_step(
-                token,
-                path,
-                UploadOutcome::Failed(tr("conversation.notice.not_connected")),
-                cx,
-            );
+            self.finish_upload_step(token, file, UploadOutcome::Failed(tr("conversation.notice.not_connected")), cx);
             return;
         };
-        let receiver = runtime::spawn(async move { engine.library_conflict(&folder, &name).await });
+        let receiver = runtime::spawn(async move {
+            let start = Instant::now();
+            let result = engine.library_conflict(&target, &name).await;
+            let status = match &result { Ok(Some(_)) => "exists".into(), Ok(None) => "absent".into(), Err(error) => library_error_status(error) };
+            log::info!("library action=conflict-lookup result={status} elapsed_ms={}", start.elapsed().as_millis());
+            result
+        });
         cx.spawn(async move |this, cx| {
             let result = receiver.await;
             this.update(cx, |this, cx| {
-                if !this.batch_current(&token) {
-                    return;
-                }
+                if !this.batch_current(&token) { return; }
                 match result {
-                    Ok(Ok(Some(conflict))) => {
-                        this.finish_upload_step(token, path, UploadOutcome::Conflict(conflict), cx)
-                    }
-                    Ok(Ok(None)) => this.perform_upload(token, path, LibraryUpload::Create, cx),
-                    Ok(Err(error)) => {
-                        log::info!(
-                            "library action=conflict-lookup result={}",
-                            library_error_status(&error)
-                        );
-                        this.finish_upload_step(
-                            token,
-                            path,
-                            UploadOutcome::Failed(short_error(&error)),
-                            cx,
-                        );
-                    }
-                    Err(error) => this.finish_upload_step(
-                        token,
-                        path,
-                        UploadOutcome::Failed(short_error(&error)),
-                        cx,
-                    ),
+                    Ok(Ok(Some(conflict))) => this.finish_upload_step(token, file, UploadOutcome::Conflict(conflict), cx),
+                    Ok(Ok(None)) => this.perform_upload(token, file, LibraryUpload::Create, cx),
+                    Ok(Err(error)) => this.finish_upload_step(token, file, UploadOutcome::Failed(short_error(&error)), cx),
+                    Err(error) => this.finish_upload_step(token, file, UploadOutcome::Failed(short_error(&error)), cx),
                 }
-            })
-            .ok();
-        })
-        .detach();
+            }).ok();
+        }).detach();
     }
 
     fn choose_upload(&mut self, replace: bool, cx: &mut Context<Self>) {
-        let Some(batch) = self.shared.upload_batch.as_mut() else {
-            return;
-        };
-        let Some((path, conflict)) = batch.conflict.take() else {
+        let Some(batch) = self.shared.upload_batch.as_mut() else { return; };
+        let Some((file, prompt)) = batch.prompt.take() else { return; };
+        let UploadPrompt::Conflict(conflict) = prompt else {
+            batch.prompt = Some((file, prompt));
             return;
         };
         if replace && !conflict.can_replace() {
-            batch.conflict = Some((path, conflict));
+            batch.prompt = Some((file, UploadPrompt::Conflict(conflict)));
             return;
         }
         let token = batch.token.clone();
-        let decision = if replace {
-            LibraryUpload::Replace(conflict)
-        } else {
-            LibraryUpload::KeepBoth
-        };
-        self.perform_upload(token, path, decision, cx);
+        let decision = if replace { LibraryUpload::Replace(conflict) } else { LibraryUpload::KeepBoth };
+        self.perform_upload(token, file, decision, cx);
     }
 
-    fn perform_upload(
-        &mut self,
-        token: Arc<()>,
-        path: PathBuf,
-        decision: LibraryUpload,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.batch_current(&token) || self.app.read(cx).mode.read_only {
+    fn create_missing_upload(&mut self, cx: &mut Context<Self>) {
+        let Some(batch) = self.shared.upload_batch.as_mut() else { return; };
+        let Some((file, prompt)) = batch.prompt.take() else { return; };
+        if !matches!(prompt, UploadPrompt::Missing) {
+            batch.prompt = Some((file, prompt));
             return;
         }
-        let folder = self.shared.upload_batch.as_ref().unwrap().folder.clone();
+        let token = batch.token.clone();
+        self.perform_upload(token, file, LibraryUpload::Create, cx);
+    }
+
+    fn perform_upload(&mut self, token: Arc<()>, file: UploadFile, decision: LibraryUpload, cx: &mut Context<Self>) {
+        if !self.batch_current(&token) || self.app.read(cx).mode.read_only { return; }
+        let folder = file.target.clone();
         let state = self.app.read(cx);
         let (demo, engine) = (state.mode.demo, state.engine.clone());
         let choice = match &decision {
@@ -1211,120 +1417,137 @@ impl ConversationView {
             LibraryUpload::KeepBoth => "keep-both",
             LibraryUpload::Replace(_) => "replace",
         };
+        let attempt = Arc::new(());
+        self.shared.upload_progress = Some(UploadProgress {
+            attempt: attempt.clone(), percent: 0, sent: 0, total: 0, started: Instant::now(),
+        });
         log::info!("library action=upload choice={choice} start");
         cx.notify();
+        let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel::<(u8, u64, u64)>();
+        let progress_token = token.clone();
+        let progress_attempt = attempt;
         cx.spawn(async move |this, cx| {
-            let name = display_name(&path);
-            let source = path.clone();
-            let loaded = cx
-                .background_executor()
-                .spawn(async move { read_attachment(&source) })
-                .await;
-            // Do not start a write if the user left the folder or account during local file reading.
-            if !this
-                .update(cx, |this, cx| {
-                    this.batch_current(&token) && !this.app.read(cx).mode.read_only
-                })
-                .unwrap_or(false)
-            {
-                return;
+            while let Some((percent, sent, total)) = progress.recv().await {
+                let active = this.update(cx, |this, cx| {
+                    if !this.batch_current(&progress_token) { return false; }
+                    let Some(state) = this.shared.upload_progress.as_mut() else { return false; };
+                    if !Arc::ptr_eq(&state.attempt, &progress_attempt) { return false; }
+                    state.percent = percent;
+                    state.sent = sent;
+                    state.total = total;
+                    cx.notify();
+                    true
+                }).unwrap_or(false);
+                if !active { break; }
             }
+        }).detach();
+        cx.spawn(async move |this, cx| {
+            let name = display_name(&file.path);
+            let source = file.path.clone();
+            let root = file.root.clone();
+            let read_started = Instant::now();
+            let loaded = cx.background_executor().spawn(async move {
+                if !safe_upload_file(&source, root.as_deref()) {
+                    return Err(tr("shared_tab.upload_tree_failed"));
+                }
+                read_attachment(&source)
+            }).await;
+            if !this.update(cx, |this, cx| {
+                this.batch_current(&token) && !this.app.read(cx).mode.read_only
+            }).unwrap_or(false) { return; }
             let outcome = match loaded {
-                Err(reason) => UploadOutcome::Failed(reason),
-                Ok(file) if demo => {
+                Err(reason) => {
+                    log::info!("library action=upload phase=read result=failed");
+                    UploadOutcome::Failed(reason)
+                }
+                Ok(loaded) if demo => {
                     let result = this.update(cx, |this, _| {
-                        if this.demo_library.upload_file(
-                            &folder.item_id,
-                            &name,
-                            file.bytes.len() as u64,
-                            &decision,
-                        ) {
+                        if this.demo_library.upload_file(&folder.item_id, &name, loaded.bytes.len() as u64, &decision) {
                             UploadOutcome::Done
-                        } else if let Some(conflict) =
-                            this.demo_library.conflict(&folder.item_id, &name)
-                        {
+                        } else if let Some(conflict) = this.demo_library.conflict(&folder.item_id, &name) {
                             UploadOutcome::Conflict(conflict)
+                        } else if matches!(decision, LibraryUpload::Replace(_)) {
+                            UploadOutcome::Missing
                         } else {
                             UploadOutcome::Failed(tr("shared_tab.change_failed"))
                         }
                     });
-                    match result {
-                        Ok(outcome) => outcome,
-                        Err(_) => return,
-                    }
+                    match result { Ok(outcome) => outcome, Err(_) => return }
                 }
-                Ok(file) => match engine {
+                Ok(loaded) => match engine {
                     None => UploadOutcome::Failed(tr("conversation.notice.not_connected")),
                     Some(engine) => {
+                        log::info!("library action=upload phase=read result=ok bytes={} elapsed_ms={}", loaded.bytes.len(), read_started.elapsed().as_millis());
                         let receiver = runtime::spawn(async move {
-                            match engine
-                                .upload_library_file(&folder, &name, &file.bytes, &decision, |_| {})
-                                .await
-                            {
+                            let started = Instant::now();
+                            let result = engine.upload_library_file(&folder, &name, &loaded.bytes, &decision, |event| match event {
+                                LibraryUploadEvent::Phase(phase) => log::info!("library action=upload phase={phase}"),
+                                LibraryUploadEvent::Fragment { start, bytes, status, elapsed_ms } => log::info!(
+                                    "library action=upload phase=fragment offset={start} bytes={bytes} status={} elapsed_ms={elapsed_ms}",
+                                    status.map(|value| value.to_string()).unwrap_or_else(|| "transport".into())
+                                ),
+                                LibraryUploadEvent::Progress { sent, total, percent } => {
+                                    let _ = sender.send((percent, sent, total));
+                                }
+                            }).await;
+                            log::info!("library action=upload elapsed_ms={}", started.elapsed().as_millis());
+                            match result {
                                 Ok(_) => UploadOutcome::Done,
                                 Err(error) => {
-                                    log::info!(
-                                        "library action=upload result={}",
-                                        library_error_status(&error)
-                                    );
-                                    if is_library_upload_conflict(&error) {
+                                    log::info!("library action=upload result={}", library_error_status(&error));
+                                    if is_library_upload_conflict(&error) || is_library_upload_missing(&error) {
                                         match engine.library_conflict(&folder, &name).await {
                                             Ok(Some(conflict)) => {
+                                                log::info!("library action=conflict-lookup result=exists");
                                                 return UploadOutcome::Conflict(conflict);
                                             }
-                                            Ok(None) => {}
-                                            Err(error) => {
-                                                log::info!(
-                                                    "library action=conflict-lookup result={}",
-                                                    library_error_status(&error)
-                                                );
+                                            Ok(None) => {
+                                                // A missing file and a missing parent are not the same.
+                                                if engine.library_destination(&folder).await.is_ok_and(|actual| actual == folder) {
+                                                    log::info!("library action=conflict-lookup result=absent parent=verified");
+                                                    return UploadOutcome::Missing;
+                                                }
+                                                log::info!("library action=conflict-lookup result=parent-unavailable");
                                             }
+                                            Err(error) => log::info!("library action=conflict-lookup result={}", library_error_status(&error)),
                                         }
                                     }
                                     UploadOutcome::Failed(short_error(&error))
                                 }
                             }
                         });
-                        receiver
-                            .await
-                            .unwrap_or_else(|error| UploadOutcome::Failed(short_error(&error)))
+                        receiver.await.unwrap_or_else(|error| UploadOutcome::Failed(short_error(&error)))
                     }
                 },
             };
-            this.update(cx, |this, cx| {
-                this.finish_upload_step(token, path, outcome, cx)
-            })
-            .ok();
-        })
-        .detach();
+            this.update(cx, |this, cx| this.finish_upload_step(token, file, outcome, cx)).ok();
+        }).detach();
     }
 
-    fn finish_upload_step(
-        &mut self,
-        token: Arc<()>,
-        path: PathBuf,
-        outcome: UploadOutcome,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.batch_current(&token) {
-            return;
-        }
+    fn finish_upload_step(&mut self, token: Arc<()>, file: UploadFile, outcome: UploadOutcome, cx: &mut Context<Self>) {
+        if !self.batch_current(&token) { return; }
+        self.shared.upload_progress = None;
         match outcome {
             UploadOutcome::Conflict(conflict) => {
                 log::info!("library action=upload result=conflict");
-                self.shared.upload_batch.as_mut().unwrap().conflict = Some((path, conflict));
+                self.shared.upload_batch.as_mut().unwrap().prompt = Some((file, UploadPrompt::Conflict(conflict)));
                 cx.notify();
+                return;
+            }
+            UploadOutcome::Missing => {
+                self.shared.upload_batch.as_mut().unwrap().prompt = Some((file, UploadPrompt::Missing));
+                self.load_library(cx);
                 return;
             }
             UploadOutcome::Done => log::info!("library action=upload result=ok"),
             UploadOutcome::Failed(reason) => {
-                let name = display_name(&path);
-                let failure = tr_with("conversation.shared.not_uploaded", &[("name", &name)]);
-                self.notice = Some(format!("{failure}: {reason}"));
+                let failure = tr_with("conversation.shared.not_uploaded", &[("name", &file.label)]);
+                self.shared.upload_batch.as_mut().unwrap().fail(format!("{failure}: {reason}"));
             }
         }
         self.start_next_upload(cx);
     }
+
 }
 
 #[cfg(test)]

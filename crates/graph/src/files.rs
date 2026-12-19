@@ -6,7 +6,7 @@ use session::{Method, Request, Scope, Session};
 
 use crate::client::Graph;
 use crate::error::{Error, Result};
-use crate::library::LibraryUpload;
+use crate::library::{LibraryUpload, LibraryUploadEvent};
 use crate::outgoing::FileReference;
 use crate::people::decode_binary;
 use crate::urls;
@@ -14,6 +14,7 @@ use crate::urls;
 pub(crate) const FILES_SCOPE: &str = "Files.ReadWrite";
 const CHUNK_UNIT_BYTES: u64 = 327_680;
 pub const UPLOAD_CHUNK_BYTES: u64 = 4 * CHUNK_UNIT_BYTES;
+const LIBRARY_CHUNK_BYTES: u64 = 16 * CHUNK_UNIT_BYTES;
 pub const DOWNLOAD_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CHUNK_RETRIES: usize = 3;
 const MAX_NAME_ATTEMPTS: usize = 50;
@@ -130,7 +131,11 @@ pub fn etag_guid(etag: &str) -> Option<String> {
 
 /// Inclusive range of the chunk that starts at `start`; a multiple of 320 KiB long except at the end.
 pub fn chunk_range_at(start: u64, total: u64) -> (u64, u64) {
-    (start, (start + UPLOAD_CHUNK_BYTES).min(total) - 1)
+    range_for_chunk(start, total, UPLOAD_CHUNK_BYTES)
+}
+
+fn range_for_chunk(start: u64, total: u64, chunk: u64) -> (u64, u64) {
+    (start, (start + chunk).min(total) - 1)
 }
 
 pub fn chunk_ranges(total: u64) -> Vec<(u64, u64)> {
@@ -315,7 +320,7 @@ impl Graph {
             )
             .await?;
         let mut uploaded =
-            transfer_upload(session, &scope, created.body, bytes, progress, false, None).await?;
+            transfer_upload(session, &scope, created.body, bytes, progress, None, None).await?;
         uploaded.name = shown_name.to_owned();
         uploaded.home_drive = home_drive;
         Ok(uploaded)
@@ -328,13 +333,14 @@ impl Graph {
         name: &str,
         bytes: &[u8],
         decision: &LibraryUpload,
-        progress: &(dyn Fn(u8) + Send + Sync),
+        events: &(dyn Fn(LibraryUploadEvent) + Send + Sync),
     ) -> Result<UploadedFile> {
         if bytes.is_empty() {
             return Err(Error::EmptyUpload);
         }
         let scope = Scope::graph(FILES_SCOPE);
         let session = self.session();
+        events(LibraryUploadEvent::Phase("prepare"));
         let request = match decision {
             LibraryUpload::KeepBoth => {
                 let name = self
@@ -345,6 +351,7 @@ impl Graph {
             LibraryUpload::Create => library_create_request(folder, name),
             LibraryUpload::Replace(item) => {
                 // Re-read the same name and identity immediately before the conditional session.
+                events(LibraryUploadEvent::Phase("revalidate-target"));
                 let current = self.library_conflict(folder, name).await?;
                 if current.as_ref() != Some(item) || !item.can_replace() {
                     return Err(Error::LibraryConflictChanged);
@@ -352,6 +359,7 @@ impl Graph {
                 library_replace_request(folder, item)?
             }
         };
+        events(LibraryUploadEvent::Phase("create-session"));
         let created = session.send(request, &scope).await?;
         let replace_guard = match decision {
             LibraryUpload::Replace(item) => Some((self, folder, name, item)),
@@ -362,11 +370,12 @@ impl Graph {
             &scope,
             created.body,
             bytes,
-            progress,
-            true,
+            &|_| {},
+            Some(events),
             replace_guard,
         )
         .await?;
+        events(LibraryUploadEvent::Phase("verify-identity"));
         if uploaded.drive_id != folder.drive_id
             || matches!(decision, LibraryUpload::Replace(item) if uploaded.item_id != item.id)
         {
@@ -546,13 +555,25 @@ fn library_replace_request(folder: &DriveFolder, item: &crate::LibraryConflict) 
     Ok(request)
 }
 
+fn valid_library_ack(next: Option<u64>, end: u64, total: u64) -> bool {
+    next.is_some_and(|next| next == end + 1 && next < total && next % CHUNK_UNIT_BYTES == 0)
+}
+
+fn valid_library_resume(next: u64, end: u64, total: u64) -> bool {
+    next <= end + 1 && next < total && next % CHUNK_UNIT_BYTES == 0
+}
+
+fn library_fragment_retryable(status: Option<u16>) -> bool {
+    matches!(status, None | Some(0 | 408 | 416 | 429 | 500..=599))
+}
+
 async fn transfer_upload(
     session: &Session,
     scope: &Scope,
     created: Value,
     bytes: &[u8],
     progress: &(dyn Fn(u8) + Send + Sync),
-    library_upload: bool,
+    library_events: Option<&(dyn Fn(LibraryUploadEvent) + Send + Sync)>,
     replace_guard: Option<(&Graph, &DriveFolder, &str, &crate::LibraryConflict)>,
 ) -> Result<UploadedFile> {
     let upload_url = created
@@ -566,16 +587,31 @@ async fn transfer_upload(
         armed: true,
     };
     let total = bytes.len() as u64;
-    progress(0);
+    let emit = |event| {
+        if let Some(events) = library_events {
+            events(event);
+        }
+    };
+    let mut chunk = if library_events.is_some() {
+        LIBRARY_CHUNK_BYTES
+    } else {
+        UPLOAD_CHUNK_BYTES
+    };
+    let report = |sent: u64, percent: u8| {
+        progress(percent);
+        emit(LibraryUploadEvent::Progress { sent, total, percent });
+    };
+    report(0, 0);
     let mut offset = 0;
     let mut failures = 0;
     while offset < total {
-        let (start, end) = chunk_range_at(offset, total);
+        let (start, end) = range_for_chunk(offset, total, chunk);
         // The session creation is conditional. Recheck before the final PUT as well;
         // the service does not document an atomic eTag precondition on that PUT.
         if end + 1 == total
             && let Some((graph, folder, name, item)) = replace_guard
         {
+            emit(LibraryUploadEvent::Phase("revalidate-final"));
             if graph.library_conflict(folder, name).await?.as_ref() != Some(item) {
                 return Err(Error::LibraryConflictChanged);
             }
@@ -586,32 +622,75 @@ async fn transfer_upload(
             vec![("Content-Range".to_owned(), content_range(start, end, total))],
             STANDARD.encode(&bytes[start as usize..=end as usize]),
         );
-        match session.send(request, scope).await {
+        let started = std::time::Instant::now();
+        let response = session.send(request, scope).await;
+        let status = match &response {
+            Ok(answer) => Some(answer.status),
+            Err(session::Error::Api { status, .. }) => Some(*status),
+            Err(_) => None,
+        };
+        emit(LibraryUploadEvent::Fragment {
+            start,
+            bytes: end - start + 1,
+            status,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        });
+        match response {
             Ok(answer) if matches!(answer.status, 200 | 201) => {
                 guard.disarm();
-                progress(100);
+                if library_events.is_some() && end + 1 != total {
+                    return Err(Error::Upload("upload finished before the final fragment".into()));
+                }
+                report(total, 100);
                 let uploaded = finished_item(answer.body)?;
                 return Ok(uploaded);
             }
-            Ok(_) => {
+            Ok(answer) => {
+                if library_events.is_some() {
+                    if answer.status != 202 {
+                        return Err(Error::Upload("unexpected upload fragment response".into()));
+                    }
+                    // A library session must not silently skip an unacknowledged range.
+                    if !valid_library_ack(next_expected_start(&answer.body), end, total) {
+                        return Err(Error::Upload("unexpected next upload range; verify the library".into()));
+                    }
+                }
                 failures = 0;
                 offset = end + 1;
-                progress(percent_done(offset, total).min(99));
+                report(offset, percent_done(offset, total).min(99));
             }
             Err(
                 error @ session::Error::Api {
-                    status: 409 | 412, ..
+                    status: 404 | 409 | 412, ..
                 },
-            ) if library_upload => {
+            ) if library_events.is_some() => {
                 return Err(error.into());
             }
             Err(error) => {
+                if library_events.is_some() && !library_fragment_retryable(status) {
+                    return Err(error.into());
+                }
                 failures += 1;
                 if failures > MAX_CHUNK_RETRIES {
                     return Err(error.into());
                 }
-                if let Some(next) = resume_offset(session, &upload_url, scope).await {
-                    offset = next.min(total);
+                emit(LibraryUploadEvent::Phase("retry-fragment"));
+                if library_events.is_some() {
+                    if chunk > UPLOAD_CHUNK_BYTES {
+                        chunk = UPLOAD_CHUNK_BYTES;
+                        emit(LibraryUploadEvent::Phase("smaller-fragment"));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(1 << (failures - 1))).await;
+                }
+                match resume_offset(session, &upload_url, scope).await {
+                    Ok(Some(next)) => {
+                        if library_events.is_some() && !valid_library_resume(next, end, total) {
+                            return Err(Error::Upload("invalid resume range; verify the library".into()));
+                        }
+                        offset = next.min(total);
+                    }
+                    Err(error @ session::Error::Api { status: 404 | 409 | 412, .. }) if library_events.is_some() => return Err(error.into()),
+                    _ => {}
                 }
             }
         }
@@ -637,13 +716,13 @@ pub(crate) fn finished_item(body: Value) -> Result<UploadedFile> {
     })
 }
 
-async fn resume_offset(session: &Session, upload_url: &str, scope: &Scope) -> Option<u64> {
+async fn resume_offset(session: &Session, upload_url: &str, scope: &Scope) -> session::Result<Option<u64>> {
     let request = Request {
         anonymous: true,
         ..Request::get(upload_url)
     };
-    let answer = session.send(request, scope).await.ok()?;
-    next_expected_start(&answer.body)
+    let answer = session.send(request, scope).await?;
+    Ok(next_expected_start(&answer.body))
 }
 
 #[cfg(test)]
@@ -836,6 +915,35 @@ mod tests {
     fn chunk_size_stays_well_under_the_evaluate_timeout() {
         assert_eq!(UPLOAD_CHUNK_BYTES, 1_310_720);
         assert_eq!(chunk_range_at(1_310_720, 2_000_000), (1_310_720, 1_999_999));
+    }
+
+    #[test]
+    fn library_ack_resume_and_permanent_errors_fail_closed() {
+        let end = LIBRARY_CHUNK_BYTES - 1;
+        let total = LIBRARY_CHUNK_BYTES + 19;
+        assert!(valid_library_ack(Some(end + 1), end, total));
+        assert!(!valid_library_ack(None, end, total));
+        assert!(!valid_library_ack(Some(end), end, total));
+        assert!(!valid_library_ack(Some(total), end, total));
+        assert!(valid_library_resume(0, end, total));
+        assert!(valid_library_resume(UPLOAD_CHUNK_BYTES, end, total));
+        assert!(!valid_library_resume(1, end, total));
+        assert!(!valid_library_resume(total, end, total));
+        assert!(library_fragment_retryable(Some(503)));
+        assert!(library_fragment_retryable(Some(416)));
+        assert!(!library_fragment_retryable(Some(403)));
+        assert!(!library_fragment_retryable(Some(404)));
+        assert!(!library_fragment_retryable(Some(409)));
+    }
+
+    #[test]
+    fn library_fragments_are_five_mib_and_aligned_without_changing_chat() {
+        assert_eq!(LIBRARY_CHUNK_BYTES, 5 * 1024 * 1024);
+        assert_eq!(LIBRARY_CHUNK_BYTES % CHUNK_UNIT_BYTES, 0);
+        let total = LIBRARY_CHUNK_BYTES + 19;
+        assert_eq!(range_for_chunk(0, total, LIBRARY_CHUNK_BYTES), (0, LIBRARY_CHUNK_BYTES - 1));
+        assert_eq!(range_for_chunk(LIBRARY_CHUNK_BYTES, total, LIBRARY_CHUNK_BYTES), (LIBRARY_CHUNK_BYTES, total - 1));
+        assert_eq!(UPLOAD_CHUNK_BYTES, 1_310_720);
     }
 
     #[test]

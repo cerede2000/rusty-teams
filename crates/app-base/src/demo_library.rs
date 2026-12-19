@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::{Duration, Utc};
-use teams_core::{DriveEntry, LibraryConflict, LibraryUpload};
+use teams_core::{DriveEntry, DriveFolder, LibraryConflict, LibraryTransfer, LibraryUpload};
 
 const DEMO_SITE: &str = "https://demo.sharepoint.example/sites/demo";
 const AUTHORS: [&str; 4] = [
@@ -25,7 +25,7 @@ const NOTE_FILES: [(&str, u64); 2] = [
 ];
 const YEAR_FILES: [(&str, u64); 1] = [("Settings-spec-v3.docx", 120_500)];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct DemoLibrary {
     children: HashMap<String, Vec<DriveEntry>>,
     next_id: u64,
@@ -82,6 +82,53 @@ impl DemoLibrary {
             .push(entry.clone());
         self.children.insert(id, Vec::new());
         entry
+    }
+
+    pub fn ensure_folder(&mut self, parent: &str, name: &str) -> Option<DriveFolder> {
+        if !self.children.contains_key(parent) {
+            return None;
+        }
+        if let Some(entry) = self.children(parent).into_iter().find(|entry| entry.name.eq_ignore_ascii_case(name)) {
+            return entry.is_folder().then(|| entry.folder());
+        }
+        Some(self.create_folder(parent, name).folder())
+    }
+
+    pub fn transfer_item(&mut self, parent: &str, id: &str, destination: &str, action: LibraryTransfer) -> bool {
+        if parent == destination || id == destination || !self.children.contains_key(destination) {
+            return false;
+        }
+        let Some(entry) = self.children(parent).into_iter().find(|entry| entry.id == id) else {
+            return false;
+        };
+        if self.conflict(destination, &entry.name).is_some() || self.contains_folder(id, destination) {
+            return false;
+        }
+        match action {
+            LibraryTransfer::Move => {
+                let entries = self.children.get_mut(parent).unwrap();
+                let index = entries.iter().position(|entry| entry.id == id).unwrap();
+                let item = entries.remove(index);
+                self.children.get_mut(destination).unwrap().push(item);
+            }
+            LibraryTransfer::Copy => self.copy_subtree(&entry, destination),
+        }
+        true
+    }
+
+    fn contains_folder(&self, parent: &str, target: &str) -> bool {
+        parent == target || self.children(parent).iter().filter(|entry| entry.is_folder()).any(|entry| self.contains_folder(&entry.id, target))
+    }
+
+    fn copy_subtree(&mut self, entry: &DriveEntry, parent: &str) {
+        if entry.is_folder() {
+            let copied = self.create_folder(parent, &entry.name);
+            for child in self.children(&entry.id) {
+                self.copy_subtree(&child, &copied.id);
+            }
+        } else {
+            self.add_file(parent, &entry.name, entry.size);
+        }
     }
 
     pub fn add_file(&mut self, parent_id: &str, name: &str, size: u64) -> DriveEntry {
@@ -261,6 +308,25 @@ mod tests {
                 .iter()
                 .any(|entry| entry.is_folder() && entry.child_count == Some(1))
         );
+    }
+
+    #[test]
+    fn moves_keep_identity_and_copies_create_new_nested_items() {
+        let mut library = DemoLibrary::default();
+        let root = library.root("channel", "General");
+        let entries = library.children(&root.id);
+        let specs = entries.iter().find(|entry| entry.name == "Specs").unwrap();
+        let notes = entries.iter().find(|entry| entry.name == "Meeting notes").unwrap();
+        let child = library.children(&specs.id).into_iter().find(DriveEntry::is_folder).unwrap();
+        assert!(!library.transfer_item(&root.id, &specs.id, &child.id, LibraryTransfer::Move));
+        assert!(library.transfer_item(&root.id, &specs.id, &notes.id, LibraryTransfer::Copy));
+        let copy = library.children(&notes.id).into_iter().find(|entry| entry.name == "Specs").unwrap();
+        assert_ne!(copy.id, specs.id);
+        assert_eq!(library.children(&copy.id).len(), library.children(&specs.id).len());
+        assert!(!library.transfer_item(&root.id, &specs.id, &notes.id, LibraryTransfer::Move));
+        let file = entries.iter().find(|entry| !entry.is_folder()).unwrap();
+        assert!(library.transfer_item(&root.id, &file.id, &notes.id, LibraryTransfer::Move));
+        assert!(library.children(&notes.id).iter().any(|entry| entry.id == file.id));
     }
 
     #[test]
