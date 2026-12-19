@@ -55,6 +55,7 @@ struct RawEntry {
     last_modified_by: Option<RawActor>,
     folder: Option<RawFolder>,
     decorator: Option<serde_json::Value>,
+    list_item: Option<serde_json::Value>,
     #[serde(default, rename = "@microsoft.graph.downloadUrl")]
     download_url: Option<String>,
     parent_reference: Option<RawParent>,
@@ -93,6 +94,46 @@ pub(crate) fn folder_icon_color(decorator: &serde_json::Value) -> Option<String>
         .map(str::to_owned)
 }
 
+// SharePoint stores the folder palette index in a hidden list item field.
+// The Graph fields expansion returns it as a decimal string.
+pub(crate) fn folder_list_color(list_item: &serde_json::Value) -> Option<String> {
+    let value = list_item.get("fields")?.get("_ColorHex")?;
+    let index = match value {
+        serde_json::Value::String(value) if value.is_empty() => 0,
+        serde_json::Value::String(value) => value.parse::<usize>().ok()?,
+        _ => usize::try_from(value.as_u64()?).ok()?,
+    };
+    const COLORS: [&str; 16] = [
+        "yellow",
+        "darkRed",
+        "darkOrange",
+        "darkGreen",
+        "darkTeal",
+        "darkBlue",
+        "darkPurple",
+        "darkPink",
+        "gray",
+        "lightRed",
+        "lightOrange",
+        "lightGreen",
+        "lightTeal",
+        "lightBlue",
+        "lightPurple",
+        "lightPink",
+    ];
+    COLORS.get(index).map(|color| (*color).to_owned())
+}
+
+fn can_retry_plain_listing(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Session(session::Error::Api {
+            status: 400 | 403 | 501,
+            ..
+        })
+    )
+}
+
 impl From<RawEntry> for DriveEntry {
     fn from(raw: RawEntry) -> Self {
         let modified_by = raw.last_modified_by.and_then(|actor| {
@@ -102,7 +143,10 @@ impl From<RawEntry> for DriveEntry {
                 .and_then(|identity| identity.display_name)
         });
         let folder_color = if raw.folder.is_some() {
-            raw.decorator.as_ref().and_then(folder_icon_color)
+            raw.list_item
+                .as_ref()
+                .and_then(folder_list_color)
+                .or_else(|| raw.decorator.as_ref().and_then(folder_icon_color))
         } else {
             None
         };
@@ -140,12 +184,25 @@ impl Graph {
     }
 
     pub async fn list_children(&self, folder: &DriveFolder) -> Result<Vec<DriveEntry>> {
-        let mut entries: Vec<DriveEntry> = self
+        let scope = Scope::graph(FILES_SCOPE);
+        let mut entries: Vec<DriveEntry> = match self
             .get_all(
-                &urls::folder_children(&folder.drive_id, &folder.item_id),
-                Scope::graph(FILES_SCOPE),
+                &urls::folder_children_with_colors(&folder.drive_id, &folder.item_id),
+                scope.clone(),
             )
-            .await?;
+            .await
+        {
+            Ok(entries) => entries,
+            // Some drives or delegated scopes may not support expanding listItem.
+            Err(error) if can_retry_plain_listing(&error) => {
+                self.get_all(
+                    &urls::folder_children(&folder.drive_id, &folder.item_id),
+                    scope,
+                )
+                .await?
+            }
+            Err(error) => return Err(error),
+        };
         for entry in &mut entries {
             entry.fill_missing_drive_id(&folder.drive_id);
         }
@@ -238,6 +295,83 @@ mod tests {
     }
 
     #[test]
+    fn sharepoint_palette_indices_are_decoded() {
+        let colors = [
+            "yellow",
+            "darkRed",
+            "darkOrange",
+            "darkGreen",
+            "darkTeal",
+            "darkBlue",
+            "darkPurple",
+            "darkPink",
+            "gray",
+            "lightRed",
+            "lightOrange",
+            "lightGreen",
+            "lightTeal",
+            "lightBlue",
+            "lightPurple",
+            "lightPink",
+        ];
+        for (index, color) in colors.iter().enumerate() {
+            for value in [json!(index.to_string()), json!(index)] {
+                let item = json!({"fields": {"_ColorHex": value}});
+                assert_eq!(folder_list_color(&item).as_deref(), Some(*color));
+            }
+        }
+        assert_eq!(
+            folder_list_color(&json!({"fields": {"_ColorHex": ""}})).as_deref(),
+            Some("yellow")
+        );
+        for value in [
+            json!(null),
+            json!("unknown"),
+            json!(16),
+            json!(-1),
+            json!(false),
+            json!({}),
+        ] {
+            assert_eq!(
+                folder_list_color(&json!({"fields": {"_ColorHex": value}})),
+                None
+            );
+        }
+        assert_eq!(folder_list_color(&json!({"fields": {}})), None);
+    }
+
+    #[test]
+    fn expanded_list_items_preserve_download_urls_and_use_decorator_as_fallback() {
+        let entries = page(json!({"value": [
+            {"id": "a", "name": "Folder", "folder": {}, "listItem": {"fields": {"_ColorHex": "5"}}, "decorator": {"iconColor": "darkRed"}},
+            {"id": "b", "name": "Folder", "folder": {}, "listItem": {"fields": {"_ColorHex": "invalid"}}, "decorator": {"iconColor": "darkRed"}},
+            {"id": "c", "name": "File.pdf", "file": {}, "listItem": {"fields": {"_ColorHex": "5"}}, "@microsoft.graph.downloadUrl": "https://dl.example/file"},
+            {"id": "d", "name": "Folder", "folder": {}, "listItem": null}
+        ]})).items;
+        assert_eq!(entries[0].folder_color.as_deref(), Some("darkBlue"));
+        assert_eq!(entries[1].folder_color.as_deref(), Some("darkRed"));
+        assert_eq!(entries[2].folder_color, None);
+        assert_eq!(
+            entries[2].download_url.as_deref(),
+            Some("https://dl.example/file")
+        );
+        assert_eq!(entries[3].folder_color, None);
+    }
+
+    #[test]
+    fn only_unsupported_or_denied_expansion_retries_the_plain_listing() {
+        for status in [400, 403, 501] {
+            let error = session::Error::api(status, "url", json!({})).into();
+            assert!(can_retry_plain_listing(&error));
+        }
+        for status in [401, 404, 429, 500, 503] {
+            let error = session::Error::api(status, "url", json!({})).into();
+            assert!(!can_retry_plain_listing(&error));
+        }
+        assert!(!can_retry_plain_listing(&Error::ForeignNextLink));
+    }
+
+    #[test]
     fn listing_fills_missing_drive_ids_and_keeps_explicit_ones() {
         let mut entries = page(json!({"value": [
             {"id": "subfolder", "name": "Subfolder", "folder": {}},
@@ -266,5 +400,10 @@ mod tests {
         let url = urls::folder_children("b!d", "01ABC");
         assert!(url.ends_with("/children?$top=200"));
         assert!(!url.contains("$select"));
+        let expanded = urls::folder_children_with_colors("b!d", "01ABC");
+        assert_eq!(
+            expanded,
+            format!("{url}&$expand=listItem($expand=fields($select=_ColorHex))")
+        );
     }
 }

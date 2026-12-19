@@ -101,7 +101,9 @@ fn shared_entry(item: &Value) -> Option<DriveEntry> {
             .get("folder")
             .map(|folder| folder["childCount"].as_u64().unwrap_or(0)),
         folder_color: if remote["folder"].is_object() {
-            crate::library::folder_icon_color(&remote["decorator"])
+            crate::library::folder_list_color(&remote["listItem"])
+                .or_else(|| crate::library::folder_icon_color(&remote["decorator"]))
+                .or_else(|| crate::library::folder_list_color(&item["listItem"]))
                 .or_else(|| crate::library::folder_icon_color(&item["decorator"]))
         } else {
             None
@@ -304,11 +306,19 @@ mod tests {
         });
         let color = |item: &Value| shared_entry(item).unwrap().folder_color;
         assert_eq!(color(&item).as_deref(), Some("darkBlue"));
+        item["remoteItem"]["listItem"] = json!({"fields": {"_ColorHex": "3"}});
+        assert_eq!(color(&item).as_deref(), Some("darkGreen"));
+        item["remoteItem"]["listItem"] = json!({"fields": {"_ColorHex": "invalid"}});
+        assert_eq!(color(&item).as_deref(), Some("darkBlue"));
         item["remoteItem"]["decorator"] = json!({"iconColor": 42});
         assert_eq!(color(&item).as_deref(), Some("darkOrange"));
+        item["listItem"] = json!({"fields": {"_ColorHex": "7"}});
+        assert_eq!(color(&item).as_deref(), Some("darkPink"));
+        item["listItem"] = json!(null);
         item["decorator"] = json!(null);
         assert_eq!(color(&item), None);
         item["decorator"] = json!({"iconColor": "darkOrange"});
+        item["listItem"] = json!({"fields": {"_ColorHex": "7"}});
         item["remoteItem"].as_object_mut().unwrap().remove("folder");
         assert_eq!(color(&item), None);
     }
