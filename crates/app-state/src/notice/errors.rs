@@ -95,6 +95,7 @@ pub fn describe_graph(error: &graph::Error) -> String {
         Error::Decode(detail) => with_error("errors.graph.decode", detail),
         Error::NotAMember => tr("errors.graph.not_a_member"),
         Error::EmptyUpload => tr("errors.graph.empty_upload"),
+        Error::LibraryConflictChanged => tr("errors.graph.library_conflict_changed"),
         Error::Upload(detail) => {
             if detail == "Chat members not loaded yet." {
                 tr("errors.graph.members_not_loaded")
@@ -271,6 +272,8 @@ mod tests {
         let error = session::Error::NoAppTab;
         assert_eq!(describe_session(&error), error.to_string());
         let error = graph::Error::NotAMember;
+        assert_eq!(describe_graph(&error), error.to_string());
+        let error = graph::Error::LibraryConflictChanged;
         assert_eq!(describe_graph(&error), error.to_string());
         let error = teams_core::Error::UnknownConversation("19:x".to_owned());
         assert_eq!(describe_core(&error), error.to_string());

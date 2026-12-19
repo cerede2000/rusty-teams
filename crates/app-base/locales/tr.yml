@@ -2706,6 +2706,7 @@ errors:
     decode: "ikili yanıt çözümlenemiyor: %{error}"
     not_a_member: bu sohbetin üyesi değilsiniz
     empty_upload: boş bir dosya yüklenemez
+    library_conflict_changed: "mevcut dosya değiştirildi; yeniden seçim yapın"
     upload: "karşıya yükleme başarısız oldu: %{error}"
     members_not_loaded: Sohbet üyeleri henüz yüklenmedi.
     sharing_denied: "paylaşım reddedildi: %{error}"

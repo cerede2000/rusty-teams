@@ -845,3 +845,6 @@ shared_tab:
   keep_both: "Conservar ambos"
   upload_conflict: "«%{name}» ya existe en esta carpeta. Elige una acción."
   copy_links: "Copiar vínculos (%{count})"
+errors:
+  graph:
+    library_conflict_changed: "el archivo existente ha cambiado; elige de nuevo"

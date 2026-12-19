@@ -2706,6 +2706,7 @@ errors:
     decode: "nie można zdekodować odpowiedzi binarnej: %{error}"
     not_a_member: "nie jesteś członkiem tego czatu"
     empty_upload: "nie można przekazać pustego pliku"
+    library_conflict_changed: "istniejący plik został zmieniony; wybierz ponownie"
     upload: "przekazywanie nie powiodło się: %{error}"
     members_not_loaded: "Członkowie czatu nie zostali jeszcze wczytani."
     sharing_denied: "odmowa udostępnienia: %{error}"

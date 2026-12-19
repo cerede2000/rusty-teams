@@ -2706,6 +2706,7 @@ errors:
     decode: "無法解碼二進位回應：%{error}"
     not_a_member: "您不是此聊天的成員"
     empty_upload: "無法上傳空白檔案"
+    library_conflict_changed: "現有檔案已變更，請重新選擇"
     upload: "上傳失敗：%{error}"
     members_not_loaded: "尚未載入聊天成員。"
     sharing_denied: "分享遭拒：%{error}"

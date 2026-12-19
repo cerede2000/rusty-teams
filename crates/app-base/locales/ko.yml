@@ -2706,6 +2706,7 @@ errors:
     decode: "이진 응답을 디코딩할 수 없습니다: %{error}"
     not_a_member: "이 채팅의 참가자가 아닙니다"
     empty_upload: "빈 파일은 업로드할 수 없습니다"
+    library_conflict_changed: "기존 파일이 변경되었습니다. 다시 선택하세요"
     upload: "업로드하지 못했습니다: %{error}"
     members_not_loaded: "채팅 참가자를 아직 로드하지 않았습니다."
     sharing_denied: "공유가 거부되었습니다: %{error}"

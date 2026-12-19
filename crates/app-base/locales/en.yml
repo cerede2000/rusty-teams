@@ -2706,6 +2706,7 @@ errors:
     decode: "cannot decode a binary answer: %{error}"
     not_a_member: "you are not a member of this chat"
     empty_upload: "cannot upload an empty file"
+    library_conflict_changed: "the existing file has changed; choose again"
     upload: "upload failed: %{error}"
     members_not_loaded: "Chat members not loaded yet."
     sharing_denied: "sharing denied: %{error}"

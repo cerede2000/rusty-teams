@@ -876,3 +876,6 @@ shared_tab:
   keep_both: "Manter ambos"
   upload_conflict: "“%{name}” já existe nesta pasta. Escolha uma ação."
   copy_links: "Copiar links (%{count})"
+errors:
+  graph:
+    library_conflict_changed: "o arquivo existente foi alterado; escolha novamente"

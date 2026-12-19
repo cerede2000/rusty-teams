@@ -845,3 +845,6 @@ shared_tab:
   keep_both: "Beide behouden"
   upload_conflict: "‘%{name}’ bestaat al in deze map. Kies een actie."
   copy_links: "Koppelingen kopiëren (%{count})"
+errors:
+  graph:
+    library_conflict_changed: "het bestaande bestand is gewijzigd; kies opnieuw"

@@ -2584,6 +2584,7 @@ errors:
     decode: "バイナリの応答をデコードできません: %{error}"
     not_a_member: "あなたはこのチャットのメンバーではありません"
     empty_upload: "空のファイルはアップロードできません"
+    library_conflict_changed: "既存のファイルが変更されました。もう一度選択してください"
     upload: "アップロードに失敗しました: %{error}"
     members_not_loaded: "チャットのメンバーをまだ読み込んでいません。"
     sharing_denied: "共有が拒否されました: %{error}"

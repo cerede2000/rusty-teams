@@ -2706,6 +2706,7 @@ errors:
     decode: "nemožno dekódovať binárnu odpoveď: %{error}"
     not_a_member: "nie ste členom tohto chatu"
     empty_upload: "nemožno nahrať prázdny súbor"
+    library_conflict_changed: "existujúci súbor sa zmenil; vyberte znova"
     upload: "nahrávanie zlyhalo: %{error}"
     members_not_loaded: "Členovia chatu ešte neboli načítaní."
     sharing_denied: "zdieľanie bolo zamietnuté: %{error}"
