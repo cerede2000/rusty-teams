@@ -127,6 +127,7 @@ jobs:
             local point
             point="$(locate "$@")" || { echo "::error::Demo UI label not found: $2"; return 1; }
             read -r px py <<<"$point"
+            echo "Clicking visible label $2 at $px,$py"
             xdotool mousemove "$px" "$py" click 1
             sleep 2
           }
@@ -164,6 +165,9 @@ jobs:
           shot screenshots/demo-delete-confirm.png
           click_label screenshots/demo-delete-confirm.png "Cancel" 350 120 1250 320
           shot screenshots/demo-delete-cancelled.png
+          if locate screenshots/demo-delete-cancelled.png "Cancel" 350 120 1250 320 >/dev/null; then
+            echo "::error::Delete confirmation still visible after cancellation"; exit 1
+          fi
           locate screenshots/demo-delete-cancelled.png "Specs trial" 350 120 1250 780 >/dev/null
           read -r px py <<<"$(locate screenshots/demo-delete-cancelled.png "Specs trial" 350 120 1250 780)"
           xdotool mousemove "$px" "$py" click 3
@@ -171,8 +175,14 @@ jobs:
           shot screenshots/demo-menu-confirm-delete.png
           click_label screenshots/demo-menu-confirm-delete.png "Delete" 350 120 1270 790
           shot screenshots/demo-delete-confirm-again.png
-          click_label screenshots/demo-delete-confirm-again.png "Delete" 350 120 1250 320
+          # The prompt repeats "Delete" in its explanatory text. Find the button
+          # on the same row as Cancel, not the first matching OCR word.
+          read -r cancel_x cancel_y <<<"$(locate screenshots/demo-delete-confirm-again.png "Cancel" 350 120 1250 320)"
+          click_label screenshots/demo-delete-confirm-again.png "Delete" "$((cancel_x + 20))" "$((cancel_y - 10))" 1250 "$((cancel_y + 10))"
           shot screenshots/demo-deleted.png
+          if locate screenshots/demo-deleted.png "Cancel" 350 120 1250 320 >/dev/null; then
+            echo "::error::Delete confirmation still visible after confirmation"; exit 1
+          fi
           if locate screenshots/demo-deleted.png "Specs trial" 350 120 1250 780 >/dev/null; then
             echo "::error::Demo folder still present after confirmation"; exit 1
           fi
