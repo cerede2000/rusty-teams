@@ -1,4 +1,4 @@
-name: Channel library actions demo evidence
+name: Advanced channel library transfer demo evidence
 on:
   push:
     branches: [ci/1127-channel-library-actions-demo]
@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 9d18053084ff3eda8c78a72454573f314fa963ff
+  SOURCE_SHA: 636690c3b73f5ccf418ed1e548964dc0c51d5b34
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -144,6 +144,45 @@ jobs:
             shot screenshots/demo-theme-folders.png
           fi
           locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Demo folder listing not visible"; exit 1; }
+
+          # Copy a fictional folder into another, then independently verify destination contents.
+          read -r px py <<<"$(locate screenshots/demo-theme-folders.png "Meeting notes" 350 120 1250 780)"
+          xdotool mousemove "$px" "$py" click 3
+          sleep 1
+          shot screenshots/demo-copy-menu.png
+          click_label screenshots/demo-copy-menu.png "Copy to" 350 100 1270 790
+          shot screenshots/demo-copy-destination.png
+          click_label screenshots/demo-copy-destination.png "Specs" 350 100 1250 780
+          shot screenshots/demo-copy-confirm.png
+          click_label screenshots/demo-copy-confirm.png "Copy here" 350 100 1270 790
+          shot screenshots/demo-copy-source.png
+          locate screenshots/demo-copy-source.png "Meeting notes" 350 120 1250 780 >/dev/null
+          click_label screenshots/demo-copy-source.png "Specs" 350 120 1250 780
+          shot screenshots/demo-copy-result.png
+          locate screenshots/demo-copy-result.png "Meeting notes" 350 120 1250 780 >/dev/null
+          click_label screenshots/demo-copy-result.png "Platform General" 350 90 1250 350
+          shot screenshots/demo-after-copy.png
+          # Move a folder or file by explicit destination; verify origin and target.
+          read -r px py <<<"$(locate screenshots/demo-after-copy.png "Postmortem-Draft.docx" 350 120 1250 780)"
+          xdotool mousemove "$px" "$py" click 3
+          sleep 1
+          shot screenshots/demo-move-menu.png
+          click_label screenshots/demo-move-menu.png "Move to" 350 100 1270 790
+          shot screenshots/demo-move-destination.png
+          click_label screenshots/demo-move-destination.png "Meeting notes" 350 100 1250 780
+          shot screenshots/demo-move-confirm.png
+          click_label screenshots/demo-move-confirm.png "Move here" 350 100 1270 790
+          shot screenshots/demo-move-source.png
+          if locate screenshots/demo-move-source.png "Postmortem-Draft.docx" 350 120 1250 780 >/dev/null; then
+            echo "::error::Moved file still in source"; exit 1
+          fi
+          click_label screenshots/demo-move-source.png "Meeting notes" 350 120 1250 780
+          shot screenshots/demo-move-result.png
+          locate screenshots/demo-move-result.png "Postmortem-Draft.docx" 350 120 1250 780 >/dev/null
+          click_label screenshots/demo-move-result.png "Platform General" 350 90 1250 350
+          shot screenshots/demo-theme-folders.png
+          echo "Copy folder and move file completed in authentic demo." > screenshots/UI-CHECKS.txt
+
           # Rename an existing demo folder, then exercise the deletion cancellation and confirmation.
           read -r px py <<<"$(locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780)"
           xdotool mousemove "$px" "$py" click 3
@@ -163,9 +202,9 @@ jobs:
           shot screenshots/demo-context-menu-delete.png
           click_label screenshots/demo-context-menu-delete.png "Delete" 350 120 1270 790
           shot screenshots/demo-delete-confirm.png
-          click_label screenshots/demo-delete-confirm.png "Cancel" 350 120 1250 320
+          click_label screenshots/demo-delete-confirm.png "Cancel" 350 120 1250 380
           shot screenshots/demo-delete-cancelled.png
-          if locate screenshots/demo-delete-cancelled.png "Cancel" 350 120 1250 320 >/dev/null; then
+          if locate screenshots/demo-delete-cancelled.png "Cancel" 350 120 1250 380 >/dev/null; then
             echo "::error::Delete confirmation still visible after cancellation"; exit 1
           fi
           locate screenshots/demo-delete-cancelled.png "Specs trial" 350 120 1250 780 >/dev/null
@@ -177,26 +216,26 @@ jobs:
           shot screenshots/demo-delete-confirm-again.png
           # The prompt repeats "Delete" in its explanatory text. Find the button
           # on the same row as Cancel, not the first matching OCR word.
-          read -r cancel_x cancel_y <<<"$(locate screenshots/demo-delete-confirm-again.png "Cancel" 350 120 1250 320)"
+          read -r cancel_x cancel_y <<<"$(locate screenshots/demo-delete-confirm-again.png "Cancel" 350 120 1250 380)"
           click_label screenshots/demo-delete-confirm-again.png "Delete" "$((cancel_x + 20))" "$((cancel_y - 10))" 1250 "$((cancel_y + 10))"
           shot screenshots/demo-deleted.png
-          if locate screenshots/demo-deleted.png "Cancel" 350 120 1250 320 >/dev/null; then
+          if locate screenshots/demo-deleted.png "Cancel" 350 120 1250 380 >/dev/null; then
             echo "::error::Delete confirmation still visible after confirmation"; exit 1
           fi
           if locate screenshots/demo-deleted.png "Specs trial" 350 120 1250 780 >/dev/null; then
             echo "::error::Demo folder still present after confirmation"; exit 1
           fi
           locate screenshots/demo-deleted.png "Meeting notes" 350 120 1250 780 >/dev/null
-          echo "Rename, cancel delete and confirm delete completed in actual demo." > screenshots/UI-CHECKS.txt
+          echo "Rename, cancel delete and confirm delete completed in actual demo." >> screenshots/UI-CHECKS.txt
           # Try the native upload chooser. Xvfb runners may lack an interactive portal;
           # keep the original screenshots and record that limitation rather than spoofing the UI.
           mkdir -p "$RUNNER_TEMP/library-demo-upload"
-          printf 'Fictional demo content\n' > "$RUNNER_TEMP/library-demo-upload/Postmortem-Draft.docx"
-          click_label screenshots/demo-deleted.png "Upload" 350 100 1270 225
+          printf 'Fictional demo content\n' > "$RUNNER_TEMP/library-demo-upload/Rollout-Plan.pdf"
+          click_label screenshots/demo-deleted.png "Upload" 350 100 1270 280
           sleep 3
           shot screenshots/demo-upload-picker.png
           xdotool key ctrl+l
-          xdotool type --clearmodifiers "$RUNNER_TEMP/library-demo-upload/Postmortem-Draft.docx"
+          xdotool type --clearmodifiers "$RUNNER_TEMP/library-demo-upload/Rollout-Plan.pdf"
           xdotool key Return
           sleep 3
           shot screenshots/demo-upload-conflict.png
@@ -208,11 +247,17 @@ jobs:
             echo "Upload conflict prompt could not be reached via the native chooser on headless Linux; not visually validated." >> screenshots/UI-CHECKS.txt
             echo "::warning::Upload conflict prompt not visually validated on the headless runner"
           fi
+          xdotool key Escape
+          sleep 1
+          shot screenshots/demo-final-library.png
+          if locate screenshots/demo-final-library.png "Upload folder" 350 100 1270 300 >/dev/null; then
+            echo "Folder upload command visible; native chooser and transfer progress require interactive Windows testing." >> screenshots/UI-CHECKS.txt
+          fi
       - name: Upload unmodified demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: library-actions-demo-evidence
+          name: library-transfer-demo-evidence
           path: screenshots/
           if-no-files-found: warn
           retention-days: 14
