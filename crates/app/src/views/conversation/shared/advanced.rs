@@ -124,7 +124,9 @@ pub(super) fn scan_upload_tree(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #[cfg(unix)]
+    use super::safe_upload_file;
+    use super::{UploadTask, scan_upload_tree};
     #[cfg(unix)]
     #[test]
     fn upload_scan_and_download_path_check_do_not_follow_links() {
@@ -960,7 +962,7 @@ impl ConversationView {
 
 #[cfg(test)]
 mod download_tests {
-    use super::*;
+    use super::fresh_directory;
     #[test]
     fn download_directory_never_reuses_existing_names_or_escapes_parent() {
         let path = std::env::temp_dir().join(format!(

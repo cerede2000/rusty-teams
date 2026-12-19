@@ -662,7 +662,16 @@ fn render_destination(view: DestinationView<'_>, run: &SharedRun) -> AnyElement 
                     tr("common.cancel"),
                     SharedCommand::CancelTransfer,
                     run,
-                )),
+                ))
+                .child(
+                    action_button(
+                        "destination-confirm",
+                        here,
+                        SharedCommand::ConfirmTransfer(view.revision),
+                        run,
+                    )
+                    .disabled(!view.can_confirm),
+                ),
         )
         .child(
             h_flex()
@@ -711,17 +720,6 @@ fn render_destination(view: DestinationView<'_>, run: &SharedRun) -> AnyElement 
         })
         .child(trail)
         .child(body)
-        .child(
-            h_flex().justify_end().child(
-                action_button(
-                    "destination-confirm",
-                    here,
-                    SharedCommand::ConfirmTransfer(view.revision),
-                    run,
-                )
-                .disabled(!view.can_confirm),
-            ),
-        )
         .into_any_element()
 }
 
