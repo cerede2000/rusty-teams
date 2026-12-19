@@ -33,6 +33,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: folder-colors-demo
+          cache-on-failure: true
       - name: Install headless screenshot dependencies
         run: |
           sudo apt-get install -y xvfb xdotool xclip imagemagick mesa-vulkan-drivers locales tesseract-ocr tesseract-ocr-eng
@@ -116,8 +117,11 @@ jobs:
           locate() {
             local png="$1"; shift
             local tsv="$RUNNER_TEMP/folder-demo-ocr.tsv"
-            tesseract "$png" stdout --psm 11 tsv > "$tsv" 2>/dev/null
-            python3 "$RUNNER_TEMP/find-label.py" "$tsv" "$@"
+            for psm in 11 6; do
+              tesseract "$png" stdout --psm "$psm" tsv > "$tsv" 2>/dev/null
+              if python3 "$RUNNER_TEMP/find-label.py" "$tsv" "$@"; then return 0; fi
+            done
+            return 1
           }
           click_label() {
             local point
@@ -127,8 +131,17 @@ jobs:
             sleep 2
           }
           shot screenshots/demo-channel.png
-          click_label screenshots/demo-channel.png "Files" 360 35 1280 125
+          # The exact prior head's capture shows the English channel tab is Shared, not Files.
+          if locate screenshots/demo-channel.png "Shared" 360 70 1280 145; then
+            click_label screenshots/demo-channel.png "Shared" 360 70 1280 145
+          else
+            click_label screenshots/demo-channel.png "Files" 360 35 1280 145
+          fi
           shot screenshots/demo-theme-folders.png
+          if ! locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null; then
+            click_label screenshots/demo-theme-folders.png "In library" 350 125 1250 240
+            shot screenshots/demo-theme-folders.png
+          fi
           locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Demo folder listing not visible"; exit 1; }
           xdotool windowfocus --sync "$window"
           xdotool keydown ctrl
@@ -138,22 +151,27 @@ jobs:
           xdotool keyup ctrl
           sleep 2
           shot screenshots/demo-settings.png
-          click_label screenshots/demo-settings.png "Appearance and accessibility" 50 130 330 440
+          if locate screenshots/demo-settings.png "Appearance and accessibility" 48 90 340 750; then
+            click_label screenshots/demo-settings.png "Appearance and accessibility" 48 90 340 750
+          else
+            click_label screenshots/demo-settings.png "Appearance" 48 90 340 750
+          fi
           shot screenshots/demo-appearance-before.png
           found=false
-          for _ in 1 2 3 4 5 6 7 8; do
+          for _ in $(seq 1 15); do
             if locate screenshots/demo-appearance-before.png "Use SharePoint folder colors" 340 90 1215 750; then
               found=true
               break
             fi
-            xdotool mousemove 900 600 click --repeat 6 5
+            xdotool mousemove 900 600 click --repeat 3 5
             sleep 1
             shot screenshots/demo-appearance-before.png
           done
           test "$found" = true || { echo "::error::Folder colors setting not visible"; exit 1; }
           click_label screenshots/demo-appearance-before.png "Use SharePoint folder colors" 340 90 1215 750
           shot screenshots/demo-appearance-enabled.png
-          xdotool mousemove 1192 88 click 1
+          # SettingsDialog handles Escape; do not rely on a guessed close button coordinate.
+          xdotool key Escape
           sleep 2
           shot screenshots/demo-sharepoint-folders.png
           locate screenshots/demo-sharepoint-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Folder listing not visible after toggling"; exit 1; }
