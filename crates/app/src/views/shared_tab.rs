@@ -220,7 +220,9 @@ fn upload_menu(generation: u64, run: &SharedRun) -> impl IntoElement {
             menu.item(
                 PopupMenuItem::new(tr("shared_tab.upload_files"))
                     .icon(menu_icon(IconName::Upload))
-                    .on_click(move |_, window, cx| files(SharedCommand::Upload(generation), window, cx)),
+                    .on_click(move |_, window, cx| {
+                        files(SharedCommand::Upload(generation), window, cx)
+                    }),
             )
             .item(
                 PopupMenuItem::new(tr("shared_tab.upload_folder"))
