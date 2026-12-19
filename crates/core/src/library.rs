@@ -1,5 +1,6 @@
 use graph::{
-    DriveEntry, DriveFolder, LibraryConflict, LibraryTransfer, LibraryUpload, LibraryUploadEvent, UploadDestination, UploadedFile,
+    DriveEntry, DriveFolder, LibraryConflict, LibraryTransfer, LibraryUpload, LibraryUploadEvent,
+    UploadDestination, UploadedFile,
 };
 
 use crate::engine::{Conversation, SyncEngine};
@@ -85,12 +86,24 @@ impl<R: Remote> SyncEngine<R> {
         self.remote.library_destination(folder).await
     }
 
-    pub async fn ensure_library_folder(&self, folder: &DriveFolder, name: &str) -> Result<DriveFolder> {
+    pub async fn ensure_library_folder(
+        &self,
+        folder: &DriveFolder,
+        name: &str,
+    ) -> Result<DriveFolder> {
         self.remote.ensure_library_folder(folder, name).await
     }
 
-    pub async fn transfer_library_item(&self, parent: &DriveFolder, entry: &DriveEntry, destination: &DriveFolder, action: LibraryTransfer) -> Result<()> {
-        self.remote.transfer_library_item(parent, entry, destination, action).await
+    pub async fn transfer_library_item(
+        &self,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+        destination: &DriveFolder,
+        action: LibraryTransfer,
+    ) -> Result<()> {
+        self.remote
+            .transfer_library_item(parent, entry, destination, action)
+            .await
     }
 
     pub async fn upload_library_file(
@@ -126,7 +139,13 @@ impl<R: Remote> SyncEngine<R> {
 
 /// A server-side missing item/session needs a fresh lookup, never an implicit overwrite.
 pub fn is_library_upload_missing(error: &Error) -> bool {
-    matches!(error, Error::Graph(graph::Error::Session(session::Error::Api { status: 404, .. })))
+    matches!(
+        error,
+        Error::Graph(graph::Error::Session(session::Error::Api {
+            status: 404,
+            ..
+        }))
+    )
 }
 
 /// Only an explicit conflict or failed precondition can return to the user's choice.

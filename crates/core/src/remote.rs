@@ -23,9 +23,10 @@ use chatsvc::{
 };
 use chrono::{DateTime, Utc};
 use graph::{
-    Channel, Chat, CloudFile, DriveEntry, DriveFolder, Graph, LibraryConflict, LibraryTransfer, LibraryUpload, LibraryUploadEvent,
-    Member, Message, MessageExtras, MessageTarget, OutgoingMention, Photo, Presence, QuickSite,
-    Recipient, SharedFile, Tag, Team, UploadDestination, UploadedFile, User,
+    Channel, Chat, CloudFile, DriveEntry, DriveFolder, Graph, LibraryConflict, LibraryTransfer,
+    LibraryUpload, LibraryUploadEvent, Member, Message, MessageExtras, MessageTarget,
+    OutgoingMention, Photo, Presence, QuickSite, Recipient, SharedFile, Tag, Team,
+    UploadDestination, UploadedFile, User,
 };
 
 use crate::error::{Error, Result};
@@ -272,11 +273,21 @@ pub trait Remote {
         Err(Error::Unsupported("a library destination"))
     }
 
-    async fn ensure_library_folder(&self, _parent: &DriveFolder, _name: &str) -> Result<DriveFolder> {
+    async fn ensure_library_folder(
+        &self,
+        _parent: &DriveFolder,
+        _name: &str,
+    ) -> Result<DriveFolder> {
         Err(Error::Unsupported("importing a folder"))
     }
 
-    async fn transfer_library_item(&self, _parent: &DriveFolder, _entry: &DriveEntry, _destination: &DriveFolder, _action: LibraryTransfer) -> Result<()> {
+    async fn transfer_library_item(
+        &self,
+        _parent: &DriveFolder,
+        _entry: &DriveEntry,
+        _destination: &DriveFolder,
+        _action: LibraryTransfer,
+    ) -> Result<()> {
         Err(Error::Unsupported("transferring a library item"))
     }
 
@@ -1269,7 +1280,13 @@ impl Remote for Graph {
         Ok(Graph::ensure_library_folder(self, parent, name).await?)
     }
 
-    async fn transfer_library_item(&self, parent: &DriveFolder, entry: &DriveEntry, destination: &DriveFolder, action: LibraryTransfer) -> Result<()> {
+    async fn transfer_library_item(
+        &self,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+        destination: &DriveFolder,
+        action: LibraryTransfer,
+    ) -> Result<()> {
         Ok(Graph::transfer_library_item(self, parent, entry, destination, action).await?)
     }
 

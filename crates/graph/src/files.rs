@@ -599,7 +599,11 @@ async fn transfer_upload(
     };
     let report = |sent: u64, percent: u8| {
         progress(percent);
-        emit(LibraryUploadEvent::Progress { sent, total, percent });
+        emit(LibraryUploadEvent::Progress {
+            sent,
+            total,
+            percent,
+        });
     };
     report(0, 0);
     let mut offset = 0;
@@ -639,7 +643,9 @@ async fn transfer_upload(
             Ok(answer) if matches!(answer.status, 200 | 201) => {
                 guard.disarm();
                 if library_events.is_some() && end + 1 != total {
-                    return Err(Error::Upload("upload finished before the final fragment".into()));
+                    return Err(Error::Upload(
+                        "upload finished before the final fragment".into(),
+                    ));
                 }
                 report(total, 100);
                 let uploaded = finished_item(answer.body)?;
@@ -652,7 +658,9 @@ async fn transfer_upload(
                     }
                     // A library session must not silently skip an unacknowledged range.
                     if !valid_library_ack(next_expected_start(&answer.body), end, total) {
-                        return Err(Error::Upload("unexpected next upload range; verify the library".into()));
+                        return Err(Error::Upload(
+                            "unexpected next upload range; verify the library".into(),
+                        ));
                     }
                 }
                 failures = 0;
@@ -661,7 +669,8 @@ async fn transfer_upload(
             }
             Err(
                 error @ session::Error::Api {
-                    status: 404 | 409 | 412, ..
+                    status: 404 | 409 | 412,
+                    ..
                 },
             ) if library_events.is_some() => {
                 return Err(error.into());
@@ -685,11 +694,18 @@ async fn transfer_upload(
                 match resume_offset(session, &upload_url, scope).await {
                     Ok(Some(next)) => {
                         if library_events.is_some() && !valid_library_resume(next, end, total) {
-                            return Err(Error::Upload("invalid resume range; verify the library".into()));
+                            return Err(Error::Upload(
+                                "invalid resume range; verify the library".into(),
+                            ));
                         }
                         offset = next.min(total);
                     }
-                    Err(error @ session::Error::Api { status: 404 | 409 | 412, .. }) if library_events.is_some() => return Err(error.into()),
+                    Err(
+                        error @ session::Error::Api {
+                            status: 404 | 409 | 412,
+                            ..
+                        },
+                    ) if library_events.is_some() => return Err(error.into()),
                     _ => {}
                 }
             }
@@ -716,7 +732,11 @@ pub(crate) fn finished_item(body: Value) -> Result<UploadedFile> {
     })
 }
 
-async fn resume_offset(session: &Session, upload_url: &str, scope: &Scope) -> session::Result<Option<u64>> {
+async fn resume_offset(
+    session: &Session,
+    upload_url: &str,
+    scope: &Scope,
+) -> session::Result<Option<u64>> {
     let request = Request {
         anonymous: true,
         ..Request::get(upload_url)
@@ -941,8 +961,14 @@ mod tests {
         assert_eq!(LIBRARY_CHUNK_BYTES, 5 * 1024 * 1024);
         assert_eq!(LIBRARY_CHUNK_BYTES % CHUNK_UNIT_BYTES, 0);
         let total = LIBRARY_CHUNK_BYTES + 19;
-        assert_eq!(range_for_chunk(0, total, LIBRARY_CHUNK_BYTES), (0, LIBRARY_CHUNK_BYTES - 1));
-        assert_eq!(range_for_chunk(LIBRARY_CHUNK_BYTES, total, LIBRARY_CHUNK_BYTES), (LIBRARY_CHUNK_BYTES, total - 1));
+        assert_eq!(
+            range_for_chunk(0, total, LIBRARY_CHUNK_BYTES),
+            (0, LIBRARY_CHUNK_BYTES - 1)
+        );
+        assert_eq!(
+            range_for_chunk(LIBRARY_CHUNK_BYTES, total, LIBRARY_CHUNK_BYTES),
+            (LIBRARY_CHUNK_BYTES, total - 1)
+        );
         assert_eq!(UPLOAD_CHUNK_BYTES, 1_310_720);
     }
 

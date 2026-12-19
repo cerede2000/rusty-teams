@@ -88,20 +88,36 @@ impl DemoLibrary {
         if !self.children.contains_key(parent) {
             return None;
         }
-        if let Some(entry) = self.children(parent).into_iter().find(|entry| entry.name.eq_ignore_ascii_case(name)) {
+        if let Some(entry) = self
+            .children(parent)
+            .into_iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case(name))
+        {
             return entry.is_folder().then(|| entry.folder());
         }
         Some(self.create_folder(parent, name).folder())
     }
 
-    pub fn transfer_item(&mut self, parent: &str, id: &str, destination: &str, action: LibraryTransfer) -> bool {
+    pub fn transfer_item(
+        &mut self,
+        parent: &str,
+        id: &str,
+        destination: &str,
+        action: LibraryTransfer,
+    ) -> bool {
         if parent == destination || id == destination || !self.children.contains_key(destination) {
             return false;
         }
-        let Some(entry) = self.children(parent).into_iter().find(|entry| entry.id == id) else {
+        let Some(entry) = self
+            .children(parent)
+            .into_iter()
+            .find(|entry| entry.id == id)
+        else {
             return false;
         };
-        if self.conflict(destination, &entry.name).is_some() || self.contains_folder(id, destination) {
+        if self.conflict(destination, &entry.name).is_some()
+            || self.contains_folder(id, destination)
+        {
             return false;
         }
         match action {
@@ -117,7 +133,12 @@ impl DemoLibrary {
     }
 
     fn contains_folder(&self, parent: &str, target: &str) -> bool {
-        parent == target || self.children(parent).iter().filter(|entry| entry.is_folder()).any(|entry| self.contains_folder(&entry.id, target))
+        parent == target
+            || self
+                .children(parent)
+                .iter()
+                .filter(|entry| entry.is_folder())
+                .any(|entry| self.contains_folder(&entry.id, target))
     }
 
     fn copy_subtree(&mut self, entry: &DriveEntry, parent: &str) {
@@ -316,17 +337,36 @@ mod tests {
         let root = library.root("channel", "General");
         let entries = library.children(&root.id);
         let specs = entries.iter().find(|entry| entry.name == "Specs").unwrap();
-        let notes = entries.iter().find(|entry| entry.name == "Meeting notes").unwrap();
-        let child = library.children(&specs.id).into_iter().find(DriveEntry::is_folder).unwrap();
+        let notes = entries
+            .iter()
+            .find(|entry| entry.name == "Meeting notes")
+            .unwrap();
+        let child = library
+            .children(&specs.id)
+            .into_iter()
+            .find(DriveEntry::is_folder)
+            .unwrap();
         assert!(!library.transfer_item(&root.id, &specs.id, &child.id, LibraryTransfer::Move));
         assert!(library.transfer_item(&root.id, &specs.id, &notes.id, LibraryTransfer::Copy));
-        let copy = library.children(&notes.id).into_iter().find(|entry| entry.name == "Specs").unwrap();
+        let copy = library
+            .children(&notes.id)
+            .into_iter()
+            .find(|entry| entry.name == "Specs")
+            .unwrap();
         assert_ne!(copy.id, specs.id);
-        assert_eq!(library.children(&copy.id).len(), library.children(&specs.id).len());
+        assert_eq!(
+            library.children(&copy.id).len(),
+            library.children(&specs.id).len()
+        );
         assert!(!library.transfer_item(&root.id, &specs.id, &notes.id, LibraryTransfer::Move));
         let file = entries.iter().find(|entry| !entry.is_folder()).unwrap();
         assert!(library.transfer_item(&root.id, &file.id, &notes.id, LibraryTransfer::Move));
-        assert!(library.children(&notes.id).iter().any(|entry| entry.id == file.id));
+        assert!(
+            library
+                .children(&notes.id)
+                .iter()
+                .any(|entry| entry.id == file.id)
+        );
     }
 
     #[test]

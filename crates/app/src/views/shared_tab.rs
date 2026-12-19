@@ -398,7 +398,11 @@ fn entry_row(
                 SharedCommand::OpenInBrowser(index),
             ));
             let popup = if folder {
-                popup.item(item(tr("text_viewer.download"), IconName::Download, SharedCommand::DownloadTree(index, generation)))
+                popup.item(item(
+                    tr("text_viewer.download"),
+                    IconName::Download,
+                    SharedCommand::DownloadTree(index, generation),
+                ))
             } else {
                 popup.item(item(
                     tr("text_viewer.download"),
@@ -415,8 +419,16 @@ fn entry_row(
                 return popup;
             }
             let popup = popup
-                .item(item(tr("shared_tab.move_to"), IconName::Folder, SharedCommand::Transfer(index, generation, LibraryTransfer::Move)))
-                .item(item(tr("shared_tab.copy_to"), IconName::Folder, SharedCommand::Transfer(index, generation, LibraryTransfer::Copy)));
+                .item(item(
+                    tr("shared_tab.move_to"),
+                    IconName::Folder,
+                    SharedCommand::Transfer(index, generation, LibraryTransfer::Move),
+                ))
+                .item(item(
+                    tr("shared_tab.copy_to"),
+                    IconName::Folder,
+                    SharedCommand::Transfer(index, generation, LibraryTransfer::Copy),
+                ));
             let rename = menu_run.clone();
             let delete = menu_run.clone();
             popup
@@ -553,9 +565,22 @@ fn confirmation_row(text: &str, actions: Vec<Button>) -> Div {
 }
 
 fn render_destination(view: DestinationView<'_>, run: &SharedRun) -> AnyElement {
-    let action = if view.action == LibraryTransfer::Move { tr("shared_tab.move_to") } else { tr("shared_tab.copy_to") };
-    let here = if view.action == LibraryTransfer::Move { tr("shared_tab.move_here") } else { tr("shared_tab.copy_here") };
-    let mut trail = h_flex().gap(px(5.)).items_center().min_w_0().w_full().flex_none();
+    let action = if view.action == LibraryTransfer::Move {
+        tr("shared_tab.move_to")
+    } else {
+        tr("shared_tab.copy_to")
+    };
+    let here = if view.action == LibraryTransfer::Move {
+        tr("shared_tab.move_here")
+    } else {
+        tr("shared_tab.copy_here")
+    };
+    let mut trail = h_flex()
+        .gap(px(5.))
+        .items_center()
+        .min_w_0()
+        .w_full()
+        .flex_none();
     for (index, crumb) in view.path.crumbs().iter().enumerate() {
         let label = crumb.name.clone();
         let run = run.clone();
@@ -563,9 +588,19 @@ fn render_destination(view: DestinationView<'_>, run: &SharedRun) -> AnyElement 
         if index > 0 {
             trail = trail.child(icon(IconName::ChevronRight, 12., theme::text_muted()));
         }
-        trail = trail.child(div().id(ElementId::NamedInteger("destination-crumb".into(), index as u64)).truncate().cursor_pointer()
-            .on_click(move |_, window, cx| run(SharedCommand::DestinationCrumb(index, revision), window, cx))
-            .child(label));
+        trail = trail.child(
+            div()
+                .id(ElementId::NamedInteger(
+                    "destination-crumb".into(),
+                    index as u64,
+                ))
+                .truncate()
+                .cursor_pointer()
+                .on_click(move |_, window, cx| {
+                    run(SharedCommand::DestinationCrumb(index, revision), window, cx)
+                })
+                .child(label),
+        );
     }
     let body = if view.loading {
         centered_note(tr("shared_tab.destination_loading")).into_any_element()
@@ -574,35 +609,119 @@ fn render_destination(view: DestinationView<'_>, run: &SharedRun) -> AnyElement 
     } else if view.folders.is_empty() {
         centered_note(tr("shared_tab.destination_empty")).into_any_element()
     } else {
-        v_flex().id("destination-folders").w_full().flex_1().min_h_0().overflow_y_scrollbar()
+        v_flex()
+            .id("destination-folders")
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
             .children(view.folders.iter().enumerate().map(|(index, folder)| {
                 let run = run.clone();
                 let revision = view.revision;
-                h_flex().id(ElementId::NamedInteger("destination-folder".into(), index as u64)).w_full().h(px(ROW_HEIGHT)).px(px(12.)).gap(px(8.))
-                    .items_center().cursor_pointer().hover(|row| row.bg(theme::row_hover()))
-                    .on_click(move |_, window, cx| run(SharedCommand::DestinationFolder(index, revision), window, cx))
-                    .child(entry_badge(folder)).child(div().truncate().child(folder.name.clone()))
-            })).into_any_element()
+                h_flex()
+                    .id(ElementId::NamedInteger(
+                        "destination-folder".into(),
+                        index as u64,
+                    ))
+                    .w_full()
+                    .h(px(ROW_HEIGHT))
+                    .px(px(12.))
+                    .gap(px(8.))
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(|row| row.bg(theme::row_hover()))
+                    .on_click(move |_, window, cx| {
+                        run(
+                            SharedCommand::DestinationFolder(index, revision),
+                            window,
+                            cx,
+                        )
+                    })
+                    .child(entry_badge(folder))
+                    .child(div().truncate().child(folder.name.clone()))
+            }))
+            .into_any_element()
     };
-    v_flex().size_full().p(px(SIDE_PADDING)).gap(px(10.))
-        .child(h_flex().w_full().gap(px(8.)).items_center()
-            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(format!("{action} ({})", view.count)))
-            .child(action_button("destination-cancel", tr("common.cancel"), SharedCommand::CancelTransfer, run)))
-        .child(h_flex().w_full().gap(px(8.)).items_center()
-            .child(action_button("destination-channel", tr("shared_tab.destination_channel"), SharedCommand::DestinationChannel(view.revision), run))
-            .when(view.allow_sites, |row| row.child(action_button("destination-onedrive", tr("shared_tab.destination_onedrive"), SharedCommand::DestinationOneDrive(view.revision), run))))
+    v_flex()
+        .size_full()
+        .p(px(SIDE_PADDING))
+        .gap(px(10.))
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(8.))
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{action} ({})", view.count)),
+                )
+                .child(action_button(
+                    "destination-cancel",
+                    tr("common.cancel"),
+                    SharedCommand::CancelTransfer,
+                    run,
+                )),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(8.))
+                .items_center()
+                .child(action_button(
+                    "destination-channel",
+                    tr("shared_tab.destination_channel"),
+                    SharedCommand::DestinationChannel(view.revision),
+                    run,
+                ))
+                .when(view.allow_sites, |row| {
+                    row.child(action_button(
+                        "destination-onedrive",
+                        tr("shared_tab.destination_onedrive"),
+                        SharedCommand::DestinationOneDrive(view.revision),
+                        run,
+                    ))
+                }),
+        )
         .when(!view.sites.is_empty(), |pane| {
-            pane.child(v_flex().id("destination-sites").max_h(px(100.)).overflow_y_scrollbar()
-                .children(view.sites.iter().enumerate().map(|(index, site)| {
-                    let run = run.clone();
-                    let revision = view.revision;
-                    div().id(ElementId::NamedInteger("destination-site".into(), index as u64)).px(px(8.)).py(px(4.)).cursor_pointer().hover(|row| row.bg(theme::row_hover()))
-                        .child(site.name.clone()).on_click(move |_, window, cx| run(SharedCommand::DestinationSite(index, revision), window, cx))
-                })))
+            pane.child(
+                v_flex()
+                    .id("destination-sites")
+                    .max_h(px(100.))
+                    .overflow_y_scrollbar()
+                    .children(view.sites.iter().enumerate().map(|(index, site)| {
+                        let run = run.clone();
+                        let revision = view.revision;
+                        div()
+                            .id(ElementId::NamedInteger(
+                                "destination-site".into(),
+                                index as u64,
+                            ))
+                            .px(px(8.))
+                            .py(px(4.))
+                            .cursor_pointer()
+                            .hover(|row| row.bg(theme::row_hover()))
+                            .child(site.name.clone())
+                            .on_click(move |_, window, cx| {
+                                run(SharedCommand::DestinationSite(index, revision), window, cx)
+                            })
+                    })),
+            )
         })
         .child(trail)
         .child(body)
-        .child(h_flex().justify_end().child(action_button("destination-confirm", here, SharedCommand::ConfirmTransfer(view.revision), run).disabled(!view.can_confirm)))
+        .child(
+            h_flex().justify_end().child(
+                action_button(
+                    "destination-confirm",
+                    here,
+                    SharedCommand::ConfirmTransfer(view.revision),
+                    run,
+                )
+                .disabled(!view.can_confirm),
+            ),
+        )
         .into_any_element()
 }
 
@@ -639,17 +758,34 @@ pub fn render_library(mut view: LibraryView, run: &SharedRun) -> AnyElement {
                             copy(SharedCommand::CopySelectedLinks, window, cx)
                         }),
                 )
-                .when(!view.busy, |toolbar| toolbar.child(action_button("library-download-selected", tr("text_viewer.download"), SharedCommand::DownloadSelected(view.generation), run)))
-                .when(view.writable && !view.busy, |toolbar| {
-                    toolbar
-                    .child(action_button("library-move-selected", tr("shared_tab.move_to"), SharedCommand::TransferSelected(view.generation, LibraryTransfer::Move), run))
-                    .child(action_button("library-copy-selected", tr("shared_tab.copy_to"), SharedCommand::TransferSelected(view.generation, LibraryTransfer::Copy), run))
-                    .child(action_button(
-                        "library-delete-selected",
-                        tr("common.delete"),
-                        SharedCommand::DeleteSelected(view.generation),
+                .when(!view.busy, |toolbar| {
+                    toolbar.child(action_button(
+                        "library-download-selected",
+                        tr("text_viewer.download"),
+                        SharedCommand::DownloadSelected(view.generation),
                         run,
                     ))
+                })
+                .when(view.writable && !view.busy, |toolbar| {
+                    toolbar
+                        .child(action_button(
+                            "library-move-selected",
+                            tr("shared_tab.move_to"),
+                            SharedCommand::TransferSelected(view.generation, LibraryTransfer::Move),
+                            run,
+                        ))
+                        .child(action_button(
+                            "library-copy-selected",
+                            tr("shared_tab.copy_to"),
+                            SharedCommand::TransferSelected(view.generation, LibraryTransfer::Copy),
+                            run,
+                        ))
+                        .child(action_button(
+                            "library-delete-selected",
+                            tr("common.delete"),
+                            SharedCommand::DeleteSelected(view.generation),
+                            run,
+                        ))
                 })
                 .child(tool_button(
                     "library-clear",
@@ -682,7 +818,12 @@ pub fn render_library(mut view: LibraryView, run: &SharedRun) -> AnyElement {
                         SharedCommand::Upload,
                         run,
                     ))
-                    .child(action_button("library-upload-folder", tr("shared_tab.upload_folder"), SharedCommand::UploadFolder, run))
+                    .child(action_button(
+                        "library-upload-folder",
+                        tr("shared_tab.upload_folder"),
+                        SharedCommand::UploadFolder,
+                        run,
+                    ))
             })
             .child(
                 action_button(
@@ -752,7 +893,14 @@ pub fn render_library(mut view: LibraryView, run: &SharedRun) -> AnyElement {
     v_flex()
         .size_full()
         .child(header(SharedScope::Library, true, None, run))
-        .children(toolbar.map(|toolbar| h_flex().w_full().flex_none().px(px(SIDE_PADDING)).pb(px(6.)).child(toolbar)))
+        .children(toolbar.map(|toolbar| {
+            h_flex()
+                .w_full()
+                .flex_none()
+                .px(px(SIDE_PADDING))
+                .pb(px(6.))
+                .child(toolbar)
+        }))
         .children(
             view.new_folder
                 .map(|input| new_folder_row(input, view.renaming, run)),
@@ -809,14 +957,34 @@ pub fn render_library(mut view: LibraryView, run: &SharedRun) -> AnyElement {
             confirmation_row(
                 &tr_with("shared_tab.upload_missing", &[("name", name)]),
                 vec![
-                    action_button("library-upload-missing-cancel", tr("common.cancel"), SharedCommand::CancelUpload, run),
-                    action_button("library-upload-missing-create", tr("common.upload"), SharedCommand::CreateMissingUpload, run),
+                    action_button(
+                        "library-upload-missing-cancel",
+                        tr("common.cancel"),
+                        SharedCommand::CancelUpload,
+                        run,
+                    ),
+                    action_button(
+                        "library-upload-missing-create",
+                        tr("common.upload"),
+                        SharedCommand::CreateMissingUpload,
+                        run,
+                    ),
                 ],
             )
         }))
         .children(view.progress.map(|percent| {
-            div().mx(px(SIDE_PADDING)).h(px(4.)).rounded_full().bg(theme::surface_raised())
-                .child(div().h_full().rounded_full().w(relative(f32::from(percent) / 100.)).bg(theme::accent()))
+            div()
+                .mx(px(SIDE_PADDING))
+                .h(px(4.))
+                .rounded_full()
+                .bg(theme::surface_raised())
+                .child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .w(relative(f32::from(percent) / 100.))
+                        .bg(theme::accent()),
+                )
         }))
         .children(view.status.map(|status| {
             div()

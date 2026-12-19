@@ -140,8 +140,17 @@ pub enum LibraryUpload {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryUploadEvent {
     Phase(&'static str),
-    Progress { sent: u64, total: u64, percent: u8 },
-    Fragment { start: u64, bytes: u64, status: Option<u16>, elapsed_ms: u64 },
+    Progress {
+        sent: u64,
+        total: u64,
+        percent: u8,
+    },
+    Fragment {
+        start: u64,
+        bytes: u64,
+        status: Option<u16>,
+        elapsed_ms: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +165,8 @@ fn transfer_destination(
     target: &DriveFolder,
     action: LibraryTransfer,
 ) -> Result<()> {
-    if target.item_id.is_empty() || target.drive_id.is_empty()
+    if target.item_id.is_empty()
+        || target.drive_id.is_empty()
         || target == parent
         || (target.drive_id == parent.drive_id && target.item_id == item.id)
         || (action == LibraryTransfer::Move && target.drive_id != parent.drive_id)
@@ -169,21 +179,31 @@ fn transfer_destination(
 fn checked_folder(body: serde_json::Value, drive_id: &str) -> Result<DriveFolder> {
     let root = body["root"].is_object();
     let entry: DriveEntry = serde_json::from_value(body)?;
-    if !entry.is_folder() || entry.id.is_empty()
+    if !entry.is_folder()
+        || entry.id.is_empty()
         || (entry.drive_id != drive_id && !(root && entry.drive_id.is_empty()))
     {
-        return Err(Error::Upload("destination is not a folder in the selected drive".into()));
+        return Err(Error::Upload(
+            "destination is not a folder in the selected drive".into(),
+        ));
     }
-    Ok(DriveFolder { drive_id: drive_id.to_owned(), item_id: entry.id })
+    Ok(DriveFolder {
+        drive_id: drive_id.to_owned(),
+        item_id: entry.id,
+    })
 }
 
 /// A queued response is not a successful copy. Require the monitor's new item ID and
 /// independently verify it at the chosen destination before claiming success.
 fn copy_state(body: &serde_json::Value, destination: &DriveFolder) -> Result<Option<String>> {
     match body["status"].as_str() {
-        Some("completed") => body["resourceId"].as_str().filter(|id| !id.is_empty())
+        Some("completed") => body["resourceId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
             .map(|id| Some(id.to_owned()))
-            .ok_or_else(|| Error::Upload("copy completed without a verifiable item identity".into())),
+            .ok_or_else(|| {
+                Error::Upload("copy completed without a verifiable item identity".into())
+            }),
         Some("notStarted" | "inProgress" | "updating" | "waiting") => Ok(None),
         Some("failed" | "deletePending" | "deleteFailed") => {
             Err(Error::Upload("server-side copy failed".into()))
@@ -191,7 +211,9 @@ fn copy_state(body: &serde_json::Value, destination: &DriveFolder) -> Result<Opt
         None if body["id"].as_str().is_some() && body["parentReference"].is_object() => {
             Ok(Some(child_version(body.clone(), destination)?.id))
         }
-        _ => Err(Error::Upload("copy completion could not be verified".into())),
+        _ => Err(Error::Upload(
+            "copy completion could not be verified".into(),
+        )),
     }
 }
 
@@ -341,7 +363,11 @@ impl Graph {
 
     /// Existing folders may be reused, but a file or a concurrent conflicting creation is
     /// never replaced or silently renamed while importing a folder tree.
-    pub async fn ensure_library_folder(&self, parent: &DriveFolder, name: &str) -> Result<DriveFolder> {
+    pub async fn ensure_library_folder(
+        &self,
+        parent: &DriveFolder,
+        name: &str,
+    ) -> Result<DriveFolder> {
         let scope = Scope::graph(FILES_SCOPE);
         let url = urls::folder_item(&parent.drive_id, &parent.item_id, name);
         let session = self.session();
@@ -356,14 +382,17 @@ impl Graph {
             Err(session::Error::Api { status: 404, .. }) => {}
             Err(error) => return Err(error.into()),
         }
-        let answer = match session.request(
-            Method::Post,
-            &urls::folder_create(&parent.drive_id, &parent.item_id),
-            &scope,
-            Some(json!({
-                "name": name, "folder": {}, "@microsoft.graph.conflictBehavior": "fail",
-            })),
-        ).await {
+        let answer = match session
+            .request(
+                Method::Post,
+                &urls::folder_create(&parent.drive_id, &parent.item_id),
+                &scope,
+                Some(json!({
+                    "name": name, "folder": {}, "@microsoft.graph.conflictBehavior": "fail",
+                })),
+            )
+            .await
+        {
             Ok(answer) => answer,
             Err(session::Error::Api { status: 409, .. }) => {
                 session.request(Method::Get, &url, &scope, None).await?
@@ -394,26 +423,38 @@ impl Graph {
             let mut ancestor = target.item_id.clone();
             for _ in 0..128 {
                 if ancestor == item.id {
-                    return Err(Error::Upload("a folder cannot be transferred into itself".into()));
+                    return Err(Error::Upload(
+                        "a folder cannot be transferred into itself".into(),
+                    ));
                 }
-                let body = self.get(
-                    &urls::drive_item(&target.drive_id, &ancestor),
-                    &Scope::graph(FILES_SCOPE),
-                ).await?;
+                let body = self
+                    .get(
+                        &urls::drive_item(&target.drive_id, &ancestor),
+                        &Scope::graph(FILES_SCOPE),
+                    )
+                    .await?;
                 if body["root"].is_object() {
                     break;
                 }
-                let next = body["parentReference"]["id"].as_str()
-                    .ok_or_else(|| Error::Upload("cannot verify the destination ancestry".into()))?;
+                let next = body["parentReference"]["id"].as_str().ok_or_else(|| {
+                    Error::Upload("cannot verify the destination ancestry".into())
+                })?;
                 if next == ancestor {
                     return Err(Error::Upload("invalid destination ancestry".into()));
                 }
                 // Refuse unbounded or cyclic ancestry if the drive root was not reached.
                 ancestor = next.to_owned();
             }
-            let body = self.get(&urls::drive_item(&target.drive_id, &ancestor), &Scope::graph(FILES_SCOPE)).await?;
+            let body = self
+                .get(
+                    &urls::drive_item(&target.drive_id, &ancestor),
+                    &Scope::graph(FILES_SCOPE),
+                )
+                .await?;
             if !body["root"].is_object() {
-                return Err(Error::Upload("cannot verify the destination ancestry".into()));
+                return Err(Error::Upload(
+                    "cannot verify the destination ancestry".into(),
+                ));
             }
         }
         if self.library_conflict(&target, &item.name).await?.is_some() {
@@ -424,9 +465,14 @@ impl Graph {
         let parent_ref = json!({"driveId": target.drive_id, "id": target.item_id});
         match action {
             LibraryTransfer::Move => {
-                let request = guarded_item_request(parent, &item, Method::Patch, Some(json!({
-                    "parentReference": parent_ref,
-                })))?;
+                let request = guarded_item_request(
+                    parent,
+                    &item,
+                    Method::Patch,
+                    Some(json!({
+                        "parentReference": parent_ref,
+                    })),
+                )?;
                 let answer = session.send(request, &scope).await?;
                 if child_version(answer.body, &target)?.id != item.id {
                     return Err(Error::Upload("move identity could not be verified".into()));
@@ -436,12 +482,17 @@ impl Graph {
                 if self.checked_library_item(parent, entry).await? != item {
                     return Err(Error::LibraryConflictChanged);
                 }
-                let answer = session.request(
-                    Method::Post,
-                    &format!("{}/copy?%40microsoft.graph.conflictBehavior=fail", urls::drive_item(&parent.drive_id, &item.id)),
-                    &scope,
-                    Some(json!({"parentReference": parent_ref})),
-                ).await?;
+                let answer = session
+                    .request(
+                        Method::Post,
+                        &format!(
+                            "{}/copy?%40microsoft.graph.conflictBehavior=fail",
+                            urls::drive_item(&parent.drive_id, &item.id)
+                        ),
+                        &scope,
+                        Some(json!({"parentReference": parent_ref})),
+                    )
+                    .await?;
                 let monitor = answer.body["location"].as_str().filter(|url| {
                     use session::trusted_url::{HostRule, is_trusted_https_url};
                     is_trusted_https_url(url, &[
@@ -454,10 +505,21 @@ impl Graph {
                 let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
                 let copied_id = loop {
                     if tokio::time::Instant::now() >= deadline {
-                        return Err(Error::Upload("copy may still be running; refresh the destination before retrying".into()));
+                        return Err(Error::Upload(
+                            "copy may still be running; refresh the destination before retrying"
+                                .into(),
+                        ));
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    let response = session.send(Request { anonymous: true, ..Request::get(monitor) }, &scope).await?;
+                    let response = session
+                        .send(
+                            Request {
+                                anonymous: true,
+                                ..Request::get(monitor)
+                            },
+                            &scope,
+                        )
+                        .await?;
                     if response.status == 202 && response.body.is_null() {
                         continue;
                     }
@@ -466,9 +528,14 @@ impl Graph {
                     }
                 };
                 if (target.drive_id == parent.drive_id && copied_id == item.id)
-                    || self.library_conflict(&target, &item.name).await?.is_none_or(|copy| copy.id != copied_id)
+                    || self
+                        .library_conflict(&target, &item.name)
+                        .await?
+                        .is_none_or(|copy| copy.id != copied_id)
                 {
-                    return Err(Error::Upload("copy completion could not be verified at the destination".into()));
+                    return Err(Error::Upload(
+                        "copy completion could not be verified at the destination".into(),
+                    ));
                 }
             }
         }
@@ -509,13 +576,26 @@ mod tests {
 
     #[test]
     fn transfer_rejects_source_folder_same_destination_and_cross_drive_move() {
-        let parent = DriveFolder { drive_id: "drive".into(), item_id: "parent".into() };
-        let item = child_version(json!({
-            "id": "item", "name": "folder", "folder": {}, "eTag": "v1",
-            "parentReference": {"driveId": "drive", "id": "parent"}
-        }), &parent).unwrap();
-        let same = DriveFolder { drive_id: "drive".into(), item_id: "item".into() };
-        let other = DriveFolder { drive_id: "other".into(), item_id: "target".into() };
+        let parent = DriveFolder {
+            drive_id: "drive".into(),
+            item_id: "parent".into(),
+        };
+        let item = child_version(
+            json!({
+                "id": "item", "name": "folder", "folder": {}, "eTag": "v1",
+                "parentReference": {"driveId": "drive", "id": "parent"}
+            }),
+            &parent,
+        )
+        .unwrap();
+        let same = DriveFolder {
+            drive_id: "drive".into(),
+            item_id: "item".into(),
+        };
+        let other = DriveFolder {
+            drive_id: "other".into(),
+            item_id: "target".into(),
+        };
         assert!(transfer_destination(&parent, &item, &parent, LibraryTransfer::Copy).is_err());
         assert!(transfer_destination(&parent, &item, &same, LibraryTransfer::Move).is_err());
         assert!(transfer_destination(&parent, &item, &other, LibraryTransfer::Move).is_err());
@@ -525,7 +605,10 @@ mod tests {
     #[test]
     fn root_lookup_allows_omitted_parent_but_refuses_a_conflicting_drive() {
         let body = json!({"id":"actual-root", "name":"Root", "root":{}, "folder":{}});
-        assert_eq!(checked_folder(body.clone(), "drive").unwrap().item_id, "actual-root");
+        assert_eq!(
+            checked_folder(body.clone(), "drive").unwrap().item_id,
+            "actual-root"
+        );
         let mut wrong = body;
         wrong["parentReference"] = json!({"driveId":"other"});
         assert!(checked_folder(wrong, "drive").is_err());
@@ -534,13 +617,28 @@ mod tests {
 
     #[test]
     fn copy_monitor_does_not_claim_queued_or_failed_copies_are_complete() {
-        let target = DriveFolder { drive_id: "drive".into(), item_id: "parent".into() };
-        assert_eq!(copy_state(&json!({"status":"inProgress"}), &target).unwrap(), None);
-        assert_eq!(copy_state(&json!({"status":"completed","resourceId":"new"}), &target).unwrap(), Some("new".to_owned()));
+        let target = DriveFolder {
+            drive_id: "drive".into(),
+            item_id: "parent".into(),
+        };
+        assert_eq!(
+            copy_state(&json!({"status":"inProgress"}), &target).unwrap(),
+            None
+        );
+        assert_eq!(
+            copy_state(&json!({"status":"completed","resourceId":"new"}), &target).unwrap(),
+            Some("new".to_owned())
+        );
         assert!(copy_state(&json!({"status":"completed"}), &target).is_err());
         assert!(copy_state(&json!({"status":"failed"}), &target).is_err());
         assert!(copy_state(&json!({}), &target).is_err());
-        assert!(copy_state(&json!({"id":"x","name":"X","parentReference":{"driveId":"other","id":"parent"}}), &target).is_err());
+        assert!(
+            copy_state(
+                &json!({"id":"x","name":"X","parentReference":{"driveId":"other","id":"parent"}}),
+                &target
+            )
+            .is_err()
+        );
     }
 
     #[test]
