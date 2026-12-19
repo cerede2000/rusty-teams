@@ -120,8 +120,8 @@ pub fn sharepoint_folder_color(entry: &DriveEntry, enabled: bool, shade: Shade) 
 }
 
 fn relative_luminance(rgb: u32) -> f64 {
-    let linear = |shift| {
-        let channel = f64::from((rgb >> shift) & 0xff) / 255.;
+    let linear = |shift: u32| {
+        let channel = f64::from((rgb >> shift) & 0xffu32) / 255.;
         if channel <= 0.04045 {
             channel / 12.92
         } else {
