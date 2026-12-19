@@ -273,8 +273,6 @@ pub(crate) fn entry_badge(entry: &DriveEntry, use_sharepoint_colors: bool) -> Di
             Some(color) => badge
                 .rounded(px(7.))
                 .bg(theme::color(color))
-                .border_1()
-                .border_color(theme::border_strong())
                 .child(icon(
                     IconName::Folder,
                     18.,
