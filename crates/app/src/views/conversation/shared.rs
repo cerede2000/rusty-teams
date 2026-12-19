@@ -125,6 +125,8 @@ pub(super) struct SharedState {
     upload_scan: Option<Arc<()>>,
     upload_batch: Option<UploadBatch>,
     rename_entry: Option<DriveEntry>,
+    color_entry: Option<(usize, DriveEntry)>,
+    color_running: bool,
     pending_delete: Vec<DriveEntry>,
     mutation_running: bool,
     transfer_picker: Option<TransferPicker>,
@@ -149,6 +151,8 @@ impl Default for SharedState {
             upload_scan: None,
             upload_batch: None,
             rename_entry: None,
+            color_entry: None,
+            color_running: false,
             pending_delete: Vec::new(),
             mutation_running: false,
             transfer_picker: None,
@@ -213,6 +217,8 @@ impl SharedState {
     fn cancel_folder_actions(&mut self) {
         self.new_folder_open = false;
         self.rename_entry = None;
+        self.color_entry = None;
+        self.color_running = false;
         self.pending_delete.clear();
         self.upload_batch = None;
         self.upload_scan = None;
@@ -501,7 +507,8 @@ impl ConversationView {
                     .advanced_operation
                     .as_ref()
                     .map(|operation| operation.status.clone())
-                    .or(status);
+                    .or(status)
+                    .or_else(|| self.shared.color_running.then(|| tr("shared_tab.color_changing")));
                 let percent = self
                     .shared
                     .advanced_operation
@@ -554,6 +561,7 @@ impl ConversationView {
                             .as_ref()
                             .filter(|_| self.shared.new_folder_open),
                         renaming: self.shared.rename_entry.is_some(),
+                        color_picker: self.shared.color_entry.as_ref().map(|(index, entry)| (*index, entry)),
                         delete_confirmation: delete_confirmation.as_deref(),
                         conflict,
                         missing: missing.as_deref(),
@@ -593,6 +601,8 @@ impl ConversationView {
         if matches!(
             command,
             SharedCommand::Rename(..)
+                | SharedCommand::OpenFolderColors(..)
+                | SharedCommand::SetFolderColor(..)
                 | SharedCommand::Delete(..)
                 | SharedCommand::DeleteSelected(_)
                 | SharedCommand::ConfirmDelete
@@ -620,6 +630,8 @@ impl ConversationView {
             && matches!(
                 command,
                 SharedCommand::Rename(..)
+                    | SharedCommand::OpenFolderColors(..)
+                    | SharedCommand::SetFolderColor(..)
                     | SharedCommand::Delete(..)
                     | SharedCommand::DeleteSelected(_)
                     | SharedCommand::ToggleNewFolder
@@ -632,6 +644,9 @@ impl ConversationView {
             )
         {
             return;
+        }
+        if !matches!(command, SharedCommand::OpenFolderColors(..) | SharedCommand::SetFolderColor(..) | SharedCommand::CancelFolderColors) && self.shared.color_entry.take().is_some() {
+            cx.notify();
         }
         match command {
             SharedCommand::Scope(scope) => {
@@ -731,6 +746,36 @@ impl ConversationView {
                             cx,
                         )
                     });
+                }
+            }
+            SharedCommand::OpenFolderColors(index, generation) => {
+                if generation == self.shared.generation
+                    && let Some(entry) = self.library_entry(index).filter(DriveEntry::is_folder)
+                {
+                    self.shared.rename_entry = None;
+                    self.shared.new_folder_open = false;
+                    self.shared.pending_delete.clear();
+                    self.shared.color_entry = Some((index, entry));
+                    cx.notify();
+                }
+            }
+            SharedCommand::CancelFolderColors => {
+                self.shared.color_entry = None;
+                cx.notify();
+            }
+            SharedCommand::SetFolderColor(index, generation, color) => {
+                if generation == self.shared.generation
+                    && teams_core::folder_color_name(color).is_some()
+                    && let Some((selected, entry)) = self.shared.color_entry.as_ref()
+                    && *selected == index
+                    && let Some(folder) = self.shared.path.as_ref().map(|path| path.current().clone())
+                    && entry.is_folder()
+                    && entry.id != folder.item_id
+                    && entry.drive_id == folder.drive_id
+                {
+                    let entry = entry.clone();
+                    self.shared.color_entry = None;
+                    self.set_folder_color(folder, entry, color, cx);
                 }
             }
             SharedCommand::Rename(index, generation) => {
@@ -870,6 +915,7 @@ impl ConversationView {
         self.shared.selected.clear();
         self.shared.new_folder_open = false;
         self.shared.rename_entry = None;
+        self.shared.color_entry = None;
         self.shared.pending_delete.clear();
         let generation = self.shared.generation;
         self.shared.listing = Listing::Loading;
@@ -1165,6 +1211,108 @@ impl ConversationView {
             .ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    fn set_folder_color(
+        &mut self,
+        folder: DriveFolder,
+        entry: DriveEntry,
+        color: u8,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.app.read(cx);
+        let (demo, engine) = (state.mode.demo, state.engine.clone());
+        let started = Instant::now();
+        self.notice = None;
+        log::info!("library action=folder-color phase=start color={color} demo={demo}");
+        if demo {
+            let changed = self.demo_library.set_folder_color(&folder.item_id, &entry.id, color);
+            log::info!("library action=folder-color phase=verify demo=true confirmed={changed}");
+            if !changed {
+                self.notice = Some(tr("shared_tab.color_failed"));
+            }
+            self.load_library(cx);
+            return;
+        }
+        let Some(engine) = engine else {
+            log::info!("library action=folder-color phase=resolve result=not_connected");
+            self.notice = Some(tr("conversation.notice.not_connected"));
+            cx.notify();
+            return;
+        };
+        self.shared.mutation_running = true;
+        self.shared.color_running = true;
+        let generation = self.shared.generation;
+        let receiver = runtime::spawn(async move {
+            let changed = engine.set_library_folder_color(&folder, &entry, color, |phase, status| {
+                log::info!("library action=folder-color phase={phase} status={status:?} elapsed_ms={}", started.elapsed().as_millis());
+            }).await;
+            if let Err(failure) = changed {
+                log::info!("library action=folder-color phase={} result={} status={:?} elapsed_ms={}",
+                    failure.phase, failure.reason, failure.status, started.elapsed().as_millis());
+                return Err(failure);
+            }
+            log::info!("library action=folder-color phase=verify");
+            let entries = engine.library_children(&folder).await;
+            let verification = match &entries {
+                Ok(items) => match items.iter().find(|item| item.id == entry.id && item.drive_id == entry.drive_id && item.is_folder()) {
+                    None => "entry_missing",
+                    Some(item) if item.folder_color.is_none() => "metadata_missing",
+                    Some(item) if item.folder_color.as_deref() == teams_core::folder_color_name(color)
+                        || (color == 8 && item.folder_color.as_deref() == Some("grey")) => "confirmed",
+                    Some(_) => "color_mismatch",
+                },
+                Err(_) => "refresh_failed",
+            };
+            let confirmed = verification == "confirmed";
+            match &entries {
+                Ok(_) => log::info!("library action=folder-color phase=verify result={verification} elapsed_ms={}", started.elapsed().as_millis()),
+                Err(error) => log::info!("library action=folder-color phase=verify result={verification} status={} elapsed_ms={}", library_error_status(error), started.elapsed().as_millis()),
+            }
+            Ok((entries.ok(), confirmed))
+        });
+        cx.spawn(async move |this, cx| {
+            let outcome = receiver.await;
+            this.update(cx, |this, cx| {
+                if this.shared.generation != generation {
+                    return;
+                }
+                this.shared.mutation_running = false;
+                this.shared.color_running = false;
+                match outcome {
+                    Ok(Ok((entries, confirmed))) => {
+                        if let Some(entries) = entries {
+                            this.shared.generation += 1;
+                            this.shared.selected.clear();
+                            this.shared.listing = Listing::Ready(sorted_entries(entries));
+                            this.shared.listed_at = Some(Instant::now());
+                        }
+                        if !confirmed {
+                            this.notice = Some(tr("shared_tab.color_unconfirmed"));
+                        }
+                    }
+                    Ok(Err(failure)) => {
+                        let key = if matches!(failure.reason, "authorization" | "consent_required" | "interaction_required") {
+                            "shared_tab.color_denied"
+                        } else if failure.reason == "unconfirmed" {
+                            "shared_tab.color_unconfirmed"
+                        } else {
+                            "shared_tab.color_failed"
+                        };
+                        this.notice = Some(match failure.status {
+                            Some(status) => format!("{} (HTTP {status})", tr(key)),
+                            None => tr(key),
+                        });
+                    }
+                    Err(_) => {
+                        log::info!("library action=folder-color phase=finish result=unconfirmed");
+                        this.notice = Some(tr("shared_tab.color_unconfirmed"));
+                    }
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
         cx.notify();
     }
 
@@ -1897,6 +2045,16 @@ mod tests {
         assert!(state.pending_delete.is_empty());
         assert!(state.rename_entry.is_none());
         assert!(state.upload_batch.is_none());
+    }
+
+    #[test]
+    fn navigation_cancels_the_folder_color_picker() {
+        let mut state = library();
+        let Listing::Ready(entries) = &state.listing else { unreachable!() };
+        let (index, entry) = entries.iter().enumerate().find(|(_, entry)| entry.is_folder()).unwrap();
+        state.color_entry = Some((index, entry.clone()));
+        state.cancel_folder_actions();
+        assert!(state.color_entry.is_none());
     }
 
     #[test]

@@ -197,6 +197,19 @@ impl DemoLibrary {
         true
     }
 
+    pub fn set_folder_color(&mut self, parent_id: &str, item_id: &str, index: u8) -> bool {
+        let Some(color) = teams_core::folder_color_name(index) else {
+            return false;
+        };
+        let Some(entry) = self.children.get_mut(parent_id).and_then(|entries| {
+            entries.iter_mut().find(|entry| entry.id == item_id && entry.is_folder())
+        }) else {
+            return false;
+        };
+        entry.folder_color = Some(color.into());
+        true
+    }
+
     pub fn delete_item(&mut self, parent_id: &str, item_id: &str) -> bool {
         let Some(entries) = self.children.get_mut(parent_id) else {
             return false;
@@ -338,6 +351,24 @@ mod tests {
         assert!(inner.iter().any(|entry| entry.is_folder()
             && entry.child_count == Some(1)
             && entry.folder_color.as_deref() == Some("darkGreen")));
+    }
+
+    #[test]
+    fn changing_color_only_changes_the_selected_demo_folder() {
+        let mut library = DemoLibrary::default();
+        let root = library.root("channel", "General");
+        let entries = library.children(&root.id);
+        let folder = entries.iter().find(|entry| entry.name == "Specs").unwrap();
+        let file = entries.iter().find(|entry| !entry.is_folder()).unwrap();
+        assert!(!library.set_folder_color(&root.id, &file.id, 0));
+        assert!(!library.set_folder_color(&root.id, &root.id, 0));
+        assert!(!library.set_folder_color(&root.id, &folder.id, 16));
+        assert!(library.set_folder_color(&root.id, &folder.id, 10));
+        let changed = library.children(&root.id);
+        assert_eq!(changed.iter().find(|entry| entry.id == folder.id).unwrap().folder_color.as_deref(), Some("lightOrange"));
+        assert_eq!(changed.iter().find(|entry| entry.id == file.id), Some(file));
+        assert!(library.set_folder_color(&root.id, &folder.id, 0));
+        assert_eq!(library.children(&root.id).iter().find(|entry| entry.id == folder.id).unwrap().folder_color.as_deref(), Some("yellow"));
     }
 
     #[test]

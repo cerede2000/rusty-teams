@@ -1,5 +1,5 @@
 use graph::{
-    DriveEntry, DriveFolder, LibraryConflict, LibraryTransfer, LibraryUpload, LibraryUploadEvent,
+    DriveEntry, DriveFolder, FolderColorFailure, LibraryConflict, LibraryTransfer, LibraryUpload, LibraryUploadEvent,
     UploadDestination, UploadedFile,
 };
 
@@ -72,6 +72,16 @@ impl<R: Remote> SyncEngine<R> {
         name: &str,
     ) -> Result<()> {
         self.remote.rename_library_item(folder, entry, name).await
+    }
+
+    pub async fn set_library_folder_color(
+        &self,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+        color: u8,
+        phase: impl Fn(&'static str, Option<u16>) + Send + Sync,
+    ) -> std::result::Result<(), FolderColorFailure> {
+        self.remote.set_library_folder_color(parent, entry, color, &phase).await
     }
 
     pub async fn delete_library_item(

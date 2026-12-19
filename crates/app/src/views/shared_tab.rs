@@ -21,7 +21,7 @@ use super::attachments::file_badge;
 use super::widgets::{icon, menu_icon};
 use crate::channel_files::{
     LibraryPath, MessageFilter, SharedContent, SharedItem, folder_badge_ink, grouped_items,
-    sharepoint_folder_color, size_label,
+    folder_color_rgb, sharepoint_folder_color, size_label,
 };
 use crate::downloads::{DownloadState, percent_label};
 use crate::format;
@@ -56,6 +56,9 @@ pub enum SharedCommand {
     SelectAllFiles(bool),
     CopySelectedLinks,
     Rename(usize, u64),
+    OpenFolderColors(usize, u64),
+    SetFolderColor(usize, u64, u8),
+    CancelFolderColors,
     Delete(usize, u64),
     DeleteSelected(u64),
     Transfer(usize, u64, LibraryTransfer),
@@ -114,6 +117,7 @@ pub struct LibraryView<'a> {
     pub selected: &'a BTreeSet<usize>,
     pub new_folder: Option<&'a Entity<InputState>>,
     pub renaming: bool,
+    pub color_picker: Option<(usize, &'a DriveEntry)>,
     pub delete_confirmation: Option<&'a str>,
     pub conflict: Option<(&'a str, bool)>,
     pub missing: Option<&'a str>,
@@ -466,6 +470,15 @@ fn entry_row(
                     IconName::Folder,
                     SharedCommand::Transfer(index, generation, LibraryTransfer::Copy),
                 ));
+            let popup = if folder {
+                popup.item(item(
+                    tr("shared_tab.folder_color"),
+                    IconName::Folder,
+                    SharedCommand::OpenFolderColors(index, generation),
+                ))
+            } else {
+                popup
+            };
             let rename = menu_run.clone();
             let delete = menu_run.clone();
             popup
@@ -765,6 +778,68 @@ fn render_destination(
         .into_any_element()
 }
 
+const FOLDER_COLOR_ORDER: [[u8; 4]; 4] = [
+    [0, 8, 1, 9],
+    [2, 10, 3, 11],
+    [4, 12, 5, 13],
+    [6, 14, 7, 15],
+];
+
+const FOLDER_COLOR_LABELS: [&str; 16] = [
+    "shared_tab.color_yellow", "shared_tab.color_red", "shared_tab.color_orange",
+    "shared_tab.color_green", "shared_tab.color_teal", "shared_tab.color_blue",
+    "shared_tab.color_purple", "shared_tab.color_pink", "shared_tab.color_gray",
+    "shared_tab.color_light_red", "shared_tab.color_light_orange", "shared_tab.color_light_green",
+    "shared_tab.color_light_teal", "shared_tab.color_light_blue", "shared_tab.color_light_purple",
+    "shared_tab.color_light_pink",
+];
+
+fn folder_color_picker(index: usize, entry: &DriveEntry, generation: u64, run: &SharedRun) -> Div {
+    v_flex()
+        .flex_none()
+        .mx(px(SIDE_PADDING))
+        .mb(px(8.))
+        .p(px(8.))
+        .gap(px(4.))
+        .rounded(px(8.))
+        .bg(theme::surface_raised())
+        .child(h_flex().items_center().justify_between()
+            .child(div().min_w_0().flex_1().truncate().child(format!("{} · {}", tr("shared_tab.folder_color"), entry.name)))
+            .child(action_button("library-color-cancel", tr("common.cancel"), SharedCommand::CancelFolderColors, run)))
+        .children(FOLDER_COLOR_ORDER.into_iter().map(|row| {
+            h_flex().gap(px(4.)).children(row.into_iter().filter_map(|color| {
+                let name = teams_core::folder_color_name(color)?;
+                let rgb = folder_color_rgb(name)?;
+                let selected = entry.folder_color.as_deref() == Some(name)
+                    || (color == 8 && entry.folder_color.as_deref() == Some("grey"));
+                let key = FOLDER_COLOR_LABELS[usize::from(color)];
+                let label = tr(key);
+                let swatch_run = run.clone();
+                let button_run = run.clone();
+                let command = SharedCommand::SetFolderColor(index, generation, color);
+                Some(h_flex()
+                    .flex_1().min_w_0().gap(px(2.)).items_center()
+                    .child(div()
+                        .id(ElementId::NamedInteger("library-color-swatch".into(), u64::from(color)))
+                        .size(px(26.)).flex_none()
+                        .rounded_full()
+                        .bg(theme::color(rgb))
+                        .border_1()
+                        .border_color(if selected { theme::text() } else { theme::border() })
+                        .cursor_pointer()
+                        .flex().items_center().justify_center()
+                        .text_color(theme::color(folder_badge_ink(rgb)))
+                        .when(selected, |swatch| swatch.child("✓"))
+                        .on_click(move |_, window, cx| swatch_run(command, window, cx)))
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(Button::new(key)
+                        .ghost().compact()
+                        .label(if selected { format!("✓ {label}") } else { label.clone() })
+                        .tooltip(label)
+                        .on_click(move |_, window, cx| button_run(command, window, cx)))))
+            }))
+        }))
+}
+
 pub fn render_library(mut view: LibraryView, run: &SharedRun) -> AnyElement {
     if let Some(destination) = view.destination.take() {
         return render_destination(destination, view.sharepoint_folder_colors, run);
@@ -934,6 +1009,9 @@ pub fn render_library(mut view: LibraryView, run: &SharedRun) -> AnyElement {
             view.new_folder
                 .map(|input| new_folder_row(input, view.renaming, run)),
         )
+        .children(view.color_picker.filter(|_| view.writable && !view.busy).map(|(index, entry)| {
+            folder_color_picker(index, entry, view.generation, run)
+        }))
         .children(view.delete_confirmation.map(|text| {
             confirmation_row(
                 text,

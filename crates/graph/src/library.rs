@@ -103,25 +103,7 @@ pub(crate) fn folder_list_color(list_item: &serde_json::Value) -> Option<String>
         serde_json::Value::String(value) => value.parse::<usize>().ok()?,
         _ => usize::try_from(value.as_u64()?).ok()?,
     };
-    const COLORS: [&str; 16] = [
-        "yellow",
-        "darkRed",
-        "darkOrange",
-        "darkGreen",
-        "darkTeal",
-        "darkBlue",
-        "darkPurple",
-        "darkPink",
-        "gray",
-        "lightRed",
-        "lightOrange",
-        "lightGreen",
-        "lightTeal",
-        "lightBlue",
-        "lightPurple",
-        "lightPink",
-    ];
-    COLORS.get(index).map(|color| (*color).to_owned())
+    u8::try_from(index).ok().and_then(crate::folder_color_name).map(str::to_owned)
 }
 
 fn can_retry_plain_listing(error: &Error) -> bool {

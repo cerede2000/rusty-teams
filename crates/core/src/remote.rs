@@ -23,7 +23,7 @@ use chatsvc::{
 };
 use chrono::{DateTime, Utc};
 use graph::{
-    Channel, Chat, CloudFile, DriveEntry, DriveFolder, Graph, LibraryConflict, LibraryTransfer,
+    Channel, Chat, CloudFile, DriveEntry, DriveFolder, FolderColorFailure, Graph, LibraryConflict, LibraryTransfer,
     LibraryUpload, LibraryUploadEvent, Member, Message, MessageExtras, MessageTarget,
     OutgoingMention, Photo, Presence, QuickSite, Recipient, SharedFile, Tag, Team,
     UploadDestination, UploadedFile, User,
@@ -263,6 +263,16 @@ pub trait Remote {
         _name: &str,
     ) -> Result<()> {
         Err(Error::Unsupported("renaming a library item"))
+    }
+
+    async fn set_library_folder_color(
+        &self,
+        _parent: &DriveFolder,
+        _entry: &DriveEntry,
+        _color: u8,
+        _phase: &(dyn Fn(&'static str, Option<u16>) + Send + Sync),
+    ) -> std::result::Result<(), FolderColorFailure> {
+        Err(FolderColorFailure::unsupported())
     }
 
     async fn delete_library_item(&self, _parent: &DriveFolder, _entry: &DriveEntry) -> Result<()> {
@@ -1266,6 +1276,16 @@ impl Remote for Graph {
         name: &str,
     ) -> Result<()> {
         Ok(Graph::rename_library_item(self, parent, entry, name).await?)
+    }
+
+    async fn set_library_folder_color(
+        &self,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+        color: u8,
+        phase: &(dyn Fn(&'static str, Option<u16>) + Send + Sync),
+    ) -> std::result::Result<(), FolderColorFailure> {
+        Graph::set_library_folder_color(self, parent, entry, color, phase).await
     }
 
     async fn delete_library_item(&self, parent: &DriveFolder, entry: &DriveEntry) -> Result<()> {

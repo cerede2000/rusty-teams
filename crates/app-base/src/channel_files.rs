@@ -98,7 +98,11 @@ pub fn sharepoint_folder_color(entry: &DriveEntry, enabled: bool, shade: Shade) 
     if !enabled || shade == Shade::HighContrast || !entry.is_folder() {
         return None;
     }
-    Some(match entry.folder_color.as_deref()? {
+    folder_color_rgb(entry.folder_color.as_deref()?)
+}
+
+pub fn folder_color_rgb(name: &str) -> Option<u32> {
+    Some(match name {
         "yellow" => 0xffce3c,
         "darkRed" => 0xe73e29,
         "darkOrange" => 0xee7110,

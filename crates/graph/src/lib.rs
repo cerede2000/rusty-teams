@@ -10,6 +10,7 @@ mod outgoing;
 mod page;
 mod people;
 mod profile;
+mod sharepoint_folder_colors;
 mod tabs;
 mod target;
 mod urls;
@@ -40,4 +41,5 @@ pub use outgoing::{
 };
 pub use page::Page;
 pub use profile::{OrgPerson, ProfileDetails, UserProfile};
+pub use sharepoint_folder_colors::{FolderColorFailure, folder_color_name};
 pub use target::MessageTarget;
