@@ -49,12 +49,30 @@ jobs:
           cat "$RUNNER_TEMP/base-fmt.txt"
           # Do not let a pre-existing, identical upstream formatting failure prevent the Windows trial.
           # Fail on any new difference, mismatched exit code, or unexpected tool failure.
-          if [[ "$head_rc" != 1 || "$base_rc" != 1 ]]; then
-            echo "::error::Formatting failed outside the expected upstream baseline"
+          if [[ "$head_rc" != 1 || ( "$base_rc" != 0 && "$base_rc" != 1 ) ]]; then
+            echo "::error::Unexpected formatting tool failure"
             exit 1
           fi
-          diff -u "$RUNNER_TEMP/base-fmt.txt" "$RUNNER_TEMP/head-fmt.txt"
-          echo "::warning::Full workspace formatting fails identically on upstream and feature; no new rustfmt violations"
+          if [[ "$base_rc" == 1 ]] && diff -u "$RUNNER_TEMP/base-fmt.txt" "$RUNNER_TEMP/head-fmt.txt"; then
+            echo "::warning::Full workspace formatting fails identically on upstream and feature; no new rustfmt violations"
+            exit 0
+          fi
+          # Only produce a candidate for changed Rust paths. Never publish or apply it automatically.
+          mkdir -p format-evidence
+          git rev-parse HEAD > format-evidence/SOURCE-COMMIT.txt
+          mapfile -t changed < <(git diff --name-only "$BASE_SHA" "$SOURCE_SHA" -- '*.rs')
+          cargo fmt
+          git diff --binary -- "${changed[@]}" > format-evidence/rustfmt.patch
+          cat format-evidence/rustfmt.patch
+          exit 1
+      - name: Save formatting candidate for review
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: folder-colors-format-candidate
+          path: format-evidence/
+          if-no-files-found: warn
+          retention-days: 7
   test:
     needs: format
     name: Windows workspace tests
@@ -76,7 +94,7 @@ jobs:
           key: folder-colors-test
       - uses: ./.github/actions/setup-windows
       - name: Workspace tests
-        run: cargo test --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
+        run: cargo test --workspace --no-fail-fast --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
   build:
     needs: format
     name: Windows x64 release binary
