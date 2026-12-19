@@ -95,9 +95,11 @@ impl DemoLibrary {
     }
 
     pub fn conflict(&self, parent_id: &str, name: &str) -> Option<LibraryConflict> {
-        let entry = self.children.get(parent_id)?.iter().find(|entry| {
-            entry.name.eq_ignore_ascii_case(name)
-        })?;
+        let entry = self
+            .children
+            .get(parent_id)?
+            .iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case(name))?;
         let mut body = serde_json::json!({
             "id": entry.id, "name": entry.name,
             "eTag": format!("{:?}:{}", entry.modified_at, entry.size)
@@ -112,7 +114,10 @@ impl DemoLibrary {
         let Some(entries) = self.children.get_mut(parent_id) else {
             return false;
         };
-        if entries.iter().any(|entry| entry.id != item_id && entry.name.eq_ignore_ascii_case(name)) {
+        if entries
+            .iter()
+            .any(|entry| entry.id != item_id && entry.name.eq_ignore_ascii_case(name))
+        {
             return false;
         }
         let Some(entry) = entries.iter_mut().find(|entry| entry.id == item_id) else {
@@ -178,7 +183,9 @@ impl DemoLibrary {
                 if item.can_replace() && self.conflict(parent_id, name).as_ref() == Some(item) =>
             {
                 let Some(entry) = self.children.get_mut(parent_id).and_then(|entries| {
-                    entries.iter_mut().find(|entry| entry.id == item.id && !entry.is_folder())
+                    entries
+                        .iter_mut()
+                        .find(|entry| entry.id == item.id && !entry.is_folder())
                 }) else {
                     return false;
                 };
@@ -263,17 +270,43 @@ mod tests {
         let entry = library.add_file(&root.id, "report.docx", 5);
         let conflict = library.conflict(&root.id, "REPORT.docx").unwrap();
         assert!(!library.upload_file(&root.id, "report.docx", 10, &LibraryUpload::Create));
-        assert!(library.upload_file(&root.id, "report.docx", 10, &LibraryUpload::Replace(conflict.clone())));
-        assert!(!library.upload_file(&root.id, "report.docx", 20, &LibraryUpload::Replace(conflict)));
+        assert!(library.upload_file(
+            &root.id,
+            "report.docx",
+            10,
+            &LibraryUpload::Replace(conflict.clone())
+        ));
+        assert!(!library.upload_file(
+            &root.id,
+            "report.docx",
+            20,
+            &LibraryUpload::Replace(conflict)
+        ));
         assert!(library.upload_file(&root.id, "report.docx", 10, &LibraryUpload::KeepBoth));
         let entries = library.children(&root.id);
-        assert_eq!(entries.iter().find(|item| item.id == entry.id).unwrap().size, 10);
-        assert!(entries.iter().any(|item| item.name == "report 1.docx" && item.id != entry.id));
+        assert_eq!(
+            entries
+                .iter()
+                .find(|item| item.id == entry.id)
+                .unwrap()
+                .size,
+            10
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|item| item.name == "report 1.docx" && item.id != entry.id)
+        );
         assert!(library.rename_item(&root.id, &entry.id, "renamed.docx"));
         assert!(!library.rename_item(&root.id, &entry.id, "report 1.docx"));
         assert!(!library.delete_item(&root.id, &root.id));
         assert!(library.delete_item(&root.id, &entry.id));
-        assert!(!library.children(&root.id).iter().any(|item| item.id == entry.id));
+        assert!(
+            !library
+                .children(&root.id)
+                .iter()
+                .any(|item| item.id == entry.id)
+        );
     }
 
     #[test]

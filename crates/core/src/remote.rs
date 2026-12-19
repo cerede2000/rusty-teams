@@ -23,9 +23,9 @@ use chatsvc::{
 };
 use chrono::{DateTime, Utc};
 use graph::{
-    Channel, Chat, CloudFile, DriveEntry, DriveFolder, Graph, LibraryConflict, LibraryUpload, Member, Message, MessageExtras,
-    MessageTarget, OutgoingMention, Photo, Presence, QuickSite, Recipient, SharedFile, Tag, Team,
-    UploadDestination, UploadedFile, User,
+    Channel, Chat, CloudFile, DriveEntry, DriveFolder, Graph, LibraryConflict, LibraryUpload,
+    Member, Message, MessageExtras, MessageTarget, OutgoingMention, Photo, Presence, QuickSite,
+    Recipient, SharedFile, Tag, Team, UploadDestination, UploadedFile, User,
 };
 
 use crate::error::{Error, Result};

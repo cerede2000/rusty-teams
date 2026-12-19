@@ -314,7 +314,8 @@ impl Graph {
                 Some(json!({"item": {"@microsoft.graph.conflictBehavior": "fail"}})),
             )
             .await?;
-        let mut uploaded = transfer_upload(session, &scope, created.body, bytes, progress, false, None).await?;
+        let mut uploaded =
+            transfer_upload(session, &scope, created.body, bytes, progress, false, None).await?;
         uploaded.name = shown_name.to_owned();
         uploaded.home_drive = home_drive;
         Ok(uploaded)
@@ -356,11 +357,22 @@ impl Graph {
             LibraryUpload::Replace(item) => Some((self, folder, name, item)),
             _ => None,
         };
-        let uploaded = transfer_upload(session, &scope, created.body, bytes, progress, true, replace_guard).await?;
+        let uploaded = transfer_upload(
+            session,
+            &scope,
+            created.body,
+            bytes,
+            progress,
+            true,
+            replace_guard,
+        )
+        .await?;
         if uploaded.drive_id != folder.drive_id
             || matches!(decision, LibraryUpload::Replace(item) if uploaded.item_id != item.id)
         {
-            return Err(Error::Upload("unexpected uploaded item identity; verify the library".into()));
+            return Err(Error::Upload(
+                "unexpected uploaded item identity; verify the library".into(),
+            ));
         }
         Ok(uploaded)
     }
@@ -522,10 +534,15 @@ fn library_replace_request(folder: &DriveFolder, item: &crate::LibraryConflict) 
     }
     let mut request = Request::with_body(
         Method::Post,
-        format!("{}/createUploadSession", urls::drive_item(&folder.drive_id, &item.id)),
+        format!(
+            "{}/createUploadSession",
+            urls::drive_item(&folder.drive_id, &item.id)
+        ),
         json!({"item": {"@microsoft.graph.conflictBehavior": "replace"}}),
     );
-    request.headers.push(("If-Match".into(), item.e_tag.clone()));
+    request
+        .headers
+        .push(("If-Match".into(), item.e_tag.clone()));
     Ok(request)
 }
 
@@ -556,7 +573,9 @@ async fn transfer_upload(
         let (start, end) = chunk_range_at(offset, total);
         // The session creation is conditional. Recheck before the final PUT as well;
         // the service does not document an atomic eTag precondition on that PUT.
-        if end + 1 == total && let Some((graph, folder, name, item)) = replace_guard {
+        if end + 1 == total
+            && let Some((graph, folder, name, item)) = replace_guard
+        {
             if graph.library_conflict(folder, name).await?.as_ref() != Some(item) {
                 return Err(Error::LibraryConflictChanged);
             }
@@ -579,7 +598,11 @@ async fn transfer_upload(
                 offset = end + 1;
                 progress(percent_done(offset, total).min(99));
             }
-            Err(error @ session::Error::Api { status: 409 | 412, .. }) if library_upload => {
+            Err(
+                error @ session::Error::Api {
+                    status: 409 | 412, ..
+                },
+            ) if library_upload => {
                 return Err(error.into());
             }
             Err(error) => {
@@ -627,26 +650,47 @@ async fn resume_offset(session: &Session, upload_url: &str, scope: &Scope) -> Op
 mod tests {
     #[test]
     fn library_upload_requests_do_not_replace_by_path() {
-        let folder = super::DriveFolder { drive_id: "drive".into(), item_id: "parent".into() };
+        let folder = super::DriveFolder {
+            drive_id: "drive".into(),
+            item_id: "parent".into(),
+        };
         let request = super::library_create_request(&folder, "a b.docx");
-        assert!(request.url.ends_with("/items/parent:/a%20b.docx:/createUploadSession"));
-        assert_eq!(request.body.unwrap()["item"]["@microsoft.graph.conflictBehavior"], "fail");
+        assert!(
+            request
+                .url
+                .ends_with("/items/parent:/a%20b.docx:/createUploadSession")
+        );
+        assert_eq!(
+            request.body.unwrap()["item"]["@microsoft.graph.conflictBehavior"],
+            "fail"
+        );
         let mut body = serde_json::json!({"id": "existing", "name": "a b.docx", "file": {}, "eTag": "version"});
         let item: crate::LibraryConflict = serde_json::from_value(body.clone()).unwrap();
         let request = super::library_replace_request(&folder, &item).unwrap();
         assert!(request.url.ends_with("/items/existing/createUploadSession"));
-        assert_eq!(request.headers, vec![("If-Match".into(), "version".into())]);
-        assert_eq!(request.body.unwrap()["item"]["@microsoft.graph.conflictBehavior"], "replace");
+        assert_eq!(request.headers, vec![("If-Match".to_owned(), "version".to_owned())]);
+        assert_eq!(
+            request.body.unwrap()["item"]["@microsoft.graph.conflictBehavior"],
+            "replace"
+        );
         body["id"] = serde_json::json!("parent");
-        assert!(super::library_replace_request(&folder, &serde_json::from_value(body.clone()).unwrap()).is_err());
+        assert!(
+            super::library_replace_request(&folder, &serde_json::from_value(body.clone()).unwrap())
+                .is_err()
+        );
         body["id"] = serde_json::json!("existing");
         body["eTag"] = serde_json::json!("*");
-        assert!(super::library_replace_request(&folder, &serde_json::from_value(body.clone()).unwrap()).is_err());
+        assert!(
+            super::library_replace_request(&folder, &serde_json::from_value(body.clone()).unwrap())
+                .is_err()
+        );
         body["eTag"] = serde_json::json!("version");
         body["file"] = serde_json::Value::Null;
-        assert!(super::library_replace_request(&folder, &serde_json::from_value(body).unwrap()).is_err());
+        assert!(
+            super::library_replace_request(&folder, &serde_json::from_value(body).unwrap())
+                .is_err()
+        );
     }
-
 
     #[test]
     fn numbered_name_goes_before_the_extension() {

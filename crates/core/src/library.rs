@@ -1,4 +1,6 @@
-use graph::{DriveEntry, DriveFolder, LibraryConflict, LibraryUpload, UploadDestination, UploadedFile};
+use graph::{
+    DriveEntry, DriveFolder, LibraryConflict, LibraryUpload, UploadDestination, UploadedFile,
+};
 
 use crate::engine::{Conversation, SyncEngine};
 use crate::error::{Error, Result};
@@ -71,7 +73,11 @@ impl<R: Remote> SyncEngine<R> {
         self.remote.rename_library_item(folder, entry, name).await
     }
 
-    pub async fn delete_library_item(&self, folder: &DriveFolder, entry: &DriveEntry) -> Result<()> {
+    pub async fn delete_library_item(
+        &self,
+        folder: &DriveFolder,
+        entry: &DriveEntry,
+    ) -> Result<()> {
         self.remote.delete_library_item(folder, entry).await
     }
 
@@ -83,7 +89,9 @@ impl<R: Remote> SyncEngine<R> {
         decision: &LibraryUpload,
         progress: impl Fn(u8) + Send + Sync,
     ) -> Result<UploadedFile> {
-        self.remote.upload_library_file(folder, name, bytes, decision, &progress).await
+        self.remote
+            .upload_library_file(folder, name, bytes, decision, &progress)
+            .await
     }
 
     pub async fn upload_to_library(
@@ -103,7 +111,6 @@ impl<R: Remote> SyncEngine<R> {
             .await
     }
 }
-
 
 /// Only an explicit conflict or failed precondition can return to the user's choice.
 pub fn is_library_upload_conflict(error: &Error) -> bool {
@@ -142,9 +149,14 @@ mod tests {
                 "https://example.invalid/sensitive-path",
                 serde_json::json!({"error": {"message": "sensitive-detail"}}),
             )));
-            assert_eq!(is_library_upload_conflict(&error), matches!(status, 409 | 412));
+            assert_eq!(
+                is_library_upload_conflict(&error),
+                matches!(status, 409 | 412)
+            );
             assert_eq!(library_error_status(&error), format!("HTTP {status}"));
         }
-        assert!(is_library_upload_conflict(&Error::Graph(graph::Error::LibraryConflictChanged)));
+        assert!(is_library_upload_conflict(&Error::Graph(
+            graph::Error::LibraryConflictChanged
+        )));
     }
 }

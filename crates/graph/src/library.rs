@@ -156,8 +156,11 @@ fn guarded_item_request(
     method: Method,
     body: Option<serde_json::Value>,
 ) -> Result<Request> {
-    if item.id.is_empty() || item.id == parent.item_id || item.e_tag.is_empty() || item.e_tag == "*" {
-        return Err(Error::Upload("the item has no safe version to change".into()));
+    if item.id.is_empty() || item.id == parent.item_id || item.e_tag.is_empty() || item.e_tag == "*"
+    {
+        return Err(Error::Upload(
+            "the item has no safe version to change".into(),
+        ));
     }
     Ok(Request {
         method,
@@ -239,8 +242,11 @@ impl Graph {
         name: &str,
     ) -> Result<()> {
         let item = self.checked_library_item(parent, entry).await?;
-        let request = guarded_item_request(parent, &item, Method::Patch, Some(json!({"name": name})))?;
-        self.session().send(request, &Scope::graph(FILES_SCOPE)).await?;
+        let request =
+            guarded_item_request(parent, &item, Method::Patch, Some(json!({"name": name})))?;
+        self.session()
+            .send(request, &Scope::graph(FILES_SCOPE))
+            .await?;
         Ok(())
     }
 
@@ -251,7 +257,9 @@ impl Graph {
     ) -> Result<()> {
         let item = self.checked_library_item(parent, entry).await?;
         let request = guarded_item_request(parent, &item, Method::Delete, None)?;
-        self.session().send(request, &Scope::graph(FILES_SCOPE)).await?;
+        self.session()
+            .send(request, &Scope::graph(FILES_SCOPE))
+            .await?;
         Ok(())
     }
 
@@ -289,7 +297,10 @@ mod tests {
 
     #[test]
     fn library_writes_are_bound_to_the_parent_identity_and_version() {
-        let parent = DriveFolder { drive_id: "drive".into(), item_id: "parent".into() };
+        let parent = DriveFolder {
+            drive_id: "drive".into(),
+            item_id: "parent".into(),
+        };
         let mut body = json!({
             "id": "item", "name": "a.docx", "eTag": "version",
             "file": {}, "parentReference": {"id": "parent", "driveId": "drive"}
@@ -297,7 +308,7 @@ mod tests {
         let item = child_version(body.clone(), &parent).unwrap();
         assert!(item.can_replace());
         let request = guarded_item_request(&parent, &item, Method::Delete, None).unwrap();
-        assert_eq!(request.headers, vec![("If-Match".into(), "version".into())]);
+        assert_eq!(request.headers, vec![("If-Match".to_owned(), "version".to_owned())]);
         assert!(request.url.ends_with("/drives/drive/items/item"));
         body["parentReference"]["id"] = json!("elsewhere");
         assert!(child_version(body.clone(), &parent).is_err());
