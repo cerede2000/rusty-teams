@@ -1,0 +1,72 @@
+name: Windows folder colors validation
+on:
+  push:
+    branches: [ci/1127-sharepoint-folder-colors-windows]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: folder-colors-windows
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.100.1
+  SOURCE_SHA: 1d30e294bc3072c45a4f490f45faa3c4df6764bc
+jobs:
+  test:
+    name: Windows format and tests
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: folder-colors-test
+      - uses: ./.github/actions/setup-windows
+      - name: Formatting
+        run: cargo fmt -- --check
+      - name: Workspace tests
+        if: ${{ !cancelled() }}
+        run: cargo test --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
+  build:
+    name: Windows x64 release binary
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: folder-colors-release
+      - uses: ./.github/actions/setup-windows
+      - name: Build
+        run: cargo build -p app --release --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
+      - name: Package exact source revision and checksum
+        run: |
+          mkdir -p validation-artifact
+          cp target/release/teams.exe validation-artifact/
+          git rev-parse HEAD > validation-artifact/SOURCE-COMMIT.txt
+          cd validation-artifact
+          sha256sum teams.exe > SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rusty-teams-folder-colors-windows-amd64
+          path: validation-artifact/
+          if-no-files-found: error
+          retention-days: 14
