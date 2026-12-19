@@ -293,6 +293,27 @@ mod tests {
     }
 
     #[test]
+    fn shared_folder_colors_prefer_remote_metadata_and_ignore_file_decorators() {
+        let mut item = json!({
+            "name": "Folder", "webUrl": "https://x/f",
+            "decorator": {"iconColor": "darkOrange"},
+            "remoteItem": {
+                "id": "f", "folder": {}, "parentReference": {"driveId": "d"},
+                "decorator": {"iconColor": "darkBlue"}
+            }
+        });
+        let color = |item: &Value| shared_entry(item).unwrap().folder_color;
+        assert_eq!(color(&item).as_deref(), Some("darkBlue"));
+        item["remoteItem"]["decorator"] = json!({"iconColor": 42});
+        assert_eq!(color(&item).as_deref(), Some("darkOrange"));
+        item["decorator"] = json!(null);
+        assert_eq!(color(&item), None);
+        item["decorator"] = json!({"iconColor": "darkOrange"});
+        item["remoteItem"].as_object_mut().unwrap().remove("folder");
+        assert_eq!(color(&item), None);
+    }
+
+    #[test]
     fn recent_owners_and_sites() {
         let recent = json!({"value": [
             {"name": "a", "remoteItem": {"id": "1", "createdBy": {"user": {"displayName": "Cara"}},

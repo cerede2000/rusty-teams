@@ -164,13 +164,9 @@ mod tests {
         assert_eq!(specs.child_count, Some(3));
         assert_eq!(specs.folder_color.as_deref(), Some("darkBlue"));
         let inner = library.children(&specs.id);
-        assert!(
-            inner
-                .iter()
-                .any(|entry| entry.is_folder()
-                    && entry.child_count == Some(1)
-                    && entry.folder_color.as_deref() == Some("darkGreen"))
-        );
+        assert!(inner.iter().any(|entry| entry.is_folder()
+            && entry.child_count == Some(1)
+            && entry.folder_color.as_deref() == Some("darkGreen")));
     }
 
     #[test]

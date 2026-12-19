@@ -1,7 +1,9 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
-use super::rows::{Choice, ROW_INSET, caption, control_row, radio, select_with_width, titled, toggle_row};
+use super::rows::{
+    Choice, ROW_INSET, caption, control_row, radio, select_with_width, titled, toggle_row,
+};
 use crate::active_appearance;
 use crate::active_locale;
 use crate::app_state::AppState;

@@ -20,8 +20,8 @@ use teams_core::{DriveEntry, FileKind};
 use super::attachments::file_badge;
 use super::widgets::{icon, menu_icon};
 use crate::channel_files::{
-    LibraryPath, MessageFilter, SharedContent, SharedItem, grouped_items, sharepoint_folder_color,
-    size_label,
+    LibraryPath, MessageFilter, SharedContent, SharedItem, folder_badge_ink, grouped_items,
+    sharepoint_folder_color, size_label,
 };
 use crate::downloads::{DownloadState, percent_label};
 use crate::format;
@@ -263,18 +263,25 @@ fn column_header(files: usize, selected: usize, run: &SharedRun) -> Div {
 
 pub(crate) fn entry_badge(entry: &DriveEntry, use_sharepoint_colors: bool) -> Div {
     if entry.is_folder() {
-        let color = sharepoint_folder_color(
-            entry,
-            use_sharepoint_colors && theme::shade() != theme::Shade::HighContrast,
-        )
-        .map_or_else(theme::accent_text, theme::color);
-        return div()
+        let badge = div()
             .size(px(BADGE_SIZE))
             .flex_none()
             .flex()
             .items_center()
-            .justify_center()
-            .child(icon(IconName::Folder, 22., color));
+            .justify_center();
+        return match sharepoint_folder_color(entry, use_sharepoint_colors, theme::shade()) {
+            Some(color) => badge
+                .rounded(px(7.))
+                .bg(theme::color(color))
+                .border_1()
+                .border_color(theme::border_strong())
+                .child(icon(
+                    IconName::Folder,
+                    18.,
+                    theme::color(folder_badge_ink(color)),
+                )),
+            None => badge.child(icon(IconName::Folder, 22., theme::accent_text())),
+        };
     }
     file_badge(FileKind::from_name(&entry.name), BADGE_SIZE)
 }

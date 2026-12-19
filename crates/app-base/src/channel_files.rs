@@ -8,6 +8,7 @@ use teams_core::{
 };
 
 use crate::format;
+use crate::theme::Shade;
 
 const WEEK_DAYS: i64 = 6;
 const EXCERPT_WORDS: usize = 6;
@@ -93,8 +94,8 @@ pub fn sorted_entries(mut entries: Vec<DriveEntry>) -> Vec<DriveEntry> {
 }
 
 /// Resolve a SharePoint color name to the corresponding folder palette swatch.
-pub fn sharepoint_folder_color(entry: &DriveEntry, enabled: bool) -> Option<u32> {
-    if !enabled || !entry.is_folder() {
+pub fn sharepoint_folder_color(entry: &DriveEntry, enabled: bool, shade: Shade) -> Option<u32> {
+    if !enabled || shade == Shade::HighContrast || !entry.is_folder() {
         return None;
     }
     Some(match entry.folder_color.as_deref()? {
@@ -116,6 +117,28 @@ pub fn sharepoint_folder_color(entry: &DriveEntry, enabled: bool) -> Option<u32>
         "lightPink" => 0xf7aae7,
         _ => return None,
     })
+}
+
+fn relative_luminance(rgb: u32) -> f64 {
+    let linear = |shift| {
+        let channel = f64::from((rgb >> shift) & 0xff) / 255.;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+}
+
+/// Choose the higher contrast glyph color for a badge filled with the original swatch.
+pub fn folder_badge_ink(rgb: u32) -> u32 {
+    let luminance = relative_luminance(rgb);
+    if (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) {
+        0x000000
+    } else {
+        0xffffff
+    }
 }
 
 pub fn file_card(entry: &DriveEntry) -> FileCard {
@@ -331,30 +354,60 @@ mod tests {
     #[test]
     fn folder_color_respects_preference_and_missing_or_unknown_metadata() {
         let mut folder = entry("Folder", Some(0), 0);
-        assert_eq!(sharepoint_folder_color(&folder, true), None);
+        assert_eq!(sharepoint_folder_color(&folder, true, Shade::Light), None);
         folder.folder_color = Some("darkOrange".into());
-        assert_eq!(sharepoint_folder_color(&folder, true), Some(0xee7110));
-        assert_eq!(sharepoint_folder_color(&folder, false), None);
+        assert_eq!(
+            sharepoint_folder_color(&folder, true, Shade::Light),
+            Some(0xee7110)
+        );
+        assert_eq!(
+            sharepoint_folder_color(&folder, true, Shade::Dark),
+            Some(0xee7110)
+        );
+        assert_eq!(
+            sharepoint_folder_color(&folder, true, Shade::HighContrast),
+            None
+        );
+        assert_eq!(sharepoint_folder_color(&folder, false, Shade::Light), None);
         folder.folder_color = Some("futureColor".into());
-        assert_eq!(sharepoint_folder_color(&folder, true), None);
+        assert_eq!(sharepoint_folder_color(&folder, true, Shade::Light), None);
         let mut file = entry("File.pdf", None, 1);
         file.folder_color = Some("darkOrange".into());
-        assert_eq!(sharepoint_folder_color(&file, true), None);
+        assert_eq!(sharepoint_folder_color(&file, true, Shade::Light), None);
     }
 
     #[test]
     fn all_sharepoint_folder_swatches_are_distinct() {
         let mut folder = entry("Folder", Some(0), 0);
         let names = [
-            "yellow", "darkRed", "darkOrange", "darkGreen", "darkTeal", "darkBlue",
-            "darkPurple", "darkPink", "gray", "lightRed", "lightOrange", "lightGreen",
-            "lightTeal", "lightBlue", "lightPurple", "lightPink",
+            "yellow",
+            "darkRed",
+            "darkOrange",
+            "darkGreen",
+            "darkTeal",
+            "darkBlue",
+            "darkPurple",
+            "darkPink",
+            "gray",
+            "lightRed",
+            "lightOrange",
+            "lightGreen",
+            "lightTeal",
+            "lightBlue",
+            "lightPurple",
+            "lightPink",
         ];
         let colors: std::collections::HashSet<_> = names
             .into_iter()
             .map(|name| {
                 folder.folder_color = Some(name.into());
-                sharepoint_folder_color(&folder, true).expect("known folder color")
+                let color = sharepoint_folder_color(&folder, true, Shade::Light)
+                    .expect("known folder color");
+                let fill = relative_luminance(color);
+                let ink = relative_luminance(folder_badge_ink(color));
+                let contrast = (fill.max(ink) + 0.05) / (fill.min(ink) + 0.05);
+                assert!(contrast >= 4.5, "{name}: {contrast}");
+                color
             })
             .collect();
         assert_eq!(colors.len(), 16);
