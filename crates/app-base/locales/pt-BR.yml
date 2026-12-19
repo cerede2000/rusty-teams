@@ -866,4 +866,13 @@ text_viewer:
   cant_preview: Não é possível visualizar este arquivo.
   failed: "Não foi possível carregar o arquivo: %{detail}"
 shared_tab:
+  rename: "Renomear"
+  refresh: "Atualizar"
+  delete_one: "Excluir “%{name}”? O item e o conteúdo da pasta serão movidos para a lixeira."
+  delete_many: "Excluir %{count} itens? Os itens e o conteúdo das pastas serão movidos para a lixeira."
+  delete_failed: "Não foi possível excluir %{count} itens. Atualize e verifique suas permissões."
+  change_failed: "Não foi possível concluir a alteração na biblioteca."
+  replace: "Substituir"
+  keep_both: "Manter ambos"
+  upload_conflict: "“%{name}” já existe nesta pasta. Escolha uma ação."
   copy_links: "Copiar links (%{count})"

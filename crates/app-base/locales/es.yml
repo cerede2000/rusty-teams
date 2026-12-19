@@ -835,4 +835,13 @@ regional:
     se: Suecia
     us: Estados Unidos
 shared_tab:
+  rename: "Cambiar nombre"
+  refresh: "Actualizar"
+  delete_one: "¿Eliminar «%{name}»? El elemento y el contenido de la carpeta irán a la papelera."
+  delete_many: "¿Eliminar %{count} elementos? Los elementos y el contenido de las carpetas irán a la papelera."
+  delete_failed: "No se pudieron eliminar %{count} elementos. Actualiza y comprueba tus permisos."
+  change_failed: "No se pudo completar el cambio en la biblioteca."
+  replace: "Reemplazar"
+  keep_both: "Conservar ambos"
+  upload_conflict: "«%{name}» ya existe en esta carpeta. Elige una acción."
   copy_links: "Copiar vínculos (%{count})"

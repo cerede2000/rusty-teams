@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::json;
-use session::{Method, Scope};
+use session::{Method, Request, Scope};
 
 use crate::client::Graph;
 use crate::error::{Error, Result};
@@ -108,6 +108,65 @@ impl From<RawEntry> for DriveEntry {
     }
 }
 
+/// Identity and version shown to the user before replacing a library file.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryConflict {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub e_tag: String,
+    #[serde(default)]
+    file: Option<serde_json::Value>,
+}
+
+impl LibraryConflict {
+    pub fn can_replace(&self) -> bool {
+        self.file.as_ref().is_some_and(serde_json::Value::is_object)
+            && !self.id.is_empty()
+            && !self.e_tag.is_empty()
+            && self.e_tag != "*"
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LibraryUpload {
+    Create,
+    KeepBoth,
+    Replace(LibraryConflict),
+}
+
+fn child_version(body: serde_json::Value, parent: &DriveFolder) -> Result<LibraryConflict> {
+    let identity = &body["parentReference"];
+    if identity["id"].as_str() != Some(parent.item_id.as_str())
+        || identity["driveId"].as_str() != Some(parent.drive_id.as_str())
+    {
+        return Err(Error::Upload("the item is not in this folder".into()));
+    }
+    let item: LibraryConflict = serde_json::from_value(body)?;
+    if item.id.is_empty() || item.id == parent.item_id {
+        return Err(Error::Upload("invalid library item".into()));
+    }
+    Ok(item)
+}
+
+fn guarded_item_request(
+    parent: &DriveFolder,
+    item: &LibraryConflict,
+    method: Method,
+    body: Option<serde_json::Value>,
+) -> Result<Request> {
+    if item.id.is_empty() || item.id == parent.item_id || item.e_tag.is_empty() || item.e_tag == "*" {
+        return Err(Error::Upload("the item has no safe version to change".into()));
+    }
+    Ok(Request {
+        method,
+        body,
+        headers: vec![("If-Match".into(), item.e_tag.clone())],
+        ..Request::get(urls::drive_item(&parent.drive_id, &item.id))
+    })
+}
+
 impl Graph {
     pub async fn channel_files_root(&self, team_id: &str, channel_id: &str) -> Result<DriveEntry> {
         let body = self
@@ -134,6 +193,66 @@ impl Graph {
             entry.fill_missing_drive_id(&folder.drive_id);
         }
         Ok(entries)
+    }
+
+    pub async fn library_conflict(
+        &self,
+        parent: &DriveFolder,
+        name: &str,
+    ) -> Result<Option<LibraryConflict>> {
+        match self
+            .session()
+            .request(
+                Method::Get,
+                &urls::folder_item(&parent.drive_id, &parent.item_id, name),
+                &Scope::graph(FILES_SCOPE),
+                None,
+            )
+            .await
+        {
+            Ok(answer) => Ok(Some(child_version(answer.body, parent)?)),
+            Err(session::Error::Api { status: 404, .. }) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn checked_library_item(
+        &self,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+    ) -> Result<LibraryConflict> {
+        if entry.drive_id != parent.drive_id || entry.id == parent.item_id {
+            return Err(Error::Upload("invalid library item".into()));
+        }
+        let item = self
+            .library_conflict(parent, &entry.name)
+            .await?
+            .filter(|item| item.id == entry.id && item.name == entry.name)
+            .ok_or_else(|| Error::Upload("the selected item changed; refresh the folder".into()))?;
+        Ok(item)
+    }
+
+    pub async fn rename_library_item(
+        &self,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+        name: &str,
+    ) -> Result<()> {
+        let item = self.checked_library_item(parent, entry).await?;
+        let request = guarded_item_request(parent, &item, Method::Patch, Some(json!({"name": name})))?;
+        self.session().send(request, &Scope::graph(FILES_SCOPE)).await?;
+        Ok(())
+    }
+
+    pub async fn delete_library_item(
+        &self,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+    ) -> Result<()> {
+        let item = self.checked_library_item(parent, entry).await?;
+        let request = guarded_item_request(parent, &item, Method::Delete, None)?;
+        self.session().send(request, &Scope::graph(FILES_SCOPE)).await?;
+        Ok(())
     }
 
     pub async fn create_folder(&self, parent: &DriveFolder, name: &str) -> Result<DriveEntry> {
@@ -166,6 +285,33 @@ mod tests {
 
     fn page(body: serde_json::Value) -> Page<DriveEntry> {
         Page::parse(body, Scope::graph(FILES_SCOPE)).unwrap()
+    }
+
+    #[test]
+    fn library_writes_are_bound_to_the_parent_identity_and_version() {
+        let parent = DriveFolder { drive_id: "drive".into(), item_id: "parent".into() };
+        let mut body = json!({
+            "id": "item", "name": "a.docx", "eTag": "version",
+            "file": {}, "parentReference": {"id": "parent", "driveId": "drive"}
+        });
+        let item = child_version(body.clone(), &parent).unwrap();
+        assert!(item.can_replace());
+        let request = guarded_item_request(&parent, &item, Method::Delete, None).unwrap();
+        assert_eq!(request.headers, vec![("If-Match".into(), "version".into())]);
+        assert!(request.url.ends_with("/drives/drive/items/item"));
+        body["parentReference"]["id"] = json!("elsewhere");
+        assert!(child_version(body.clone(), &parent).is_err());
+        body["parentReference"]["id"] = json!("parent");
+        body["id"] = json!("parent");
+        assert!(child_version(body.clone(), &parent).is_err());
+        body["id"] = json!("item");
+        body["eTag"] = json!("");
+        let item = child_version(body.clone(), &parent).unwrap();
+        assert!(!item.can_replace());
+        assert!(guarded_item_request(&parent, &item, Method::Delete, None).is_err());
+        body["eTag"] = json!("version");
+        body["file"] = serde_json::Value::Null;
+        assert!(!child_version(body, &parent).unwrap().can_replace());
     }
 
     #[test]

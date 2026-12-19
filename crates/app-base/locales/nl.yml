@@ -835,4 +835,13 @@ regional:
     se: Zweden
     us: Verenigde Staten
 shared_tab:
+  rename: "Naam wijzigen"
+  refresh: "Vernieuwen"
+  delete_one: "‘%{name}’ verwijderen? Het item en de mapinhoud gaan naar de prullenbak."
+  delete_many: "%{count} items verwijderen? De items en mapinhoud gaan naar de prullenbak."
+  delete_failed: "%{count} items konden niet worden verwijderd. Vernieuw en controleer je machtigingen."
+  change_failed: "De bibliotheekwijziging kon niet worden voltooid."
+  replace: "Vervangen"
+  keep_both: "Beide behouden"
+  upload_conflict: "‘%{name}’ bestaat al in deze map. Kies een actie."
   copy_links: "Koppelingen kopiëren (%{count})"

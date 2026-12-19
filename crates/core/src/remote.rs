@@ -23,7 +23,7 @@ use chatsvc::{
 };
 use chrono::{DateTime, Utc};
 use graph::{
-    Channel, Chat, CloudFile, DriveEntry, DriveFolder, Graph, Member, Message, MessageExtras,
+    Channel, Chat, CloudFile, DriveEntry, DriveFolder, Graph, LibraryConflict, LibraryUpload, Member, Message, MessageExtras,
     MessageTarget, OutgoingMention, Photo, Presence, QuickSite, Recipient, SharedFile, Tag, Team,
     UploadDestination, UploadedFile, User,
 };
@@ -245,6 +245,38 @@ pub trait Remote {
 
     async fn create_folder(&self, _parent: &DriveFolder, _name: &str) -> Result<DriveEntry> {
         Err(Error::Unsupported("creating a folder"))
+    }
+
+    async fn library_conflict(
+        &self,
+        _parent: &DriveFolder,
+        _name: &str,
+    ) -> Result<Option<LibraryConflict>> {
+        Err(Error::Unsupported("a library conflict lookup"))
+    }
+
+    async fn rename_library_item(
+        &self,
+        _parent: &DriveFolder,
+        _entry: &DriveEntry,
+        _name: &str,
+    ) -> Result<()> {
+        Err(Error::Unsupported("renaming a library item"))
+    }
+
+    async fn delete_library_item(&self, _parent: &DriveFolder, _entry: &DriveEntry) -> Result<()> {
+        Err(Error::Unsupported("deleting a library item"))
+    }
+
+    async fn upload_library_file(
+        &self,
+        _parent: &DriveFolder,
+        _name: &str,
+        _bytes: &[u8],
+        _decision: &LibraryUpload,
+        _progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<UploadedFile> {
+        Err(Error::Unsupported("a library upload"))
     }
 
     async fn upload_file(
@@ -1194,6 +1226,38 @@ impl Remote for Graph {
 
     async fn create_folder(&self, parent: &DriveFolder, name: &str) -> Result<DriveEntry> {
         Ok(Graph::create_folder(self, parent, name).await?)
+    }
+
+    async fn library_conflict(
+        &self,
+        parent: &DriveFolder,
+        name: &str,
+    ) -> Result<Option<LibraryConflict>> {
+        Ok(Graph::library_conflict(self, parent, name).await?)
+    }
+
+    async fn rename_library_item(
+        &self,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+        name: &str,
+    ) -> Result<()> {
+        Ok(Graph::rename_library_item(self, parent, entry, name).await?)
+    }
+
+    async fn delete_library_item(&self, parent: &DriveFolder, entry: &DriveEntry) -> Result<()> {
+        Ok(Graph::delete_library_item(self, parent, entry).await?)
+    }
+
+    async fn upload_library_file(
+        &self,
+        parent: &DriveFolder,
+        name: &str,
+        bytes: &[u8],
+        decision: &LibraryUpload,
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<UploadedFile> {
+        Ok(Graph::upload_library_file(self, parent, name, bytes, decision, progress).await?)
     }
 
     async fn upload_file(

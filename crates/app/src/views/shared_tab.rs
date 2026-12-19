@@ -54,6 +54,16 @@ pub enum SharedCommand {
     SelectFile(usize, bool),
     SelectAllFiles(bool),
     CopySelectedLinks,
+    Rename(usize, u64),
+    Delete(usize, u64),
+    DeleteSelected(u64),
+    ConfirmDelete,
+    CancelDelete,
+    SubmitName,
+    CancelName,
+    ReplaceUpload,
+    KeepBothUpload,
+    CancelUpload,
     Retry,
     ToggleNewFolder,
     Upload,
@@ -75,6 +85,12 @@ pub struct LibraryView<'a> {
     pub listing: &'a Listing,
     pub selected: &'a BTreeSet<usize>,
     pub new_folder: Option<&'a Entity<InputState>>,
+    pub renaming: bool,
+    pub delete_confirmation: Option<&'a str>,
+    pub conflict: Option<(&'a str, bool)>,
+    pub writable: bool,
+    pub busy: bool,
+    pub generation: u64,
     pub status: Option<&'a str>,
     pub download_states: Vec<Option<DownloadState>>,
 }
@@ -284,6 +300,8 @@ fn entry_row(
     entry: &DriveEntry,
     selected: bool,
     download: Option<String>,
+    writable: bool,
+    generation: u64,
     run: &SharedRun,
 ) -> impl IntoElement {
     let folder = entry.is_folder();
@@ -323,8 +341,7 @@ fn entry_row(
         .when(selected, |row| row.bg(theme::selection()))
         .hover(|row| row.bg(theme::row_hover()))
         .on_click(move |_, window, cx| open_run(SharedCommand::Open(index), window, cx))
-        .child(div().w_4().flex_none().when(!folder, |cell| {
-            cell.child(
+        .child(div().w_4().flex_none().child(
                 Checkbox::new(("library-check", index))
                     .accessibility_label(entry.name.clone())
                     .checked(selected)
@@ -332,8 +349,7 @@ fn entry_row(
                         cx.stop_propagation();
                         select(SharedCommand::SelectFile(index, *checked), window, cx);
                     }),
-            )
-        }))
+            ))
         .child(name)
         .child(column(Some(MODIFIED_WIDTH)).child(modified_text(entry)))
         .child(column(Some(MODIFIED_BY_WIDTH)).child(entry.modified_by.clone().unwrap_or_default()))
@@ -359,11 +375,21 @@ fn entry_row(
                     SharedCommand::Download(index),
                 ))
             };
-            popup.item(item(
+            let popup = popup.item(item(
                 tr("common.copy_link"),
                 IconName::Link,
                 SharedCommand::CopyLink(index),
-            ))
+            ));
+            if !writable {
+                return popup;
+            }
+            let rename = menu_run.clone();
+            let delete = menu_run.clone();
+            popup
+                .item(PopupMenuItem::new(tr("shared_tab.rename"))
+                    .on_click(move |_, window, cx| rename(SharedCommand::Rename(index, generation), window, cx)))
+                .item(PopupMenuItem::new(tr("common.delete"))
+                    .on_click(move |_, window, cx| delete(SharedCommand::Delete(index, generation), window, cx)))
         })
 }
 
@@ -421,7 +447,7 @@ fn centered_note(text: String) -> Div {
     centered().child(text)
 }
 
-fn new_folder_row(input: &Entity<InputState>) -> Div {
+fn new_folder_row(input: &Entity<InputState>, renaming: bool, run: &SharedRun) -> Div {
     h_flex()
         .w_full()
         .flex_none()
@@ -443,12 +469,33 @@ fn new_folder_row(input: &Entity<InputState>) -> Div {
                 .border_color(theme::accent())
                 .child(Input::new(input).appearance(false).bordered(false)),
         )
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(theme::text_faint())
-                .child(tr("shared_tab.create_hint")),
-        )
+        .child(action_button("library-submit-name", if renaming { tr("shared_tab.rename") } else { tr("common.create") }, SharedCommand::SubmitName, run))
+        .child(action_button("library-cancel-name", tr("common.cancel"), SharedCommand::CancelName, run))
+}
+
+fn action_button(
+    id: &'static str,
+    label: String,
+    command: SharedCommand,
+    run: &SharedRun,
+) -> Button {
+    let run = run.clone();
+    Button::new(id)
+        .ghost()
+        .compact()
+        .label(label)
+        .on_click(move |_, window, cx| run(command, window, cx))
+}
+
+fn confirmation_row(text: &str, actions: Vec<Button>) -> Div {
+    v_flex()
+        .w_full()
+        .flex_none()
+        .px(px(SIDE_PADDING))
+        .py(px(8.))
+        .gap(px(6.))
+        .child(div().text_size(px(13.)).child(text.to_owned()))
+        .child(h_flex().gap(px(8.)).children(actions))
 }
 
 pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
@@ -456,7 +503,7 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
         Listing::Ready(entries) => entries.as_slice(),
         _ => &[],
     };
-    let files = entries.iter().filter(|entry| !entry.is_folder()).count();
+    let files = entries.len();
     let toolbar = view.path.map(|path| {
         if !view.selected.is_empty() {
             let copy = run.clone();
@@ -481,6 +528,9 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                             copy(SharedCommand::CopySelectedLinks, window, cx)
                         }),
                 )
+                .when(view.writable && !view.busy, |toolbar| toolbar.child(action_button(
+                    "library-delete-selected", tr("common.delete"), SharedCommand::DeleteSelected(view.generation), run
+                )))
                 .child(tool_button(
                     "library-clear",
                     tr("common.cancel"),
@@ -496,20 +546,22 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
             .gap(px(4.))
             .items_center()
             .child(crumb_trail(path, run))
-            .child(tool_button(
-                "library-new-folder",
-                tr("shared_tab.new_folder"),
-                IconName::Plus,
-                SharedCommand::ToggleNewFolder,
-                run,
-            ))
-            .child(tool_button(
-                "library-upload",
-                tr("common.upload"),
-                IconName::Upload,
-                SharedCommand::Upload,
-                run,
-            ))
+            .when(view.writable && !view.busy, |toolbar| toolbar
+                .child(tool_button(
+                    "library-new-folder",
+                    tr("shared_tab.new_folder"),
+                    IconName::Plus,
+                    SharedCommand::ToggleNewFolder,
+                    run,
+                ))
+                .child(tool_button(
+                    "library-upload",
+                    tr("common.upload"),
+                    IconName::Upload,
+                    SharedCommand::Upload,
+                    run,
+                )))
+            .child(action_button("library-refresh", tr("shared_tab.refresh"), SharedCommand::Retry, run).disabled(view.busy))
             .child(tool_button(
                 "library-open-sharepoint",
                 tr("shared_tab.open_sharepoint"),
@@ -554,14 +606,28 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                     .download_states
                     .get(index)
                     .and_then(|state| download_label(state.as_ref()));
-                entry_row(index, entry, view.selected.contains(&index), download, run)
+                entry_row(index, entry, view.selected.contains(&index), download, view.writable && !view.busy, view.generation, run)
             }))
             .into_any_element(),
     };
     v_flex()
         .size_full()
         .child(header(SharedScope::Library, true, toolbar, run))
-        .children(view.new_folder.map(new_folder_row))
+        .children(view.new_folder.map(|input| new_folder_row(input, view.renaming, run)))
+        .children(view.delete_confirmation.map(|text| confirmation_row(text, vec![
+            action_button("library-cancel-delete", tr("common.cancel"), SharedCommand::CancelDelete, run),
+            action_button("library-confirm-delete", tr("common.delete"), SharedCommand::ConfirmDelete, run).danger(),
+        ])))
+        .children(view.conflict.map(|(name, replace)| {
+            let text = tr_with("shared_tab.upload_conflict", &[("name", name)]);
+            let mut actions = Vec::new();
+            if replace {
+                actions.push(action_button("library-replace", tr("shared_tab.replace"), SharedCommand::ReplaceUpload, run).danger());
+            }
+            actions.push(action_button("library-keep-both", tr("shared_tab.keep_both"), SharedCommand::KeepBothUpload, run));
+            actions.push(action_button("library-cancel-upload", tr("common.cancel"), SharedCommand::CancelUpload, run));
+            confirmation_row(&text, actions)
+        }))
         .children(view.status.map(|status| {
             div()
                 .px(px(SIDE_PADDING))

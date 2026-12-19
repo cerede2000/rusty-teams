@@ -6,6 +6,7 @@ use session::{Method, Request, Scope, Session};
 
 use crate::client::Graph;
 use crate::error::{Error, Result};
+use crate::library::LibraryUpload;
 use crate::outgoing::FileReference;
 use crate::people::decode_binary;
 use crate::urls;
@@ -313,57 +314,55 @@ impl Graph {
                 Some(json!({"item": {"@microsoft.graph.conflictBehavior": "fail"}})),
             )
             .await?;
-        let upload_url = created
-            .body
-            .get("uploadUrl")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::Upload("no upload URL in the answer".into()))?
-            .to_owned();
-        let mut guard = SessionGuard {
-            session: session.clone(),
-            url: upload_url.clone(),
-            armed: true,
-        };
-        let total = bytes.len() as u64;
-        progress(0);
-        let mut offset = 0;
-        let mut failures = 0;
-        while offset < total {
-            let (start, end) = chunk_range_at(offset, total);
-            let request = Request::anonymous_bytes(
-                Method::Put,
-                upload_url.clone(),
-                vec![("Content-Range".to_owned(), content_range(start, end, total))],
-                STANDARD.encode(&bytes[start as usize..=end as usize]),
-            );
-            match session.send(request, &scope).await {
-                Ok(answer) if matches!(answer.status, 200 | 201) => {
-                    guard.disarm();
-                    progress(100);
-                    let mut uploaded = finished_item(answer.body)?;
-                    uploaded.name = shown_name.to_owned();
-                    uploaded.home_drive = home_drive;
-                    return Ok(uploaded);
-                }
-                Ok(_) => {
-                    failures = 0;
-                    offset = end + 1;
-                    progress(percent_done(offset, total).min(99));
-                }
-                Err(error) => {
-                    failures += 1;
-                    if failures > MAX_CHUNK_RETRIES {
-                        return Err(error.into());
-                    }
-                    if let Some(next) = resume_offset(session, &upload_url, &scope).await {
-                        offset = next.min(total);
-                    }
-                }
-            }
+        let mut uploaded = transfer_upload(session, &scope, created.body, bytes, progress, false, None).await?;
+        uploaded.name = shown_name.to_owned();
+        uploaded.home_drive = home_drive;
+        Ok(uploaded)
+    }
+
+    /// Channel library uploads never silently choose another name or replace an existing item.
+    pub async fn upload_library_file(
+        &self,
+        folder: &DriveFolder,
+        name: &str,
+        bytes: &[u8],
+        decision: &LibraryUpload,
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<UploadedFile> {
+        if bytes.is_empty() {
+            return Err(Error::EmptyUpload);
         }
-        Err(Error::Upload(
-            "the last chunk did not finish the upload".into(),
-        ))
+        let scope = Scope::graph(FILES_SCOPE);
+        let session = self.session();
+        let request = match decision {
+            LibraryUpload::KeepBoth => {
+                let name = self
+                    .free_name(session, &UploadDestination::Folder(folder.clone()), name)
+                    .await?;
+                library_create_request(folder, &name)
+            }
+            LibraryUpload::Create => library_create_request(folder, name),
+            LibraryUpload::Replace(item) => {
+                // Re-read the same name and identity immediately before the conditional session.
+                let current = self.library_conflict(folder, name).await?;
+                if current.as_ref() != Some(item) || !item.can_replace() {
+                    return Err(Error::LibraryConflictChanged);
+                }
+                library_replace_request(folder, item)?
+            }
+        };
+        let created = session.send(request, &scope).await?;
+        let replace_guard = match decision {
+            LibraryUpload::Replace(item) => Some((self, folder, name, item)),
+            _ => None,
+        };
+        let uploaded = transfer_upload(session, &scope, created.body, bytes, progress, true, replace_guard).await?;
+        if uploaded.drive_id != folder.drive_id
+            || matches!(decision, LibraryUpload::Replace(item) if uploaded.item_id != item.id)
+        {
+            return Err(Error::Upload("unexpected uploaded item identity; verify the library".into()));
+        }
+        Ok(uploaded)
     }
 
     pub async fn resolve_share(&self, open_url: &str) -> Result<SharedFile> {
@@ -509,6 +508,96 @@ fn share_request(file: &UploadedFile, recipients: &[Recipient]) -> (String, Valu
     )
 }
 
+fn library_create_request(folder: &DriveFolder, name: &str) -> Request {
+    Request::with_body(
+        Method::Post,
+        urls::folder_upload_session(&folder.drive_id, &folder.item_id, name),
+        json!({"item": {"@microsoft.graph.conflictBehavior": "fail"}}),
+    )
+}
+
+fn library_replace_request(folder: &DriveFolder, item: &crate::LibraryConflict) -> Result<Request> {
+    if !item.can_replace() || item.id == folder.item_id {
+        return Err(Error::LibraryConflictChanged);
+    }
+    let mut request = Request::with_body(
+        Method::Post,
+        format!("{}/createUploadSession", urls::drive_item(&folder.drive_id, &item.id)),
+        json!({"item": {"@microsoft.graph.conflictBehavior": "replace"}}),
+    );
+    request.headers.push(("If-Match".into(), item.e_tag.clone()));
+    Ok(request)
+}
+
+async fn transfer_upload(
+    session: &Session,
+    scope: &Scope,
+    created: Value,
+    bytes: &[u8],
+    progress: &(dyn Fn(u8) + Send + Sync),
+    library_upload: bool,
+    replace_guard: Option<(&Graph, &DriveFolder, &str, &crate::LibraryConflict)>,
+) -> Result<UploadedFile> {
+    let upload_url = created
+        .get("uploadUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Upload("no upload URL in the answer".into()))?
+        .to_owned();
+    let mut guard = SessionGuard {
+        session: session.clone(),
+        url: upload_url.clone(),
+        armed: true,
+    };
+    let total = bytes.len() as u64;
+    progress(0);
+    let mut offset = 0;
+    let mut failures = 0;
+    while offset < total {
+        let (start, end) = chunk_range_at(offset, total);
+        // The session creation is conditional. Recheck before the final PUT as well;
+        // the service does not document an atomic eTag precondition on that PUT.
+        if end + 1 == total && let Some((graph, folder, name, item)) = replace_guard {
+            if graph.library_conflict(folder, name).await?.as_ref() != Some(item) {
+                return Err(Error::LibraryConflictChanged);
+            }
+        }
+        let request = Request::anonymous_bytes(
+            Method::Put,
+            upload_url.clone(),
+            vec![("Content-Range".to_owned(), content_range(start, end, total))],
+            STANDARD.encode(&bytes[start as usize..=end as usize]),
+        );
+        match session.send(request, scope).await {
+            Ok(answer) if matches!(answer.status, 200 | 201) => {
+                guard.disarm();
+                progress(100);
+                let uploaded = finished_item(answer.body)?;
+                return Ok(uploaded);
+            }
+            Ok(_) => {
+                failures = 0;
+                offset = end + 1;
+                progress(percent_done(offset, total).min(99));
+            }
+            Err(error @ session::Error::Api { status: 409 | 412, .. }) if library_upload => {
+                return Err(error.into());
+            }
+            Err(error) => {
+                failures += 1;
+                if failures > MAX_CHUNK_RETRIES {
+                    return Err(error.into());
+                }
+                if let Some(next) = resume_offset(session, &upload_url, scope).await {
+                    offset = next.min(total);
+                }
+            }
+        }
+    }
+    Err(Error::Upload(
+        "the last chunk did not finish the upload".into(),
+    ))
+}
+
 pub(crate) fn finished_item(body: Value) -> Result<UploadedFile> {
     let item: DriveItem = serde_json::from_value(body)?;
     let drive_id = item
@@ -536,6 +625,29 @@ async fn resume_offset(session: &Session, upload_url: &str, scope: &Scope) -> Op
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn library_upload_requests_do_not_replace_by_path() {
+        let folder = super::DriveFolder { drive_id: "drive".into(), item_id: "parent".into() };
+        let request = super::library_create_request(&folder, "a b.docx");
+        assert!(request.url.ends_with("/items/parent:/a%20b.docx:/createUploadSession"));
+        assert_eq!(request.body.unwrap()["item"]["@microsoft.graph.conflictBehavior"], "fail");
+        let mut body = serde_json::json!({"id": "existing", "name": "a b.docx", "file": {}, "eTag": "version"});
+        let item: crate::LibraryConflict = serde_json::from_value(body.clone()).unwrap();
+        let request = super::library_replace_request(&folder, &item).unwrap();
+        assert!(request.url.ends_with("/items/existing/createUploadSession"));
+        assert_eq!(request.headers, vec![("If-Match".into(), "version".into())]);
+        assert_eq!(request.body.unwrap()["item"]["@microsoft.graph.conflictBehavior"], "replace");
+        body["id"] = serde_json::json!("parent");
+        assert!(super::library_replace_request(&folder, &serde_json::from_value(body.clone()).unwrap()).is_err());
+        body["id"] = serde_json::json!("existing");
+        body["eTag"] = serde_json::json!("*");
+        assert!(super::library_replace_request(&folder, &serde_json::from_value(body.clone()).unwrap()).is_err());
+        body["eTag"] = serde_json::json!("version");
+        body["file"] = serde_json::Value::Null;
+        assert!(super::library_replace_request(&folder, &serde_json::from_value(body).unwrap()).is_err());
+    }
+
+
     #[test]
     fn numbered_name_goes_before_the_extension() {
         assert_eq!(super::numbered_name("plan.pdf", 0), "plan.pdf");
