@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 6005878b6e5ead40c0d7b4bfaee0f4815c328d3b
+  SOURCE_SHA: 1927628c856b8d0acf1981635c4f0e81abc139bf
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -175,11 +175,43 @@ jobs:
           sleep 2
           shot screenshots/demo-sharepoint-folders.png
           locate screenshots/demo-sharepoint-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Folder listing not visible after toggling"; exit 1; }
+          right_click_label() {
+            local point px py
+            point="$(locate "$1" "$2" 350 120 1250 780)"
+            read -r px py <<<"$point"
+            xdotool mousemove "$px" "$py" click 3
+            sleep 2
+          }
+          check_specs_color() {
+            local point px py
+            point="$(locate "$1" "Specs" 350 120 1250 780)"
+            read -r px py <<<"$point"
+            convert "$1" -crop "100x40+$((px-100))+$((py-20))" +repage -format %c histogram:info:- > "$RUNNER_TEMP/color-histogram.txt"
+            grep -i "#$2" "$RUNNER_TEMP/color-histogram.txt" >/dev/null
+          }
+          check_specs_color screenshots/demo-sharepoint-folders.png 1E84D0
+          right_click_label screenshots/demo-sharepoint-folders.png "Specs"
+          shot screenshots/demo-color-menu.png
+          click_label screenshots/demo-color-menu.png "Folder color" 340 30 1279 799
+          shot screenshots/demo-color-palette.png
+          locate screenshots/demo-color-palette.png "Yellow" 340 100 1279 799 >/dev/null
+          locate screenshots/demo-color-palette.png "Light pink" 340 100 1279 799 >/dev/null
+          click_label screenshots/demo-color-palette.png "Light orange" 340 100 1279 799
+          shot screenshots/demo-color-changed.png
+          check_specs_color screenshots/demo-color-changed.png FFBF84
+          right_click_label screenshots/demo-color-changed.png "Specs"
+          shot screenshots/demo-color-menu-again.png
+          click_label screenshots/demo-color-menu-again.png "Folder color" 340 30 1279 799
+          shot screenshots/demo-color-palette-again.png
+          click_label screenshots/demo-color-palette-again.png "Yellow" 340 100 1279 799
+          shot screenshots/demo-color-reset.png
+          check_specs_color screenshots/demo-color-reset.png FFCE3C
+          printf "%s\n" "DEMO PASS: existing blue, palette displayed, orange selected and read back, yellow reset and read back" > screenshots/UI-CHECKS.txt
       - name: Upload unmodified demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: folder-colors-demo-evidence
+          name: folder-color-write-demo-evidence
           path: screenshots/
           if-no-files-found: warn
           retention-days: 14
