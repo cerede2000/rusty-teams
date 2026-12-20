@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 93510fc2d5ada323950e01bedb1bf34026ce0fe6
+  SOURCE_SHA: 3a376643ec3d9181846f393f5090a8487522f559
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -215,3 +215,5 @@ jobs:
           path: screenshots/
           if-no-files-found: warn
           retention-days: 14
+      - name: Test optional listing fallback and strict readback
+        run: cargo test --workspace library::tests::optional_ -- --nocapture
