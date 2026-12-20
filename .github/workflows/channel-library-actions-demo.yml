@@ -252,22 +252,88 @@ jobs:
           click_label screenshots/demo-copy-result.png "Platform General" 350 90 1250 350
           shot screenshots/demo-after-copy.png
           # Move a folder or file by explicit destination; verify origin and target.
-          read -r px py <<<"$(locate screenshots/demo-after-copy.png "Postmortem-Draft.docx" 350 120 1250 780)"
-          xdotool mousemove "$px" "$py" click 3
-          sleep 1
-          shot screenshots/demo-move-menu.png
+          # Exact OCR for this filename: native-size OCR can confuse the D in
+          # Draft. A 2x temporary image improves recognition without altering
+          # any evidence; map its coordinates and bounds back to the real UI.
+          # Return 1 only when no exact label is found; OCR failures are errors.
+          locate_move_file() {
+            local png="$1" xmin="$2" ymin="$3" xmax="$4" ymax="$5"
+            local scale image tsv psm point px py rc
+            tsv="$RUNNER_TEMP/move-file-ocr.tsv"
+            for scale in 1 2; do
+              image="$png"
+              if [[ "$scale" == 2 ]]; then
+                image="$RUNNER_TEMP/move-file-ocr-2x.png"
+                convert "$png" -resize 200% "$image" || return 2
+              fi
+              for psm in 11 6; do
+                tesseract "$image" stdout --psm "$psm" tsv > "$tsv" 2>/dev/null || return 2
+                rc=0
+                point="$(python3 "$RUNNER_TEMP/find-label.py" "$tsv" "Postmortem-Draft.docx" \
+                  "$((xmin * scale))" "$((ymin * scale))" "$((xmax * scale))" "$((ymax * scale))" \
+                  2>"$RUNNER_TEMP/move-file-parser.err")" || rc=$?
+                if [[ -s "$RUNNER_TEMP/move-file-parser.err" ]]; then
+                  cat "$RUNNER_TEMP/move-file-parser.err" >&2; return 2
+                fi
+                if [[ "$rc" == 0 ]]; then
+                  [[ "$point" =~ ^[0-9]+\ [0-9]+$ ]] || return 2
+                  read -r px py <<<"$point"
+                  printf '%s %s\n' "$((px / scale))" "$((py / scale))"
+                  return 0
+                fi
+                if [[ "$rc" != 1 ]]; then return 2; fi
+              done
+            done
+            return 1
+          }
+          # Locate the same visible file immediately before the right click.
+          # Separate pointer movement from the click and poll the real popup:
+          # a fixed delay can miss a newly rendered row/menu after navigation.
+          menu_open=false
+          for attempt in 1 2; do
+            shot "screenshots/demo-move-row-attempt-$attempt.png"
+            point="$(locate_move_file "screenshots/demo-move-row-attempt-$attempt.png" 350 120 1250 780)" || {
+              echo "::error::Visible source file not found before Move to"; exit 1;
+            }
+            read -r px py <<<"$point"
+            echo "Opening file context menu at $px,$py (attempt $attempt)"
+            xdotool mousemove "$px" "$py"
+            sleep 0.4
+            xdotool click 3
+            for _ in $(seq 1 5); do
+              sleep 0.5
+              shot screenshots/demo-move-menu.png
+              if locate screenshots/demo-move-menu.png "Move to" 350 100 1270 790 >/dev/null; then
+                menu_open=true
+                break 2
+              fi
+            done
+            # Do not toggle a partially recognized popup or select anything
+            # if it appeared without the expected writable action.
+            if locate screenshots/demo-move-menu.png "Copy link" 350 100 1270 790 >/dev/null ||
+               locate screenshots/demo-move-menu.png "Open in browser" 350 100 1270 790 >/dev/null; then
+              echo "::error::File context menu opened without a recognizable Move to action"; exit 1
+            fi
+            cp screenshots/demo-move-menu.png "screenshots/demo-move-menu-missed-$attempt.png"
+            echo "File menu not witnessed on attempt $attempt"
+          done
+          test "$menu_open" = true || { echo "::error::File context menu not witnessed after two attempts"; exit 1; }
           click_label screenshots/demo-move-menu.png "Move to" 350 100 1270 790
           shot screenshots/demo-move-destination.png
           click_label screenshots/demo-move-destination.png "Meeting notes" 350 100 1250 780
           shot screenshots/demo-move-confirm.png
           click_label screenshots/demo-move-confirm.png "Move here" 350 100 1270 790
           shot screenshots/demo-move-source.png
-          if locate screenshots/demo-move-source.png "Postmortem-Draft.docx" 350 120 1250 780 >/dev/null; then
+          rc=0
+          locate_move_file screenshots/demo-move-source.png 350 120 1250 780 >/dev/null || rc=$?
+          if [[ "$rc" == 0 ]]; then
             echo "::error::Moved file still in source"; exit 1
+          elif [[ "$rc" != 1 ]]; then
+            echo "::error::Could not verify source file absence"; exit 1
           fi
           click_label screenshots/demo-move-source.png "Meeting notes" 350 120 1250 780
           shot screenshots/demo-move-result.png
-          locate screenshots/demo-move-result.png "Postmortem-Draft.docx" 350 120 1250 780 >/dev/null
+          locate_move_file screenshots/demo-move-result.png 350 120 1250 780 >/dev/null
           click_label screenshots/demo-move-result.png "Platform General" 350 90 1250 350
           shot screenshots/demo-theme-folders.png
           echo "Copy folder and move file completed in authentic demo." > screenshots/UI-CHECKS.txt
