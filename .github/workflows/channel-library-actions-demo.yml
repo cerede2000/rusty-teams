@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: aca39049cdffb527c81873cf81a851357dc99cc3
+  SOURCE_SHA: 20fd95c479c4a9a3934e85c17b7e74581df837f4
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -152,7 +152,96 @@ jobs:
           shot screenshots/demo-copy-menu.png
           click_label screenshots/demo-copy-menu.png "Copy to" 350 100 1270 790
           shot screenshots/demo-copy-destination.png
-          click_label screenshots/demo-copy-destination.png "Specs" 350 100 1250 780
+          # A focus witness is a pair of newly drawn thin horizontal borders,
+          # measured outside the label's text. No mouse activation fallback.
+          cat >"$RUNNER_TEMP/focus-border.py" <<'PYCODE'
+          import collections, subprocess, sys
+          before, after, x, y, width, radius = sys.argv[1:]
+          x, y, width, radius = map(int, (x, y, width, radius))
+          height = 2 * radius + 1
+          geometry = f"{width}x{height}+{x}+{y-radius}"
+          def pixels(path):
+              return subprocess.check_output(
+                  ["convert", path, "-crop", geometry, "+repage", "-depth", "8", "rgb:-"]
+              )
+          old, new = pixels(before), pixels(after)
+          if len(old) != width * height * 3 or len(new) != len(old):
+              sys.exit(2)
+          stripes = []
+          for row in range(height):
+              changed = []
+              for col in range(width):
+                  i = (row * width + col) * 3
+                  a, b = old[i:i+3], new[i:i+3]
+                  if sum(abs(u - v) for u, v in zip(a, b)) >= 60:
+                      changed.append(b)
+              if changed:
+                  color, count = collections.Counter(changed).most_common(1)[0]
+                  if count >= 0.8 * width:
+                      stripes.append((row, color))
+          groups = []
+          for row, color in stripes:
+              if not groups or row != groups[-1][-1][0] + 1:
+                  groups.append([])
+              groups[-1].append((row, color))
+          # Two thin, separated, approximately symmetric edges of matching
+          # color; reject a uniform row fill or an unrelated single stripe.
+          if len(groups) == 2 and all(1 <= len(g) <= 3 for g in groups):
+              top, bottom = groups
+              if top[-1][0] <= radius - 7 and bottom[0][0] >= radius + 7:
+                  if abs(top[0][0] + bottom[-1][0] - 2 * radius) <= 6:
+                      if any(sum(abs(u - v) for u, v in zip(a, b)) <= 20
+                             for _, a in top for _, b in bottom):
+                          interior = range((top[-1][0] + 1) * width * 3,
+                                           bottom[0][0] * width * 3, 3)
+                          unchanged = sum(sum(abs(u - v) for u, v in
+                                              zip(old[i:i+3], new[i:i+3])) < 60
+                                          for i in interior)
+                          if unchanged >= 0.95 * len(interior):
+                              sys.exit(0)
+          sys.exit(1)
+          PYCODE
+          keyboard_activate() {
+            local before="$1" focused="$2" label="$3"
+            local xmin="$4" ymin="$5" xmax="$6" ymax="$7"
+            local offset="$8" width="$9" radius="${10}"
+            local point px py rc
+            xdotool mousemove 10 5
+            sleep 0.5
+            shot "$before"
+            point="$(locate "$before" "$label" "$xmin" "$ymin" "$xmax" "$ymax")"
+            read -r px py <<<"$point"
+            for _ in $(seq 1 80); do
+              xdotool key Tab
+              sleep 0.25
+              shot "$focused"
+              rc=0
+              python3 "$RUNNER_TEMP/focus-border.py" "$before" "$focused" "$((px + offset))" "$py" "$width" "$radius" || rc=$?
+              if [[ "$rc" == 0 ]]; then
+                echo "Keyboard focus border reached $label; activating via Return"
+                xdotool key Return
+                sleep 2
+                return 0
+              fi
+              if [[ "$rc" != 1 ]]; then return "$rc"; fi
+            done
+            echo "::error::Keyboard focus border not reached for $label"
+            return 1
+          }
+          # The folder focus witness is in the empty right part of its row.
+          keyboard_activate screenshots/demo-keyboard-folder-before.png screenshots/demo-keyboard-folder-focus.png "Specs" 350 270 800 430 180 150 23
+          shot screenshots/demo-keyboard-folder-enter.png
+          locate screenshots/demo-keyboard-folder-enter.png "Specs" 350 225 800 270 >/dev/null
+          locate screenshots/demo-keyboard-folder-enter.png "2026" 350 270 1000 500 >/dev/null
+          # Return through the root breadcrumb. Its border spans the label.
+          keyboard_activate screenshots/demo-keyboard-crumb-before.png screenshots/demo-keyboard-crumb-focus.png "Platform General" 350 225 800 270 -18 36 15
+          shot screenshots/demo-keyboard-crumb-enter.png
+          if locate screenshots/demo-keyboard-crumb-enter.png "Specs" 350 225 800 270 >/dev/null; then
+            echo "::error::Keyboard breadcrumb activation did not return to the root"; exit 1
+          fi
+          locate screenshots/demo-keyboard-crumb-enter.png "Specs" 350 270 800 430 >/dev/null
+          # Continue the original copy scenario using the restored root listing.
+          click_label screenshots/demo-keyboard-crumb-enter.png "Specs" 350 270 800 430
           shot screenshots/demo-copy-confirm.png
           click_label screenshots/demo-copy-confirm.png "Copy here" 350 100 1270 790
           shot screenshots/demo-copy-source.png
@@ -182,6 +271,7 @@ jobs:
           click_label screenshots/demo-move-result.png "Platform General" 350 90 1250 350
           shot screenshots/demo-theme-folders.png
           echo "Copy folder and move file completed in authentic demo." > screenshots/UI-CHECKS.txt
+          echo "Keyboard Tab reached visible focus borders and Return entered Specs and returned via the root breadcrumb. External site selection is unavailable in this demo and was not exercised." >> screenshots/UI-CHECKS.txt
 
           # Rename an existing demo folder, then exercise the deletion cancellation and confirmation.
           read -r px py <<<"$(locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780)"
