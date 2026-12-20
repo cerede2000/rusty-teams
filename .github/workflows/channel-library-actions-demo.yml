@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: e8a6c855772f2bcfbf73e0e3ed4b44a3b356ac1c
+  SOURCE_SHA: 59c103cd8d12255e321ae72278d1cbc01950a6b2
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -264,3 +264,7 @@ jobs:
           path: screenshots/
           if-no-files-found: warn
           retention-days: 14
+      - name: Run Unix library upload regression fixtures
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          cargo test --workspace views::conversation::shared::advanced::tests::upload_ -- --nocapture
