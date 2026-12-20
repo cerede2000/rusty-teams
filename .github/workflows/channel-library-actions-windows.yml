@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 484e5e1f9e4ad200e11d00f7309aec21c9204d63
+  SOURCE_SHA: e5e7ad7dfaf9ba73a6060b94530077684bf4c2cf
 jobs:
   format:
     name: Rust formatting
@@ -93,6 +93,8 @@ jobs:
         with:
           key: library-actions-test
           cache-on-failure: true
+      # Official upstream Windows setup/command (same as .github/workflows/test.yml).
+      # Uses repository-provided scripts/gpui-windows-patches only; no GPUI bug workaround added here.
       - uses: ./.github/actions/setup-windows
       - name: Workspace tests
         run: |
@@ -117,6 +119,8 @@ jobs:
         with:
           key: library-actions-release
           cache-on-failure: true
+      # Official upstream Windows setup/command (same as .github/workflows/test.yml).
+      # Uses repository-provided scripts/gpui-windows-patches only; no GPUI bug workaround added here.
       - uses: ./.github/actions/setup-windows
       - name: Build
         run: |
