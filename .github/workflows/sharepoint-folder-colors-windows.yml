@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 7a9c0367190e3f874808b866e866d974dd335fdf
+  SOURCE_SHA: 41a9a502a11fb2d4aed13b53080dc72560bb3c97
 jobs:
   format:
     name: Rust formatting
@@ -92,6 +92,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: folder-colors-test
+      # Official upstream Windows setup/command (same as .github/workflows/test.yml).
+      # Uses repository-provided scripts/gpui-windows-patches only; no GPUI bug workaround added here.
       - uses: ./.github/actions/setup-windows
       - name: Workspace tests
         run: cargo test --workspace --no-fail-fast --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
@@ -113,6 +115,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: folder-colors-release
+      # Official upstream Windows setup/command (same as .github/workflows/test.yml).
+      # Uses repository-provided scripts/gpui-windows-patches only; no GPUI bug workaround added here.
       - uses: ./.github/actions/setup-windows
       - name: Build
         run: cargo build -p app --release --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
