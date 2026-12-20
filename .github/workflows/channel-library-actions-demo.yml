@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: f7da783d358ae8ffac7a79414dcff498eb1af79a
+  SOURCE_SHA: 4ebbf5bc9eb6c10b9f0a38ada716dc871f5f3f20
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -429,3 +429,8 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           cargo test --workspace downloads::tests::library_download_ -- --nocapture
+
+      - name: Run library copy completion and deadline fixtures
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          cargo test --workspace library::copy_tests::copy_flow_ -- --nocapture
