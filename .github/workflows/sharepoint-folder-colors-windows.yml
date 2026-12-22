@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: e419e90ed24e1fd45f27f6286b28b6ffdac1308a
+  SOURCE_SHA: 8f97e32669c9069eec5d38e05bc039a98f7a4573
 jobs:
   format:
     name: Rust formatting
@@ -32,7 +32,7 @@ jobs:
         shell: bash
         env:
           CARGO_TERM_COLOR: never
-          BASE_SHA: 549f933256422313e4e0b1aea00cdeab4dcd7264
+          BASE_SHA: f06f1cb8f55f38f71f12f070148128b318d6995f
         run: |
           head_rc=0
           cargo fmt -- --check > "$RUNNER_TEMP/head-fmt.txt" 2>&1 || head_rc=$?
