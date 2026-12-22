@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 31bc36b510b71ebf80843f736e4db7088418b72b
+  SOURCE_SHA: 1ca3f60b75ca37f3c12714bc5aa68eca8550fcc6
 jobs:
   format:
     name: Rust formatting
@@ -49,11 +49,11 @@ jobs:
           cat "$RUNNER_TEMP/base-fmt.txt"
           # Do not let a pre-existing, identical upstream formatting failure prevent the Windows trial.
           # Fail on any new difference, mismatched exit code, or unexpected tool failure.
-          if [[ "$head_rc" != 1 || "$base_rc" != 1 ]]; then
-            echo "::error::Formatting failed outside the expected upstream baseline"
+          if [[ "$head_rc" != 1 || ( "$base_rc" != 0 && "$base_rc" != 1 ) ]]; then
+            echo "::error::Unexpected formatting tool failure"
             exit 1
           fi
-          if diff -u "$RUNNER_TEMP/base-fmt.txt" "$RUNNER_TEMP/head-fmt.txt"; then
+          if [[ "$base_rc" == 1 ]] && diff -u "$RUNNER_TEMP/base-fmt.txt" "$RUNNER_TEMP/head-fmt.txt"; then
             echo "::warning::Full workspace formatting fails identically on upstream and feature; no new rustfmt violations"
             exit 0
           fi
