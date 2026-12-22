@@ -1,0 +1,7 @@
+Copy folder and move file completed in authentic demo.
+Keyboard Tab reached visible focus borders and Return entered Specs and returned via the root breadcrumb. External site selection is unavailable in this demo and was not exercised.
+At 1280x800 in English, the single-selection toolbar displayed all seven labels, Rename was absent with two selections, Tab reached a visible Rename focus border, Return opened rename and the resulting name was visible. Other locales and interactive Windows were not checked.
+Rename, cancel delete and confirm delete completed in actual demo.
+Unified Upload menu visibly provides both file and folder choices.
+Upload conflict prompt could not be reached via the native chooser on headless Linux; not visually validated.
+Native chooser, drag-and-drop and transfer progress require interactive Windows testing; mixed path planning is covered by workspace tests.

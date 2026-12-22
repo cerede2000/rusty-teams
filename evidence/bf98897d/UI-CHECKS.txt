@@ -1,0 +1,1 @@
+DEMO PASS: existing blue, palette displayed, orange selected and read back, yellow reset and read back
