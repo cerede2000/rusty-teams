@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 338aeaa98643dccac183423b9ac43375458d783a
+  SOURCE_SHA: 31bc36b510b71ebf80843f736e4db7088418b72b
 jobs:
   format:
     name: Rust formatting
@@ -115,10 +115,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          key: library-actions-release
-          cache-on-failure: true
       # Official upstream Windows setup/command (same as .github/workflows/test.yml).
       # Uses repository-provided scripts/gpui-windows-patches only; no GPUI bug workaround added here.
       - uses: ./.github/actions/setup-windows
@@ -126,16 +122,3 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           cargo build -p app --release --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
-      - name: Package exact source revision and checksum
-        run: |
-          mkdir -p validation-artifact
-          cp target/release/teams.exe validation-artifact/
-          git rev-parse HEAD > validation-artifact/SOURCE-COMMIT.txt
-          cd validation-artifact
-          sha256sum teams.exe > SHA256SUMS.txt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: rusty-teams-library-lots-1-6-windows-amd64
-          path: validation-artifact/
-          if-no-files-found: error
-          retention-days: 14
