@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 66374adf306ba7c8961f00d3085ee09afe71c606
+  SOURCE_SHA: 338aeaa98643dccac183423b9ac43375458d783a
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -38,6 +38,13 @@ jobs:
         run: |
           sudo apt-get install -y xvfb xdotool xclip imagemagick mesa-vulkan-drivers locales tesseract-ocr tesseract-ocr-eng
           sudo locale-gen en_US.UTF-8
+      - name: Verify the exact Cargo lockfile
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git diff --exit-code HEAD -- Cargo.lock
+          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/library-cargo-metadata.json"
+          git diff --exit-code HEAD -- Cargo.lock
+
       - name: Build exact PR code
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
