@@ -543,6 +543,9 @@ impl Graph {
                     // A completion or possible completion is never cleaned up as an item delete.
                     guard.disarm();
                     let mut uploaded = if strict_create {
+                        if end + 1 != total {
+                            return Err(Error::LibraryUploadUnconfirmed);
+                        }
                         confirmed_library_upload(
                             answer.status,
                             answer.body,

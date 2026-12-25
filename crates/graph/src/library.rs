@@ -292,6 +292,14 @@ mod tests {
         choice: crate::LibraryUploadChoice,
         responses: Vec<(&str, String, u16, serde_json::Value)>,
     ) -> Result<crate::UploadedFile> {
+        library_upload_fixture_with_bytes(choice, responses, b"abc").await
+    }
+
+    async fn library_upload_fixture_with_bytes(
+        choice: crate::LibraryUploadChoice,
+        responses: Vec<(&str, String, u16, serde_json::Value)>,
+        bytes: &[u8],
+    ) -> Result<crate::UploadedFile> {
         let (parent, _) = listed_item();
         let mut tab = session::TabChannel::new(false);
         let session = session::Session::with_transport(
@@ -306,6 +314,8 @@ mod tests {
         .unwrap();
         let graph = Graph::new(session);
         let serve = async {
+            let mut offset = 0;
+            let total = bytes.len() as u64;
             for (method, url, status, body) in responses {
                 let mut command = tab
                     .commands
@@ -333,7 +343,12 @@ mod tests {
                 }
                 if method == "PUT" {
                     assert_eq!(request["anonymous"], true);
-                    assert_eq!(request["headers"]["Content-Range"], "bytes 0-2/3");
+                    let end = (offset + crate::files::UPLOAD_CHUNK_BYTES).min(total) - 1;
+                    assert_eq!(
+                        request["headers"]["Content-Range"],
+                        format!("bytes {offset}-{end}/{total}")
+                    );
+                    offset = end + 1;
                 }
                 assert!(command.begin_dispatch());
                 command.respond(Ok(json!({
@@ -343,7 +358,7 @@ mod tests {
         };
         let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             tokio::join!(
-                graph.upload_library_file(&parent, "Report.docx", choice, b"abc", &|_| {}),
+                graph.upload_library_file(&parent, "Report.docx", choice, bytes, &|_| {}),
                 serve
             )
         })
@@ -545,6 +560,74 @@ mod tests {
                 "{status}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn strict_library_upload_validates_each_fragment_and_never_replays() {
+        let chunk = crate::files::UPLOAD_CHUNK_BYTES;
+        let bytes = vec![b'x'; chunk as usize + 3];
+        let mut item = successful_library_upload("Report.docx");
+        item["size"] = json!(bytes.len());
+        let next = json!({"nextExpectedRanges": [format!("{chunk}-")]});
+        let make_responses = || upload_responses("Report.docx", 202, next.clone());
+        let upload = "https://tenant.sharepoint.com/mock/upload-session?auth=synthetic";
+
+        let mut responses = make_responses();
+        responses.push(("PUT", upload.into(), 201, item.clone()));
+        let result = library_upload_fixture_with_bytes(
+            crate::LibraryUploadChoice::Create,
+            responses,
+            &bytes,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.item_id, "new");
+
+        let mut responses = make_responses();
+        responses.push((
+            "PUT",
+            upload.into(),
+            409,
+            json!({"error":{"code":"nameAlreadyExists"}}),
+        ));
+        responses.push(("DELETE", upload.into(), 204, serde_json::Value::Null));
+        assert!(matches!(
+            library_upload_fixture_with_bytes(
+                crate::LibraryUploadChoice::Create,
+                responses,
+                &bytes
+            )
+            .await,
+            Err(Error::LibraryNameConflict)
+        ));
+
+        for (status, body) in [
+            (202, json!({"nextExpectedRanges":["0-"]})),
+            (201, item.clone()),
+        ] {
+            let responses = upload_responses("Report.docx", status, body);
+            assert!(matches!(
+                library_upload_fixture_with_bytes(
+                    crate::LibraryUploadChoice::Create,
+                    responses,
+                    &bytes
+                )
+                .await,
+                Err(Error::LibraryUploadUnconfirmed)
+            ));
+        }
+
+        let mut responses = make_responses();
+        responses.push(("PUT", upload.into(), 503, json!("network error")));
+        assert!(matches!(
+            library_upload_fixture_with_bytes(
+                crate::LibraryUploadChoice::Create,
+                responses,
+                &bytes
+            )
+            .await,
+            Err(Error::LibraryUploadUnconfirmed)
+        ));
     }
 
     #[tokio::test]
