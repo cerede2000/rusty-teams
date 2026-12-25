@@ -45,6 +45,14 @@ pub(crate) fn path_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'!' | b'-' | b'_'))
 }
 
+pub(crate) fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && !matches!(name, "." | "..")
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+}
+
 pub(crate) fn valid_origin(origin: &str) -> bool {
     sharepoint_copy_origin(origin).as_deref() == Some(origin)
 }
@@ -81,19 +89,29 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     Some(Duration::from_secs(seconds))
 }
 
+fn copy_request(drive: &str, source: &str, destination: &str, name: &str) -> (String, Value) {
+    let url = format!(
+        "{GRAPH}/v1.0/drives/{drive}/items/{source}/copy?@microsoft.graph.conflictBehavior=fail"
+    );
+    let payload = json!({
+        "parentReference": {"driveId": drive, "id": destination},
+        "name": name,
+        "includeAllVersionHistory": false
+    });
+    (url, payload)
+}
+
 pub(crate) async fn submit(
     client: reqwest::Client,
     key: (u64, u64),
     drive: &str,
     source: &str,
     destination: &str,
+    name: &str,
     origin: &str,
     token: &str,
 ) -> CopySubmission {
-    let url = format!(
-        "{GRAPH}/v1.0/drives/{drive}/items/{source}/copy?@microsoft.graph.conflictBehavior=fail"
-    );
-    let payload = json!({"parentReference": {"driveId": drive, "id": destination}});
+    let (url, payload) = copy_request(drive, source, destination, name);
     submit_to(client, key, &url, origin, token, payload).await
 }
 
@@ -247,6 +265,29 @@ mod tests {
         )
     }
 
+    #[test]
+    fn strict_copy_request_pins_name_and_fail_on_conflict() {
+        let (url, body) = copy_request("b!drive", "source", "dest", "Rapport 2026.docx");
+        assert_eq!(
+            url,
+            format!(
+                "{GRAPH}/v1.0/drives/b!drive/items/source/copy?@microsoft.graph.conflictBehavior=fail"
+            )
+        );
+        assert_eq!(
+            body,
+            json!({
+                "parentReference": {"driveId": "b!drive", "id": "dest"},
+                "name": "Rapport 2026.docx",
+                "includeAllVersionHistory": false
+            })
+        );
+        assert!(!valid_name("../file"));
+        assert!(!valid_name("a\\b"));
+        assert!(!valid_name("."));
+        assert!(valid_name("Rapport 2026.docx"));
+    }
+
     #[tokio::test]
     async fn strict_copy_uses_actual_location_not_body() {
         let (url, request) = fixture(response(
@@ -311,6 +352,24 @@ mod tests {
             ));
             assert!(request.await.unwrap().starts_with("POST "));
         }
+    }
+
+    #[tokio::test]
+    async fn strict_copy_lost_response_is_not_replayed() {
+        let (url, request) = fixture(String::new()).await;
+        assert!(matches!(
+            submit_to(
+                client().unwrap(),
+                (1, 0),
+                &url,
+                ORIGIN,
+                "synthetic-token",
+                json!({})
+            )
+            .await,
+            CopySubmission::Unconfirmed
+        ));
+        assert!(request.await.unwrap().starts_with("POST "));
     }
 
     #[test]
