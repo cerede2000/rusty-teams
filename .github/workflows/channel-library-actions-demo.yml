@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 4038dfe5a9bc9a2ddde3eec751eae545ad0a3e7d
+  SOURCE_SHA: e1ae73cd4c9dbed8b8d66fe6f0edf8b38a38dedf
 jobs:
   demo:
     name: Linux demo conflict tests
@@ -46,3 +46,5 @@ jobs:
           cargo test --workspace demo_upload -- --nocapture 2>&1 | tee "$RUNNER_TEMP/demo-upload-test.log"
           grep -E 'demo_upload_conflicts_cancel_or_copy_without_replacing_original .*ok' "$RUNNER_TEMP/demo-upload-test.log"
           grep -E 'explicit_demo_upload_copies_never_replace_or_reuse_the_original_name .*ok' "$RUNNER_TEMP/demo-upload-test.log"
+      - name: Run core, Graph and session regressions
+        run: cargo test --lib -p graph -p session -p teams-core
