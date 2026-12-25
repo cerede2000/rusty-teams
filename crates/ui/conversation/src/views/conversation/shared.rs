@@ -1498,6 +1498,9 @@ fn library_mutation_error_key(error: &teams_core::Error) -> &'static str {
             }
         }
         teams_core::Error::Graph(graph::Error::LibraryItemChanged) => "shared_tab.item_changed",
+        teams_core::Error::Graph(graph::Error::LibraryMutationUnconfirmed) => {
+            "shared_tab.change_unconfirmed"
+        }
         _ => "shared_tab.change_failed",
     }
 }
