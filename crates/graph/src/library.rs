@@ -1,3 +1,6 @@
+mod copy;
+pub use copy::{LibraryCopyPreparation, LibraryCopyProgress};
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Utc};
