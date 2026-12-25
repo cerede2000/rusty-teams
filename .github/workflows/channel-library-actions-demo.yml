@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: ebc57ae07c523cfd23b65b7e54774dd9636d234f
+  SOURCE_SHA: 4dbdadb41381ae7130d44e1a60f145dcd6912938
 jobs:
   demo:
     name: Linux guarded deletion core tests
@@ -39,10 +39,12 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/error.rs crates/ui/state/src/notice/errors.rs crates/ui/conversation/src/views/conversation/shared.rs
       - name: Run guarded deletion regressions and core tests
         run: |
           set -o pipefail
           cargo test --lib -p graph -p teams-core 2>&1 | tee "$RUNNER_TEMP/bulk-delete-test.log"
           grep -E 'bulk_delete_cancellation_after_preflight_sends_no_delete .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
           grep -E 'bulk_delete_cancellation_after_submission_keeps_actual_result .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
+          grep -E 'bulk_delete_rejects_nonfile_facets_even_if_identity_and_version_match .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
+          grep -E 'bulk_delete_requires_confirmed_204_not_other_success_status .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
