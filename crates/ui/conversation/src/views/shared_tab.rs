@@ -50,17 +50,17 @@ pub enum SharedCommand {
     Sort(LibrarySortField),
     SortDirection(bool),
     Crumb(usize),
-    Open(usize),
-    OpenInBrowser(usize),
-    Download(usize),
-    CopyLink(usize),
+    Open(usize, u64),
+    OpenInBrowser(usize, u64),
+    Download(usize, u64),
+    CopyLink(usize, u64),
     Rename(usize, u64),
     Delete(usize, u64),
     ConfirmDelete(u64),
     CancelDelete(u64),
-    SelectFile(usize, bool),
-    SelectAllFiles(bool),
-    CopySelectedLinks,
+    SelectFile(usize, bool, u64),
+    SelectAllFiles(bool, u64),
+    CopySelectedLinks(u64),
     Retry,
     ToggleNewFolder,
     Upload,
@@ -245,7 +245,7 @@ fn column(width: Option<f32>) -> Div {
     }
 }
 
-fn column_header(files: usize, selected: usize, run: &SharedRun) -> Div {
+fn column_header(files: usize, selected: usize, generation: u64, run: &SharedRun) -> Div {
     let run = run.clone();
     h_flex()
         .w_full()
@@ -263,7 +263,11 @@ fn column_header(files: usize, selected: usize, run: &SharedRun) -> Div {
                 .checked(files > 0 && selected == files)
                 .disabled(files == 0)
                 .on_change(move |checked, window, cx| {
-                    run(SharedCommand::SelectAllFiles(*checked), window, cx)
+                    run(
+                        SharedCommand::SelectAllFiles(*checked, generation),
+                        window,
+                        cx,
+                    )
                 }),
         )
         .child(
@@ -280,6 +284,7 @@ fn library_row_menu(
     popup: PopupMenu,
     folder: bool,
     index: usize,
+    generation: u64,
     mutation_generation: Option<u64>,
     run: &SharedRun,
 ) -> PopupMenu {
@@ -292,7 +297,7 @@ fn library_row_menu(
     let popup = popup.item(item(
         tr("text_viewer.open_in_browser"),
         IconName::ExternalLink,
-        SharedCommand::OpenInBrowser(index),
+        SharedCommand::OpenInBrowser(index, generation),
     ));
     let popup = if folder {
         popup
@@ -300,13 +305,13 @@ fn library_row_menu(
         popup.item(item(
             tr("text_viewer.download"),
             IconName::Download,
-            SharedCommand::Download(index),
+            SharedCommand::Download(index, generation),
         ))
     };
     let popup = popup.item(item(
         tr("common.copy_link"),
         IconName::Link,
-        SharedCommand::CopyLink(index),
+        SharedCommand::CopyLink(index, generation),
     ));
     if let Some(generation) = mutation_generation {
         popup
@@ -330,6 +335,7 @@ fn entry_row(
     entry: &DriveEntry,
     selected: bool,
     download: Option<String>,
+    generation: u64,
     mutation_generation: Option<u64>,
     run: &SharedRun,
 ) -> impl IntoElement {
@@ -369,7 +375,7 @@ fn entry_row(
         .text_color(theme::text_muted())
         .when(selected, |row| row.bg(theme::selection()))
         .hover(|row| row.bg(theme::row_hover()))
-        .on_click(move |_, window, cx| open_run(SharedCommand::Open(index), window, cx))
+        .on_click(move |_, window, cx| open_run(SharedCommand::Open(index, generation), window, cx))
         .child(div().w_4().flex_none().when(!folder, |cell| {
             cell.child(
                 Checkbox::new(("library-check", index))
@@ -377,7 +383,11 @@ fn entry_row(
                     .checked(selected)
                     .on_change(move |checked, window, cx| {
                         cx.stop_propagation();
-                        select(SharedCommand::SelectFile(index, *checked), window, cx);
+                        select(
+                            SharedCommand::SelectFile(index, *checked, generation),
+                            window,
+                            cx,
+                        );
                     }),
             )
         }))
@@ -397,7 +407,14 @@ fn entry_row(
                         .accessibility_label(format!("{}: {}", tr("card.more_actions"), entry.name))
                         .tab_stop(true)
                         .dropdown_menu(move |popup, _, _| {
-                            library_row_menu(popup, folder, index, mutation_generation, &more_run)
+                            library_row_menu(
+                                popup,
+                                folder,
+                                index,
+                                generation,
+                                mutation_generation,
+                                &more_run,
+                            )
                         }),
                 ),
         )
@@ -405,7 +422,14 @@ fn entry_row(
         .child(column(Some(MODIFIED_BY_WIDTH)).child(entry.modified_by.clone().unwrap_or_default()))
         .child(column(Some(SIZE_WIDTH)).child(size_label(entry)))
         .context_menu(move |popup, _, _| {
-            library_row_menu(popup, folder, index, mutation_generation, &menu_run)
+            library_row_menu(
+                popup,
+                folder,
+                index,
+                generation,
+                mutation_generation,
+                &menu_run,
+            )
         })
 }
 
@@ -656,6 +680,7 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
     let toolbar = view.path.map(|path| {
         if !view.selected.is_empty() {
             let copy = run.clone();
+            let generation = view.generation;
             let can_copy = view.selected.iter().all(|&index| {
                 entries
                     .get(index)
@@ -674,14 +699,14 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                         ))
                         .disabled(!can_copy)
                         .on_click(move |_, window, cx| {
-                            copy(SharedCommand::CopySelectedLinks, window, cx)
+                            copy(SharedCommand::CopySelectedLinks(generation), window, cx)
                         }),
                 )
                 .child(tool_button(
                     "library-clear",
                     tr("common.cancel"),
                     IconName::X,
-                    SharedCommand::SelectAllFiles(false),
+                    SharedCommand::SelectAllFiles(false, generation),
                     run,
                 ))
                 .into_any_element();
@@ -768,6 +793,7 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                     entry,
                     view.selected.contains(&index),
                     download,
+                    view.generation,
                     generation,
                     run,
                 )
@@ -820,7 +846,12 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                 .text_color(theme::accent_text())
                 .child(status.to_owned())
         }))
-        .child(column_header(files, view.selected.len(), run))
+        .child(column_header(
+            files,
+            view.selected.len(),
+            view.generation,
+            run,
+        ))
         .child(body)
         .into_any_element()
 }
@@ -1052,6 +1083,7 @@ mod tests {
                 &self.entry,
                 false,
                 None,
+                42,
                 Some(42),
                 &run,
             ))

@@ -165,6 +165,18 @@ impl SharedState {
         }
     }
 
+    fn listed_entry(&self, index: usize, generation: u64) -> Option<&DriveEntry> {
+        if generation != self.generation {
+            return None;
+        }
+        let Listing::Ready(entries) = &self.listing else {
+            return None;
+        };
+        entries
+            .get(index)
+            .filter(|entry| library_name_matches(entry, &self.query))
+    }
+
     fn mutable_entry(&self, index: usize, generation: u64) -> Option<DriveEntry> {
         if generation != self.generation
             || self.mutation_running.is_some()
@@ -446,14 +458,17 @@ impl ConversationView {
         self.activate_file(conversation_id, LIBRARY_KEY, file_card(entry), source, cx);
     }
 
-    fn library_entry(&self, index: usize) -> Option<DriveEntry> {
-        match &self.shared.listing {
-            Listing::Ready(entries) => entries
-                .get(index)
-                .filter(|entry| library_name_matches(entry, &self.shared.query))
-                .cloned(),
-            _ => None,
+    fn current_library_generation(&self, generation: u64) -> bool {
+        self.shared.scope == SharedScope::Library
+            && self.shared_active()
+            && generation == self.shared.generation
+    }
+
+    fn library_entry(&self, index: usize, generation: u64) -> Option<DriveEntry> {
+        if !self.current_library_generation(generation) {
+            return None;
         }
+        self.shared.listed_entry(index, generation).cloned()
     }
 
     fn library_download_states(
@@ -596,15 +611,24 @@ impl ConversationView {
                 self.shared.new_folder_open = false;
                 self.load_library(cx);
             }
-            SharedCommand::SelectFile(index, checked) => {
+            SharedCommand::SelectFile(index, checked, generation) => {
+                if !self.current_library_generation(generation) {
+                    return;
+                }
                 self.shared.select_file(index, checked);
                 cx.notify();
             }
-            SharedCommand::SelectAllFiles(checked) => {
+            SharedCommand::SelectAllFiles(checked, generation) => {
+                if !self.current_library_generation(generation) {
+                    return;
+                }
                 self.shared.select_all_files(checked);
                 cx.notify();
             }
-            SharedCommand::CopySelectedLinks => {
+            SharedCommand::CopySelectedLinks(generation) => {
+                if !self.current_library_generation(generation) {
+                    return;
+                }
                 if let Some(links) = self.shared.selected_links() {
                     cx.write_to_clipboard(ClipboardItem::new_string(links));
                     self.app.update(cx, |state, cx| {
@@ -612,8 +636,8 @@ impl ConversationView {
                     });
                 }
             }
-            SharedCommand::Open(index) => {
-                let Some(entry) = self.library_entry(index) else {
+            SharedCommand::Open(index, generation) => {
+                let Some(entry) = self.library_entry(index, generation) else {
                     return;
                 };
                 if entry.is_folder() {
@@ -635,18 +659,18 @@ impl ConversationView {
                     }
                 }
             }
-            SharedCommand::OpenInBrowser(index) => {
-                if let Some(entry) = self.library_entry(index) {
+            SharedCommand::OpenInBrowser(index, generation) => {
+                if let Some(entry) = self.library_entry(index, generation) {
                     app_base::open_link::open_url(cx, &entry.web_url);
                 }
             }
-            SharedCommand::Download(index) => {
-                if let Some(entry) = self.library_entry(index) {
+            SharedCommand::Download(index, generation) => {
+                if let Some(entry) = self.library_entry(index, generation) {
                     self.download_library_entry(&conversation_id, &entry, cx);
                 }
             }
-            SharedCommand::CopyLink(index) => {
-                if let Some(entry) = self.library_entry(index) {
+            SharedCommand::CopyLink(index, generation) => {
+                if let Some(entry) = self.library_entry(index, generation) {
                     cx.write_to_clipboard(ClipboardItem::new_string(entry.web_url));
                     self.app.update(cx, |state, cx| {
                         state.raise_notice(
@@ -1394,6 +1418,21 @@ mod tests {
         assert!(state.return_from_changed_folder(&folder.folder()));
         assert_eq!(state.path.as_ref().unwrap().current(), &root.folder());
         assert!(!state.return_from_changed_folder(&folder.folder()));
+    }
+
+    #[test]
+    fn library_read_actions_cannot_target_a_new_listing_using_a_stale_row_index() {
+        let mut state = library();
+        let initial_generation = state.generation;
+        assert!(state.listed_entry(0, initial_generation).is_some());
+        state.generation += 1; // start refresh
+        state.listing = Listing::Loading;
+        assert!(state.listed_entry(0, initial_generation).is_none());
+        state.listing = library().listing;
+        assert!(state.listed_entry(0, initial_generation).is_none());
+        assert!(state.listed_entry(0, state.generation).is_some());
+        state.set_query("not-in-demo".into());
+        assert!(state.listed_entry(0, state.generation).is_none());
     }
 
     #[test]
