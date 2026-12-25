@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 464cd8f3af22148bd5a086c4dceed2fe418cb0e9
+  SOURCE_SHA: eaec8689e96f7fb4a837c5b08272db77b745b384
 jobs:
   demo:
     name: Linux guarded deletion and UI tests
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/error.rs crates/ui/state/src/notice/errors.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/conversation/src/views/shared_tab.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/error.rs crates/ui/state/src/notice/errors.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/conversation/src/views/conversation.rs crates/ui/conversation/src/views/conversation/open.rs
       - name: Run shared deletion regressions
         run: |
           set -o pipefail
@@ -51,6 +51,8 @@ jobs:
           grep -E 'bulk_delete_selection_requires_exact_current_writable_files .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
           grep -E 'bulk_delete_context_changes_cancel_the_pending_batch .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
           grep -E 'bulk_delete_demo_rejects_stale_selection_then_deletes_only_confirmed_files .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
+          grep -E 'bulk_delete_completion_refreshes_cached_folder_without_clearing_messages_filter .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
+          grep -E 'bulk_delete_leaving_selection_or_engine_event_cancels_pending_token .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
       - name: Run full Graph and core library tests
