@@ -283,6 +283,21 @@ pub trait Remote {
         Err(Error::Unsupported("creating a folder"))
     }
 
+    async fn library_name_taken(&self, _folder: &DriveFolder, _file_name: &str) -> Result<bool> {
+        Err(Error::Unsupported("checking a library file name"))
+    }
+
+    async fn upload_library_file(
+        &self,
+        _folder: &DriveFolder,
+        _file_name: &str,
+        _choice: graph::LibraryUploadChoice,
+        _bytes: &[u8],
+        _progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<UploadedFile> {
+        Err(Error::Unsupported("a conditional library upload"))
+    }
+
     async fn upload_file(
         &self,
         _destination: &UploadDestination,
@@ -1323,6 +1338,21 @@ impl Remote for Graph {
 
     async fn create_folder(&self, parent: &DriveFolder, name: &str) -> Result<DriveEntry> {
         Ok(Graph::create_folder(self, parent, name).await?)
+    }
+
+    async fn library_name_taken(&self, folder: &DriveFolder, file_name: &str) -> Result<bool> {
+        Ok(Graph::library_name_taken(self, folder, file_name).await?)
+    }
+
+    async fn upload_library_file(
+        &self,
+        folder: &DriveFolder,
+        file_name: &str,
+        choice: graph::LibraryUploadChoice,
+        bytes: &[u8],
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<UploadedFile> {
+        Ok(Graph::upload_library_file(self, folder, file_name, choice, bytes, progress).await?)
     }
 
     async fn upload_file(
