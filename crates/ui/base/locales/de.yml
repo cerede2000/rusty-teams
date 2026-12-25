@@ -2877,6 +2877,12 @@ share_bar:
   keep_visible: "Leiste sichtbar halten"
   unpin: "Leiste lösen"
 shared_tab:
+  bulk_download: "Herunterladen (%{count})"
+  bulk_limit: "Wählen Sie höchstens %{count} Dateien pro Stapel aus."
+  bulk_unavailable: "Die ausgewählten Dateien können nicht sicher heruntergeladen werden."
+  bulk_download_hint: "Ausgewählte Dateien speichern, ohne vorhandene Dateien zu ersetzen."
+  bulk_destination: "Zielordner auswählen"
+  bulk_queued: "%{count} von %{total} ausgewählten Dateien zur Warteschlange hinzugefügt."
   sort: "Sortieren"
   sort_type: "Typ"
   filter_folder: "Diesen Ordner filtern"

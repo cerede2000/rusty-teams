@@ -951,6 +951,12 @@ regional:
     tw: Taiwan
     us: Verenigde Staten
 shared_tab:
+  bulk_download: "Downloaden (%{count})"
+  bulk_limit: "Selecteer maximaal %{count} bestanden per batch."
+  bulk_unavailable: "De geselecteerde bestanden kunnen niet veilig worden gedownload."
+  bulk_download_hint: "Geselecteerde bestanden opslaan zonder bestaande bestanden te vervangen."
+  bulk_destination: "Kies een doelmap"
+  bulk_queued: "%{count} van %{total} geselecteerde bestanden in de wachtrij."
   sort: "Sorteren"
   sort_type: "Type"
   filter_folder: "Deze map filteren"

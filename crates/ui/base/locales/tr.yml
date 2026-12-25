@@ -2877,6 +2877,12 @@ share_bar:
   keep_visible: Çubuğu görünür tut
   unpin: Çubuğun sabitlemesini kaldır
 shared_tab:
+  bulk_download: "İndir (%{count})"
+  bulk_limit: "Bir seferde en fazla %{count} dosya seçin."
+  bulk_unavailable: "Seçilen dosyalar güvenli bir şekilde indirilemiyor."
+  bulk_download_hint: "Mevcut dosyaları değiştirmeden seçilen dosyaları kaydedin."
+  bulk_destination: "Hedef klasör seçin"
+  bulk_queued: "Seçilen %{total} dosyanın %{count} tanesi kuyruğa alındı."
   sort: "Sırala"
   sort_type: "Tür"
   filter_folder: "Bu klasörü filtrele"
