@@ -1,0 +1,1 @@
+Opened Shared > In messages > Links in authentic demo data. Right-click menu offered Open, Copy link, Go to message; clicking Copy link put the exact synthetic original URL on the clipboard, without navigating or creating a sharing link.
