@@ -1,17 +1,17 @@
-name: Shared library filtering and sorting demo evidence
+name: Selected library files download demo evidence
 on:
   push:
-    branches: [ci/1127-organize-demo]
+    branches: [ci/1127-bulk-download-demo]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-organize-demo
+  group: library-bulk-download-demo
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 2214a5330f75168c84e9e4a8ee99803a4374f5f1
+  SOURCE_SHA: f4c37637aded6a137a949938d45b2796b83ee4e2
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -70,6 +70,9 @@ jobs:
           app_pid=
           trap '[[ -z "$app_pid" ]] || kill "$app_pid" 2>/dev/null || true; kill "$xvfb_pid" 2>/dev/null || true' EXIT
           sleep 1
+          export TMPDIR="$RUNNER_TEMP/bulk-download-tmp"
+          mkdir -p "$TMPDIR/rusty-teams-demo"
+          printf '%s\n' "preexisting-keep" > "$TMPDIR/rusty-teams-demo/Roadmap-Q4.pptx"
           cargo run -p app -- --demo --open-conversation demo-channel-1-1 > "$RUNNER_TEMP/folder-demo.log" 2>&1 &
           app_pid=$!
           window="$(timeout 90 xdotool search --sync --onlyvisible --name '^Rusty Teams$' | head -n 1)"
@@ -172,56 +175,46 @@ jobs:
           fi
           locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Demo folder listing not visible"; exit 1; }
 
-          require_row screenshots/demo-theme-folders.png "Specs"
-          require_row screenshots/demo-theme-folders.png "Roadmap-Q4.pptx"
-          click_label screenshots/demo-theme-folders.png "Filter this folder" 350 145 850 250
-          xdotool type --clearmodifiers "Roadmap"
-          sleep 1
-          shot screenshots/demo-filtered.png
-          require_row screenshots/demo-filtered.png "Roadmap-Q4.pptx"
-          require_absent screenshots/demo-filtered.png "Specs"
-          require_absent screenshots/demo-filtered.png "Postmortem-Draft.docx"
-          # Select the actual visible file using its original row coordinates.
-          point="$(locate screenshots/demo-filtered.png "Roadmap-Q4.pptx" 420 210 850 780)"
-          read -r row_x row_y <<<"$point"
-          xdotool mousemove 400 "$row_y" click 1
-          sleep 1
-          shot screenshots/demo-filter-selected.png
-          locate screenshots/demo-filter-selected.png "Copy links 1" 350 145 1270 245 >/dev/null
-          # Click the filter field again, then clear the query.
-          point="$(locate screenshots/demo-filter-selected.png "Roadmap" 350 185 900 245)"
-          read -r filter_x filter_y <<<"$point"
-          xdotool mousemove "$filter_x" "$filter_y" click 1
-          xdotool key ctrl+a BackSpace
-          sleep 1
-          shot screenshots/demo-filter-cleared.png
-          require_row screenshots/demo-filter-cleared.png "Specs"
-          require_row screenshots/demo-filter-cleared.png "Postmortem-Draft.docx"
-          # Sorting is a local presentation change; folders still remain first.
-          click_label screenshots/demo-filter-cleared.png "Sort Name" 350 145 1270 245
-          shot screenshots/demo-sort-menu.png
-          locate screenshots/demo-sort-menu.png "Descending" 350 145 1270 780 >/dev/null
-          click_label screenshots/demo-sort-menu.png "Size" 1090 260 1270 445
-          shot screenshots/demo-sort-size.png
-          locate screenshots/demo-sort-size.png "Sort Size" 350 145 1270 245 >/dev/null
-          click_label screenshots/demo-sort-size.png "Sort Size" 350 145 1270 245
-          shot screenshots/demo-sort-direction.png
-          click_label screenshots/demo-sort-direction.png "Descending" 350 145 1270 780
-          shot screenshots/demo-sort-descending.png
-          point_largest="$(locate screenshots/demo-sort-descending.png "Screenshots.zip" 420 210 850 780)"
-          point_smaller="$(locate screenshots/demo-sort-descending.png "Roadmap-Q4.pptx" 420 210 850 780)"
-          point_folder="$(locate screenshots/demo-sort-descending.png "Specs" 420 210 850 780)"
-          read -r x largest_y <<<"$point_largest"
-          read -r x smaller_y <<<"$point_smaller"
-          read -r x folder_y <<<"$point_folder"
-          test "$folder_y" -lt "$largest_y"
-          test "$largest_y" -lt "$smaller_y"
-          printf '%s\n' "Filter Roadmap shows only the intended file; selected links count one; clear restores hidden entries; size descending places Screenshots.zip above Roadmap-Q4.pptx and folders remain first." > screenshots/UI-CHECKS.txt
+          select_file() {
+            local png="$1" label="$2" point px py
+            shot "$png"
+            point="$(locate "$png" "$label" 420 210 850 780)" || { echo "::error::Row not found: $label"; return 1; }
+            read -r px py <<<"$point"
+            xdotool mousemove 400 "$py" click 1
+            sleep 0.6
+          }
+          select_file screenshots/demo-select-first.png "Roadmap-Q4.pptx"
+          select_file screenshots/demo-select-second.png "Screenshots.zip"
+          shot screenshots/demo-bulk-selected.png
+          locate screenshots/demo-bulk-selected.png "Download 2" 350 145 1270 245 >/dev/null
+          click_label screenshots/demo-bulk-selected.png "Download 2" 350 145 1270 245
+          directory="$TMPDIR/rusty-teams-demo"
+          completed=false
+          for _ in $(seq 1 30); do
+            if [[ -f "$directory/Roadmap-Q4 (1).pptx" && -f "$directory/Screenshots.zip" ]]; then completed=true; break; fi
+            sleep 1
+          done
+          test "$completed" = true || { echo "::error::Actual demo files did not appear"; exit 1; }
+          test "$(cat "$directory/Roadmap-Q4.pptx")" = "preexisting-keep"
+          test "$(cat "$directory/Roadmap-Q4 (1).pptx")" = "Rusty Teams demo file"
+          test "$(cat "$directory/Screenshots.zip")" = "Rusty Teams demo file"
+          test "$(find "$directory" -type f -name '*.part' | wc -l)" = 0
+          shot screenshots/demo-bulk-saved.png
+          # Request the same selected items once again. Saved entries are skipped.
+          select_file screenshots/demo-repeat-first.png "Roadmap-Q4.pptx"
+          select_file screenshots/demo-repeat-second.png "Screenshots.zip"
+          shot screenshots/demo-repeat-selected.png
+          click_label screenshots/demo-repeat-selected.png "Download 2" 350 145 1270 245
+          sleep 5
+          shot screenshots/demo-bulk-skipped.png
+          test "$(find "$directory" -maxdepth 1 -type f | wc -l)" = 3
+          test "$(cat "$directory/Roadmap-Q4.pptx")" = "preexisting-keep"
+          printf '%s\n' "Selected two original files; clicked Download (2); verified real synthetic demo outputs, preexisting file preserved and numbered copy written, no partial files. Repeat selection skipped both saved items; no duplicate copies." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: library-organize-demo
+          name: library-bulk-download-demo
           path: screenshots/
           if-no-files-found: warn
           retention-days: 7
