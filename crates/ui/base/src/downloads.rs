@@ -134,6 +134,11 @@ pub fn click_action(state: Option<&DownloadState>) -> ClickAction {
     }
 }
 
+/// A bulk action must not discard a previously successful download's history.
+pub fn bulk_download_should_start(state: Option<&DownloadState>) -> bool {
+    matches!(state, None | Some(DownloadState::Failed(_)))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ButtonLook {
     pub symbol: &'static str,
@@ -1367,6 +1372,18 @@ mod tests {
             explorer_select_argument(Path::new("C:\\Users\\me\\Downloads\\a b.pdf")),
             "/select,\"C:\\Users\\me\\Downloads\\a b.pdf\""
         );
+    }
+
+    #[test]
+    fn bulk_selection_skips_saved_and_running_downloads() {
+        assert!(bulk_download_should_start(None));
+        assert!(bulk_download_should_start(Some(&DownloadState::Failed(
+            "offline".into()
+        ))));
+        assert!(!bulk_download_should_start(Some(&DownloadState::Saving(0))));
+        assert!(!bulk_download_should_start(Some(&DownloadState::Saved(
+            PathBuf::from("existing.txt")
+        ))));
     }
 
     #[test]

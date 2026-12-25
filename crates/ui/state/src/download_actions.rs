@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use crate::channel_files::DownloadSource;
@@ -43,6 +43,29 @@ async fn bulk_download_permit(bulk: bool) -> Option<tokio::sync::OwnedSemaphoreP
 pub struct DownloadRequest {
     pub card: FileCard,
     pub source: DownloadSource,
+    bulk_retry: Option<BulkRetry>,
+}
+
+#[derive(Debug, Clone)]
+struct BulkRetry {
+    target: PathBuf,
+    engine: Option<Weak<Engine>>,
+    demo: bool,
+}
+
+impl BulkRetry {
+    fn same_session(&self, demo: bool, engine: Option<&Arc<Engine>>) -> bool {
+        if self.demo {
+            return demo;
+        }
+        !demo
+            && self
+                .engine
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .zip(engine)
+                .is_some_and(|(previous, current)| Arc::ptr_eq(&previous, current))
+    }
 }
 
 enum DownloadEvent {
@@ -152,7 +175,32 @@ impl AppState {
         replace: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let Some(started) = self.retry_bulk_download(&key, cx) {
+            return started;
+        }
         self.start_download_inner(key, card, source, target, replace, false, cx)
+    }
+
+    /// Retry a failed batch item in its original directory under the same
+    /// no-replace and concurrency policy. None means it was not a bulk retry.
+    pub fn retry_bulk_download(
+        &mut self,
+        key: &DownloadKey,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        if !matches!(
+            self.downloads.state(key),
+            Some(downloads::DownloadState::Failed(_))
+        ) {
+            return None;
+        }
+        let request = self.download_request(key)?;
+        let retry = request.bulk_retry?;
+        if !retry.same_session(self.mode.demo, self.engine.as_ref()) {
+            self.raise_notice(tr("shared_tab.bulk_retry_session"), None, cx);
+            return Some(false);
+        }
+        Some(self.start_bulk_download(key.clone(), request.card, request.source, retry.target, cx))
     }
 
     /// The batch chooses its directory once and never requests replacement.
@@ -164,6 +212,9 @@ impl AppState {
         target: PathBuf,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !downloads::bulk_download_should_start(self.downloads.state(&key)) {
+            return false;
+        }
         self.start_download_inner(key, card, source, target, false, true, cx)
     }
 
@@ -195,6 +246,11 @@ impl AppState {
             DownloadRequest {
                 card: card.clone(),
                 source: source.clone(),
+                bulk_retry: bulk.then(|| BulkRetry {
+                    target: target.clone(),
+                    engine: self.engine.as_ref().map(Arc::downgrade),
+                    demo: self.mode.demo,
+                }),
             },
         );
         self.notify_downloads(cx);
@@ -432,6 +488,26 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_retry_is_bound_to_original_mode_and_destination() {
+        let target = PathBuf::from("/tmp/chosen/report.pdf");
+        let retry = BulkRetry {
+            target: target.clone(),
+            engine: None,
+            demo: true,
+        };
+        assert_eq!(retry.target, target);
+        assert!(retry.same_session(true, None));
+        assert!(!retry.same_session(false, None));
+        let disconnected = BulkRetry {
+            target,
+            engine: None,
+            demo: false,
+        };
+        assert!(!disconnected.same_session(false, None));
+        assert!(!disconnected.same_session(true, None));
+    }
 
     #[test]
     fn missing_history_loads_empty_and_remains_writable() {
