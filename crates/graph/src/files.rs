@@ -29,6 +29,14 @@ pub enum UploadDestination {
     Folder(DriveFolder),
 }
 
+/// A library upload must not silently change its destination name or replace an
+/// existing item. Copy is allowed only after the caller has chosen it explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryUploadChoice {
+    Create,
+    UploadCopy,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedFile {
     pub name: String,
@@ -255,6 +263,28 @@ pub fn numbered_name(file_name: &str, number: usize) -> String {
     }
 }
 
+fn validate_library_upload_name(name: &str) -> Result<()> {
+    if name.trim().is_empty()
+        || matches!(name, "." | "..")
+        || name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control())
+    {
+        return Err(Error::Upload("invalid library file name".into()));
+    }
+    Ok(())
+}
+
+fn library_name_conflict(error: &session::Error) -> bool {
+    matches!(
+        error,
+        session::Error::Api {
+            status: 409 | 412,
+            ..
+        }
+    )
+}
+
 impl Graph {
     /// conflictBehavior=rename was not honored on upload sessions: a same-named upload replaced the file.
     async fn free_name(
@@ -262,8 +292,9 @@ impl Graph {
         session: &Session,
         destination: &UploadDestination,
         file_name: &str,
+        start: usize,
     ) -> Result<String> {
-        for number in 0..MAX_NAME_ATTEMPTS {
+        for number in start..MAX_NAME_ATTEMPTS {
             let candidate = numbered_name(file_name, number);
             let url = match destination {
                 UploadDestination::ChatFiles => urls::chat_files_item(&candidate),
@@ -317,13 +348,78 @@ impl Graph {
         if bytes.is_empty() {
             return Err(Error::EmptyUpload);
         }
-        let scope = Scope::graph(FILES_SCOPE);
         let home_drive =
             matches!(destination, UploadDestination::ChatFiles) && self.has_home_drive();
         let session = self.drive_session(home_drive)?;
         let shown_name = file_name;
-        let file_name = self.free_name(session, destination, file_name).await?;
-        let file_name = file_name.as_str();
+        let file_name = self.free_name(session, destination, file_name, 0).await?;
+        self.upload_named_file(destination, &file_name, Some(shown_name), bytes, progress)
+            .await
+    }
+
+    /// Check only the chosen folder/name. A folder with the same name is also a conflict.
+    pub async fn library_name_taken(&self, folder: &DriveFolder, file_name: &str) -> Result<bool> {
+        validate_library_upload_name(file_name)?;
+        let url = urls::folder_item(&folder.drive_id, &folder.item_id, file_name);
+        match self
+            .session()
+            .request(Method::Get, &url, &Scope::graph(FILES_SCOPE), None)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(session::Error::Api { status: 404, .. }) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub async fn upload_library_file(
+        &self,
+        folder: &DriveFolder,
+        file_name: &str,
+        choice: LibraryUploadChoice,
+        bytes: &[u8],
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<UploadedFile> {
+        validate_library_upload_name(file_name)?;
+        if bytes.is_empty() {
+            return Err(Error::EmptyUpload);
+        }
+        let destination = UploadDestination::Folder(folder.clone());
+        let session = self.session();
+        let chosen = match choice {
+            LibraryUploadChoice::Create => {
+                if self.library_name_taken(folder, file_name).await? {
+                    return Err(Error::LibraryNameConflict);
+                }
+                file_name.to_owned()
+            }
+            // Even if the original disappeared after the prompt, do not turn an explicit
+            // copy into a write to that original name.
+            LibraryUploadChoice::UploadCopy => {
+                self.free_name(session, &destination, file_name, 1).await?
+            }
+        };
+        // Same existing upload session transport; conflictBehavior=fail remains mandatory.
+        // No "replace" path until an atomic conditional final commit is verified.
+        self.upload_named_file(&destination, &chosen, None, bytes, progress)
+            .await
+    }
+
+    async fn upload_named_file(
+        &self,
+        destination: &UploadDestination,
+        file_name: &str,
+        shown_name: Option<&str>,
+        bytes: &[u8],
+        progress: &(dyn Fn(u8) + Send + Sync),
+    ) -> Result<UploadedFile> {
+        // Legacy attachment uploads preserve the shown name. The new library-only
+        // flow returns the actual new name and stops immediately on permanent refusal.
+        let strict_create = shown_name.is_none();
+        let home_drive =
+            matches!(destination, UploadDestination::ChatFiles) && self.has_home_drive();
+        let session = self.drive_session(home_drive)?;
+        let scope = Scope::graph(FILES_SCOPE);
         let session_url = match destination {
             UploadDestination::ChatFiles => urls::chat_files_upload_session(file_name),
             UploadDestination::Folder(folder) => {
@@ -337,7 +433,14 @@ impl Graph {
                 &scope,
                 Some(json!({"item": {"@microsoft.graph.conflictBehavior": "fail"}})),
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                if strict_create && library_name_conflict(&error) {
+                    Error::LibraryNameConflict
+                } else {
+                    error.into()
+                }
+            })?;
         let upload_url = created
             .body
             .get("uploadUrl")
@@ -366,7 +469,9 @@ impl Graph {
                     guard.disarm();
                     progress(100);
                     let mut uploaded = finished_item(answer.body)?;
-                    uploaded.name = shown_name.to_owned();
+                    if let Some(shown_name) = shown_name {
+                        uploaded.name = shown_name.to_owned();
+                    }
                     uploaded.home_drive = home_drive;
                     return Ok(uploaded);
                 }
@@ -376,6 +481,20 @@ impl Graph {
                     progress(percent_done(offset, total).min(99));
                 }
                 Err(error) => {
+                    if strict_create && library_name_conflict(&error) {
+                        return Err(Error::LibraryNameConflict);
+                    }
+                    if strict_create
+                        && matches!(
+                            &error,
+                            session::Error::Api {
+                                status: 400 | 401 | 403 | 404 | 423,
+                                ..
+                            }
+                        )
+                    {
+                        return Err(error.into());
+                    }
                     failures += 1;
                     if failures > MAX_CHUNK_RETRIES {
                         return Err(error.into());
