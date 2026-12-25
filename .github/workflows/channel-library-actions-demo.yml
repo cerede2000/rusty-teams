@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 475060062a21073f34e5a5f5fb192c7a6579ff94
+  SOURCE_SHA: 32b967459ea4d489ca31f29d881a37921ce4301e
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -220,7 +220,7 @@ jobs:
       - name: Test directory replacement on Linux
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          cargo test --workspace bulk_destination_refuses -- --nocapture
+          cargo test --workspace bulk_destination_ -- --nocapture
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
