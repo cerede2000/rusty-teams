@@ -631,6 +631,154 @@ mod tests {
         ));
     }
 
+    async fn cancellation_fixture(after_acknowledgement: bool) {
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        let (parent, _) = listed_item();
+        let mut tab = session::TabChannel::new(false);
+        let session = session::Session::with_transport(
+            std::sync::Arc::new(MutationTab(tab.control.clone())),
+            session::SessionConfig {
+                native_http: false,
+                apps: &[session::App::Teams],
+                ..session::SessionConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let graph = Graph::new(session);
+        let chunk = crate::files::UPLOAD_CHUNK_BYTES;
+        let bytes = vec![b'x'; chunk as usize + 3];
+        let upload = "https://tenant.sharepoint.com/mock/upload-session?auth=synthetic";
+        let ack = tokio::sync::Notify::new();
+        let progress = Mutex::new(Vec::new());
+        let report = |value| {
+            progress.lock().unwrap().push(value);
+            if value > 0 && value < 100 {
+                ack.notify_one();
+            }
+        };
+        let mut operation = Box::pin(graph.upload_library_file(
+            &parent,
+            "Report.docx",
+            crate::LibraryUploadChoice::Create,
+            &bytes,
+            &report,
+        ));
+        let take_request = |command: &session::TabCommand| {
+            assert_eq!(command.method, "Runtime.evaluate");
+            let expression = command.params["expression"].as_str().unwrap();
+            let offset = expression.rfind(")({").unwrap() + 2;
+            let payload: serde_json::Value =
+                serde_json::from_str(&expression[offset..expression.len() - 1]).unwrap();
+            let requests = payload["requests"].as_array().unwrap();
+            assert_eq!(requests.len(), 1);
+            requests[0].clone()
+        };
+
+        for (method, url, status, body) in [
+            (
+                "GET",
+                urls::folder_item("drive", "parent", "Report.docx"),
+                404,
+                json!({}),
+            ),
+            (
+                "POST",
+                urls::folder_upload_session("drive", "parent", "Report.docx"),
+                200,
+                json!({"uploadUrl": upload}),
+            ),
+        ] {
+            let mut command = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::select! {
+                    command = tab.commands.recv() => command.unwrap(),
+                    result = &mut operation => panic!("upload completed too early: {result:?}"),
+                }
+            })
+            .await
+            .unwrap();
+            let request = take_request(&command);
+            assert_eq!(request["method"], method);
+            assert_eq!(request["url"], url);
+            assert!(command.begin_dispatch());
+            command.respond(Ok(json!({
+                "result": {"value": {"results": [{"status": status, "body": body}]}}
+            })));
+        }
+
+        let mut first_put = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                command = tab.commands.recv() => command.unwrap(),
+                result = &mut operation => panic!("upload completed before PUT: {result:?}"),
+            }
+        })
+        .await
+        .unwrap();
+        let put = take_request(&first_put);
+        assert_eq!(put["method"], "PUT");
+        assert_eq!(put["url"], upload);
+        assert_eq!(put["anonymous"], true);
+        assert_eq!(put["noRedirects"], true);
+        assert_eq!(
+            put["headers"]["Content-Range"],
+            format!("bytes 0-{}/{total}", chunk - 1, total = bytes.len())
+        );
+        assert!(first_put.begin_dispatch());
+
+        if after_acknowledgement {
+            first_put.respond(Ok(json!({"result":{"value":{"results":[{
+                "status":202, "body":{"nextExpectedRanges":[format!("{chunk}-")]}
+            }]}}})));
+            tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::select! {
+                    biased;
+                    _ = ack.notified() => {}
+                    result = &mut operation => panic!("upload completed before cancellation: {result:?}"),
+                    next = tab.commands.recv() => panic!("unexpected next command before checkpoint: {}", next.unwrap().method),
+                }
+            }).await.unwrap();
+            drop(operation);
+            let mut cleanup = tokio::time::timeout(Duration::from_secs(10), tab.commands.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let request = take_request(&cleanup);
+            assert_eq!(request["method"], "DELETE");
+            assert_eq!(request["url"], upload);
+            assert_eq!(request["anonymous"], true);
+            assert_eq!(request["noRedirects"], true);
+            assert!(cleanup.begin_dispatch());
+            cleanup.respond(Ok(
+                json!({"result":{"value":{"results":[{"status":204,"body":null}]}}}),
+            ));
+        } else {
+            // The caller lost an in-flight PUT. A late server reply must not cause
+            // cleanup, a probe, fragment replay, or any item mutation.
+            drop(operation);
+            first_put.respond(Ok(json!({"result":{"value":{"results":[{
+                "status":202,"body":{"nextExpectedRanges":[format!("{chunk}-")]}
+            }]}}})));
+        }
+        assert!(!progress.lock().unwrap().contains(&100));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), tab.commands.recv())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn strict_library_upload_cancelled_in_flight_never_cleans_or_replays() {
+        cancellation_fixture(false).await;
+    }
+
+    #[tokio::test]
+    async fn strict_library_upload_cancelled_after_ack_cleans_only_the_session() {
+        cancellation_fixture(true).await;
+    }
+
     #[tokio::test]
     async fn library_upload_conflict_rejects_untrusted_signed_url_before_sending_bytes() {
         for upload in [

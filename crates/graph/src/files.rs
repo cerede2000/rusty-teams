@@ -577,6 +577,12 @@ impl Graph {
                     failures = 0;
                     offset = end + 1;
                     progress(percent_done(offset, total).min(99));
+                    // Give a caller cancelling after an acknowledged fragment a
+                    // checkpoint while the session is known incomplete and cleanup is safe.
+                    // Once the next PUT is attempted the guard is disarmed again.
+                    if strict_create && offset < total {
+                        tokio::task::yield_now().await;
+                    }
                 }
                 Err(error) => {
                     if strict_create && library_name_conflict(&error) {
