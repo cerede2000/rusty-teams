@@ -1,0 +1,1475 @@
+diff --git a/crates/ui/base/locales/ar.yml b/crates/ui/base/locales/ar.yml
+index 85c0fa7..eb22ed5 100644
+--- a/crates/ui/base/locales/ar.yml
++++ b/crates/ui/base/locales/ar.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: "إبقاء الشريط ظاهرًا"
+   unpin: "إلغاء تثبيت الشريط"
+ shared_tab:
++  sort: "فرز"
++  sort_type: "النوع"
++  filter_folder: "تصفية هذا المجلد"
++  filter_loaded: "تصفية العناصر المشتركة المحملة"
++  refresh: "تحديث المجلد"
++  sort_ascending: "تصاعدي"
++  sort_descending: "تنازلي"
+   change_running: "تغيير آخر قيد التنفيذ، حاول مرة أخرى بعد لحظات"
+   rename: "إعادة تسمية"
+   delete_title: "هل تريد حذف \"%{name}\"؟"
+diff --git a/crates/ui/base/locales/de.yml b/crates/ui/base/locales/de.yml
+index 8c8e266..f4f22ad 100644
+--- a/crates/ui/base/locales/de.yml
++++ b/crates/ui/base/locales/de.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: "Leiste sichtbar halten"
+   unpin: "Leiste lösen"
+ shared_tab:
++  sort: "Sortieren"
++  sort_type: "Typ"
++  filter_folder: "Diesen Ordner filtern"
++  filter_loaded: "Geladene geteilte Elemente filtern"
++  refresh: "Ordner aktualisieren"
++  sort_ascending: "Aufsteigend"
++  sort_descending: "Absteigend"
+   change_running: "Eine andere Änderung läuft noch, versuchen Sie es gleich erneut"
+   rename: "Umbenennen"
+   delete_title: "«%{name}» löschen?"
+diff --git a/crates/ui/base/locales/en.yml b/crates/ui/base/locales/en.yml
+index 73f2a76..461b967 100644
+--- a/crates/ui/base/locales/en.yml
++++ b/crates/ui/base/locales/en.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: "Keep the bar visible"
+   unpin: "Unpin the bar"
+ shared_tab:
++  sort: "Sort"
++  sort_type: "Type"
++  filter_folder: "Filter this folder"
++  filter_loaded: "Filter loaded shared items"
++  refresh: "Refresh folder"
++  sort_ascending: "Ascending"
++  sort_descending: "Descending"
+   change_running: "Another change is still running, try again in a moment"
+   rename: "Rename"
+   delete_title: "Delete \"%{name}\"?"
+diff --git a/crates/ui/base/locales/es.yml b/crates/ui/base/locales/es.yml
+index 9dbda29..51ce875 100644
+--- a/crates/ui/base/locales/es.yml
++++ b/crates/ui/base/locales/es.yml
+@@ -963,6 +963,13 @@ regional:
+     tw: Taiwán
+     us: Estados Unidos
+ shared_tab:
++  sort: "Ordenar"
++  sort_type: "Tipo"
++  filter_folder: "Filtrar esta carpeta"
++  filter_loaded: "Filtrar elementos compartidos cargados"
++  refresh: "Actualizar carpeta"
++  sort_ascending: "Ascendente"
++  sort_descending: "Descendente"
+   change_running: "Otro cambio sigue en curso, inténtalo dentro de un momento"
+   rename: "Cambiar nombre"
+   delete_title: "¿Eliminar «%{name}»?"
+diff --git a/crates/ui/base/locales/fr.yml b/crates/ui/base/locales/fr.yml
+index 9d98ff1..5793b16 100644
+--- a/crates/ui/base/locales/fr.yml
++++ b/crates/ui/base/locales/fr.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: "Garder la barre visible"
+   unpin: "Désépingler la barre"
+ shared_tab:
++  sort: "Tri"
++  sort_type: "Type"
++  filter_folder: "Filtrer ce dossier"
++  filter_loaded: "Filtrer les éléments partagés chargés"
++  refresh: "Actualiser le dossier"
++  sort_ascending: "Croissant"
++  sort_descending: "Décroissant"
+   change_running: "Une autre modification est encore en cours, réessayez dans un instant"
+   rename: "Renommer"
+   delete_title: "Supprimer « %{name} » ?"
+diff --git a/crates/ui/base/locales/it.yml b/crates/ui/base/locales/it.yml
+index a83df08..35f084c 100644
+--- a/crates/ui/base/locales/it.yml
++++ b/crates/ui/base/locales/it.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: Mantieni visibile la barra
+   unpin: Non fissare più la barra
+ shared_tab:
++  sort: "Ordina"
++  sort_type: "Tipo"
++  filter_folder: "Filtra questa cartella"
++  filter_loaded: "Filtra gli elementi condivisi caricati"
++  refresh: "Aggiorna cartella"
++  sort_ascending: "Crescente"
++  sort_descending: "Decrescente"
+   change_running: "Un'altra modifica è ancora in corso, riprova tra poco"
+   rename: "Rinomina"
+   delete_title: "Eliminare «%{name}»?"
+diff --git a/crates/ui/base/locales/ja.yml b/crates/ui/base/locales/ja.yml
+index a5136c9..074f466 100644
+--- a/crates/ui/base/locales/ja.yml
++++ b/crates/ui/base/locales/ja.yml
+@@ -2617,6 +2617,13 @@ share_bar:
+   keep_visible: "バーを常に表示"
+   unpin: "バーのピン留めを外す"
+ shared_tab:
++  sort: "並べ替え"
++  sort_type: "種類"
++  filter_folder: "このフォルダーを絞り込む"
++  filter_loaded: "読み込み済みの共有アイテムを絞り込む"
++  refresh: "フォルダーを更新"
++  sort_ascending: "昇順"
++  sort_descending: "降順"
+   change_running: "別の変更がまだ実行中です。しばらくしてからもう一度お試しください"
+   rename: "名前の変更"
+   delete_title: "「%{name}」を削除しますか？"
+diff --git a/crates/ui/base/locales/ko.yml b/crates/ui/base/locales/ko.yml
+index 0fb4608..14006ae 100644
+--- a/crates/ui/base/locales/ko.yml
++++ b/crates/ui/base/locales/ko.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: "도구 모음 고정"
+   unpin: "도구 모음을 고정 해제"
+ shared_tab:
++  sort: "정렬"
++  sort_type: "유형"
++  filter_folder: "이 폴더 필터링"
++  filter_loaded: "로드된 공유 항목 필터링"
++  refresh: "폴더 새로 고침"
++  sort_ascending: "오름차순"
++  sort_descending: "내림차순"
+   change_running: "다른 변경 작업이 아직 진행 중입니다. 잠시 후 다시 시도하세요"
+   rename: "이름 바꾸기"
+   delete_title: "\"%{name}\"을(를) 삭제할까요?"
+diff --git a/crates/ui/base/locales/nl.yml b/crates/ui/base/locales/nl.yml
+index 3013e13..c682f27 100644
+--- a/crates/ui/base/locales/nl.yml
++++ b/crates/ui/base/locales/nl.yml
+@@ -953,6 +953,13 @@ regional:
+     tw: Taiwan
+     us: Verenigde Staten
+ shared_tab:
++  sort: "Sorteren"
++  sort_type: "Type"
++  filter_folder: "Deze map filteren"
++  filter_loaded: "Geladen gedeelde items filteren"
++  refresh: "Map vernieuwen"
++  sort_ascending: "Oplopend"
++  sort_descending: "Aflopend"
+   change_running: "Er loopt nog een andere wijziging, probeer het zo opnieuw"
+   rename: "Naam wijzigen"
+   delete_title: "‘%{name}’ verwijderen?"
+diff --git a/crates/ui/base/locales/pl.yml b/crates/ui/base/locales/pl.yml
+index 92bb863..48af6a9 100644
+--- a/crates/ui/base/locales/pl.yml
++++ b/crates/ui/base/locales/pl.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: "Zostaw pasek widoczny"
+   unpin: "Odepnij pasek"
+ shared_tab:
++  sort: "Sortuj"
++  sort_type: "Typ"
++  filter_folder: "Filtruj ten folder"
++  filter_loaded: "Filtruj załadowane udostępnione elementy"
++  refresh: "Odśwież folder"
++  sort_ascending: "Rosnąco"
++  sort_descending: "Malejąco"
+   change_running: "Inna zmiana jest jeszcze w toku, spróbuj za chwilę"
+   rename: "Zmień nazwę"
+   delete_title: "Usunąć „%{name}”?"
+diff --git a/crates/ui/base/locales/pt-BR.yml b/crates/ui/base/locales/pt-BR.yml
+index 25cf4a4..8e2b8af 100644
+--- a/crates/ui/base/locales/pt-BR.yml
++++ b/crates/ui/base/locales/pt-BR.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: "Manter a barra visível"
+   unpin: "Desafixar a barra"
+ shared_tab:
++  sort: "Ordenar"
++  sort_type: "Tipo"
++  filter_folder: "Filtrar esta pasta"
++  filter_loaded: "Filtrar itens compartilhados carregados"
++  refresh: "Atualizar pasta"
++  sort_ascending: "Crescente"
++  sort_descending: "Decrescente"
+   change_running: "Outra alteração ainda está em andamento, tente novamente em instantes"
+   rename: "Renomear"
+   delete_title: "Excluir “%{name}”?"
+diff --git a/crates/ui/base/locales/ru.yml b/crates/ui/base/locales/ru.yml
+index bbf0bfd..6b0eac7 100644
+--- a/crates/ui/base/locales/ru.yml
++++ b/crates/ui/base/locales/ru.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: "Не скрывать панель"
+   unpin: "Открепить панель"
+ shared_tab:
++  sort: "Сортировка"
++  sort_type: "Тип"
++  filter_folder: "Фильтр этой папки"
++  filter_loaded: "Фильтр загруженных общих элементов"
++  refresh: "Обновить папку"
++  sort_ascending: "По возрастанию"
++  sort_descending: "По убыванию"
+   change_running: "Другое изменение ещё выполняется, повторите чуть позже"
+   rename: "Переименовать"
+   delete_title: "Удалить «%{name}»?"
+diff --git a/crates/ui/base/locales/sk.yml b/crates/ui/base/locales/sk.yml
+index 06d472e..7ebbee5 100644
+--- a/crates/ui/base/locales/sk.yml
++++ b/crates/ui/base/locales/sk.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: "Ponechať panel viditeľný"
+   unpin: "Odopnúť panel"
+ shared_tab:
++  sort: "Zoradiť"
++  sort_type: "Typ"
++  filter_folder: "Filtrovať tento priečinok"
++  filter_loaded: "Filtrovať načítané zdieľané položky"
++  refresh: "Obnoviť priečinok"
++  sort_ascending: "Vzostupne"
++  sort_descending: "Zostupne"
+   change_running: "Stále prebieha iná zmena. Skúste to znova o chvíľu."
+   rename: "Premenovať"
+   delete_title: "Odstrániť „%{name}“?"
+diff --git a/crates/ui/base/locales/tr.yml b/crates/ui/base/locales/tr.yml
+index 3840b7c..db24ee4 100644
+--- a/crates/ui/base/locales/tr.yml
++++ b/crates/ui/base/locales/tr.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: Çubuğu görünür tut
+   unpin: Çubuğun sabitlemesini kaldır
+ shared_tab:
++  sort: "Sırala"
++  sort_type: "Tür"
++  filter_folder: "Bu klasörü filtrele"
++  filter_loaded: "Yüklenen paylaşılan öğeleri filtrele"
++  refresh: "Klasörü yenile"
++  sort_ascending: "Artan"
++  sort_descending: "Azalan"
+   change_running: "Başka bir değişiklik hâlâ sürüyor, biraz sonra yeniden deneyin"
+   rename: "Yeniden adlandır"
+   delete_title: "“%{name}” silinsin mi?"
+diff --git a/crates/ui/base/locales/uk.yml b/crates/ui/base/locales/uk.yml
+index 27ac36d..ef6da73 100644
+--- a/crates/ui/base/locales/uk.yml
++++ b/crates/ui/base/locales/uk.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: "Завжди показувати панель"
+   unpin: "Відкріпити панель"
+ shared_tab:
++  sort: "Сортувати"
++  sort_type: "Тип"
++  filter_folder: "Фільтрувати цю папку"
++  filter_loaded: "Фільтрувати завантажені спільні елементи"
++  refresh: "Оновити папку"
++  sort_ascending: "За зростанням"
++  sort_descending: "За спаданням"
+   change_running: "Інша зміна ще триває, спробуйте за мить"
+   rename: "Перейменувати"
+   delete_title: "Видалити «%{name}»?"
+diff --git a/crates/ui/base/locales/vi.yml b/crates/ui/base/locales/vi.yml
+index bc9ffb8..4dee368 100644
+--- a/crates/ui/base/locales/vi.yml
++++ b/crates/ui/base/locales/vi.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: "Giữ thanh luôn hiển thị"
+   unpin: "Bỏ ghim thanh"
+ shared_tab:
++  sort: "Sắp xếp"
++  sort_type: "Loại"
++  filter_folder: "Lọc thư mục này"
++  filter_loaded: "Lọc mục chia sẻ đã tải"
++  refresh: "Làm mới thư mục"
++  sort_ascending: "Tăng dần"
++  sort_descending: "Giảm dần"
+   change_running: "Một thay đổi khác vẫn đang được thực hiện, hãy thử lại sau giây lát"
+   rename: "Đổi tên"
+   delete_title: "Xóa “%{name}”?"
+diff --git a/crates/ui/base/locales/zh-CN.yml b/crates/ui/base/locales/zh-CN.yml
+index 6d5647b..b8a90c9 100644
+--- a/crates/ui/base/locales/zh-CN.yml
++++ b/crates/ui/base/locales/zh-CN.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: "保持控制栏可见"
+   unpin: "取消固定控制栏"
+ shared_tab:
++  sort: "排序"
++  sort_type: "类型"
++  filter_folder: "筛选此文件夹"
++  filter_loaded: "筛选已加载的共享项目"
++  refresh: "刷新文件夹"
++  sort_ascending: "升序"
++  sort_descending: "降序"
+   change_running: "正在应用其他更改，请稍后重试"
+   rename: "重命名"
+   delete_title: "删除“%{name}”？"
+diff --git a/crates/ui/base/locales/zh-TW.yml b/crates/ui/base/locales/zh-TW.yml
+index 43e6580..d75be6d 100644
+--- a/crates/ui/base/locales/zh-TW.yml
++++ b/crates/ui/base/locales/zh-TW.yml
+@@ -2903,6 +2903,13 @@ share_bar:
+   keep_visible: "保持工具列顯示"
+   unpin: "取消釘選工具列"
+ shared_tab:
++  sort: "排序"
++  sort_type: "類型"
++  filter_folder: "篩選此資料夾"
++  filter_loaded: "篩選已載入的共享項目"
++  refresh: "重新整理資料夾"
++  sort_ascending: "遞增"
++  sort_descending: "遞減"
+   change_running: "仍有另一項變更進行中，請稍後再試"
+   rename: "重新命名"
+   delete_title: "刪除「%{name}」？"
+diff --git a/crates/ui/conversation/src/views/conversation.rs b/crates/ui/conversation/src/views/conversation.rs
+index 8c4e51e..1feb1b3 100644
+--- a/crates/ui/conversation/src/views/conversation.rs
++++ b/crates/ui/conversation/src/views/conversation.rs
+@@ -2583,10 +2583,12 @@ impl Render for ConversationView {
+                             .child(panel)
+                     })),
+             )
+-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
++            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                 if this.reaction_details.is_some() {
+                     this.close_reaction_details(cx);
+                     cx.stop_propagation();
++                } else if this.close_shared_search_on_escape(window, cx) {
++                    cx.stop_propagation();
+                 }
+             }))
+             .on_action(cx.listener(|this, _: &Escape, window, cx| {
+diff --git a/crates/ui/conversation/src/views/conversation/shared.rs b/crates/ui/conversation/src/views/conversation/shared.rs
+index 9555fde..5949de0 100644
+--- a/crates/ui/conversation/src/views/conversation/shared.rs
++++ b/crates/ui/conversation/src/views/conversation/shared.rs
+@@ -15,8 +15,9 @@ use super::ConversationView;
+ use crate::active_locale::localized_input;
+ use crate::app_state::Selection;
+ use crate::channel_files::{
+-    Crumb, DownloadSource, LibraryPath, MessageFilter, SharedContent, SharedItem, file_card,
+-    library_file, shared_items, sorted_entries,
++    Crumb, DownloadSource, LibraryPath, LibrarySort, MessageFilter, SharedContent, SharedItem,
++    file_card, library_file, library_name_matches, shared_items, sorted_entries,
++    visible_library_indices,
+ };
+ use crate::downloads::DownloadKey;
+ use crate::i18n::{tr, tr_with};
+@@ -40,6 +41,9 @@ const ITEM_SCAN_LIMIT: usize = 5000;
+ pub(super) struct SharedState {
+     scope: SharedScope,
+     filter: MessageFilter,
++    query: String,
++    sort: LibrarySort,
++    search: Option<(Entity<InputState>, Subscription)>,
+     path: Option<LibraryPath>,
+     listing: Listing,
+     selected: BTreeSet<usize>,
+@@ -58,6 +62,9 @@ impl Default for SharedState {
+         SharedState {
+             scope: SharedScope::Library,
+             filter: MessageFilter::All,
++            query: String::new(),
++            sort: LibrarySort::default(),
++            search: None,
+             path: None,
+             listing: Listing::Loading,
+             selected: BTreeSet::new(),
+@@ -112,6 +119,9 @@ impl SharedState {
+         self.mutation_running = None;
+         let inside_changed_folder =
+             changed_folder.is_some_and(|changed| self.return_from_changed_folder(changed));
++        if inside_changed_folder {
++            self.close_search();
++        }
+         inside_changed_folder
+             || self
+                 .path
+@@ -119,6 +129,54 @@ impl SharedState {
+                 .is_none_or(|path| path.current() == parent)
+     }
+ 
++    fn visible_indices(&self) -> Vec<usize> {
++        match &self.listing {
++            Listing::Ready(entries) => visible_library_indices(entries, &self.query, self.sort),
++            _ => Vec::new(),
++        }
++    }
++
++    fn set_query(&mut self, query: String) {
++        if query == self.query {
++            return;
++        }
++        self.query = query;
++        self.selected.clear();
++        self.clear_edit();
++        // Never invalidate a pending listing just for a local presentation change.
++        if matches!(&self.listing, Listing::Ready(_)) {
++            self.generation += 1;
++        }
++    }
++
++    fn close_search(&mut self) {
++        self.search = None;
++        self.set_query(String::new());
++    }
++
++    fn set_sort(&mut self, sort: LibrarySort) {
++        if self.sort == sort {
++            return;
++        }
++        self.sort = sort;
++        self.clear_edit();
++        if matches!(&self.listing, Listing::Ready(_)) {
++            self.generation += 1;
++        }
++    }
++
++    fn listed_entry(&self, index: usize, generation: u64) -> Option<&DriveEntry> {
++        if generation != self.generation {
++            return None;
++        }
++        let Listing::Ready(entries) = &self.listing else {
++            return None;
++        };
++        entries
++            .get(index)
++            .filter(|entry| library_name_matches(entry, &self.query))
++    }
++
+     fn mutable_entry(&self, index: usize, generation: u64) -> Option<DriveEntry> {
+         if generation != self.generation
+             || self.mutation_running.is_some()
+@@ -132,14 +190,19 @@ impl SharedState {
+         };
+         let entry = entries.get(index)?;
+         let parent = self.path.as_ref()?.current();
+-        entry.can_modify_in(parent).then(|| entry.clone())
++        (library_name_matches(entry, &self.query) && entry.can_modify_in(parent))
++            .then(|| entry.clone())
+     }
+ 
+     fn select_file(&mut self, index: usize, checked: bool) {
+         let Listing::Ready(entries) = &self.listing else {
+             return;
+         };
+-        if checked && entries.get(index).is_some_and(|entry| !entry.is_folder()) {
++        if checked
++            && entries
++                .get(index)
++                .is_some_and(|entry| !entry.is_folder() && library_name_matches(entry, &self.query))
++        {
+             self.selected.insert(index);
+         } else {
+             self.selected.remove(&index);
+@@ -149,12 +212,11 @@ impl SharedState {
+     fn select_all_files(&mut self, checked: bool) {
+         self.selected.clear();
+         if checked && let Listing::Ready(entries) = &self.listing {
+-            self.selected.extend(
+-                entries
+-                    .iter()
+-                    .enumerate()
+-                    .filter_map(|(index, entry)| (!entry.is_folder()).then_some(index)),
+-            );
++            self.selected = self
++                .visible_indices()
++                .into_iter()
++                .filter(|&index| !entries[index].is_folder())
++                .collect();
+         }
+     }
+ 
+@@ -178,9 +240,10 @@ impl SharedState {
+             return None;
+         };
+         let links = self
+-            .selected
+-            .iter()
+-            .map(|&index| {
++            .visible_indices()
++            .into_iter()
++            .filter(|index| self.selected.contains(index))
++            .map(|index| {
+                 let url = entries.get(index)?.web_url.trim();
+                 (!url.is_empty()).then_some(url)
+             })
+@@ -353,6 +416,7 @@ impl ConversationView {
+             return;
+         }
+         self.pane = pane;
++        self.shared.close_search();
+         self.shared.selected.clear();
+         self.shared.clear_edit();
+         if matches!(&self.shared.listing, Listing::Ready(_)) {
+@@ -394,11 +458,17 @@ impl ConversationView {
+         self.activate_file(conversation_id, LIBRARY_KEY, file_card(entry), source, cx);
+     }
+ 
+-    fn library_entry(&self, index: usize) -> Option<DriveEntry> {
+-        match &self.shared.listing {
+-            Listing::Ready(entries) => entries.get(index).cloned(),
+-            _ => None,
++    fn current_library_generation(&self, generation: u64) -> bool {
++        self.shared.scope == SharedScope::Library
++            && self.shared_active()
++            && generation == self.shared.generation
++    }
++
++    fn library_entry(&self, index: usize, generation: u64) -> Option<DriveEntry> {
++        if !self.current_library_generation(generation) {
++            return None;
+         }
++        self.shared.listed_entry(index, generation).cloned()
+     }
+ 
+     fn library_download_states(
+@@ -457,6 +527,9 @@ impl ConversationView {
+                         path: self.shared.path.as_ref(),
+                         listing: &self.shared.listing,
+                         selected: &self.shared.selected,
++                        query: &self.shared.query,
++                        sort: self.shared.sort,
++                        search: self.shared.search.as_ref().map(|(input, _)| input),
+                         new_folder: self
+                             .new_folder_input
+                             .as_ref()
+@@ -475,6 +548,8 @@ impl ConversationView {
+                 MessagesView {
+                     items: &self.shared.items,
+                     filter: self.shared.filter,
++                    query: &self.shared.query,
++                    search: self.shared.search.as_ref().map(|(input, _)| input),
+                     download_states: self.item_download_states(downloads),
+                     has_library: !self.in_chat(),
+                 },
+@@ -493,6 +568,7 @@ impl ConversationView {
+         match command {
+             SharedCommand::Scope(scope) => {
+                 if self.shared.scope != scope {
++                    self.shared.close_search();
+                     self.shared.selected.clear();
+                     self.shared.clear_edit();
+                     if matches!(&self.shared.listing, Listing::Ready(_)) {
+@@ -509,22 +585,44 @@ impl ConversationView {
+                 self.shared.filter = filter;
+                 cx.notify();
+             }
++            SharedCommand::ToggleSearch => self.toggle_shared_search(window, cx),
++            SharedCommand::Sort(field) => {
++                self.shared.set_sort(self.shared.sort.select(field));
++                cx.notify();
++            }
++            SharedCommand::SortDirection(descending) => {
++                self.shared.set_sort(LibrarySort {
++                    descending,
++                    ..self.shared.sort
++                });
++                cx.notify();
++            }
+             SharedCommand::Crumb(index) => {
++                self.shared.close_search();
+                 if let Some(path) = self.shared.path.as_mut() {
+                     path.go_to(index);
+                 }
+                 self.shared.new_folder_open = false;
+                 self.load_library(cx);
+             }
+-            SharedCommand::SelectFile(index, checked) => {
++            SharedCommand::SelectFile(index, checked, generation) => {
++                if !self.current_library_generation(generation) {
++                    return;
++                }
+                 self.shared.select_file(index, checked);
+                 cx.notify();
+             }
+-            SharedCommand::SelectAllFiles(checked) => {
++            SharedCommand::SelectAllFiles(checked, generation) => {
++                if !self.current_library_generation(generation) {
++                    return;
++                }
+                 self.shared.select_all_files(checked);
+                 cx.notify();
+             }
+-            SharedCommand::CopySelectedLinks => {
++            SharedCommand::CopySelectedLinks(generation) => {
++                if !self.current_library_generation(generation) {
++                    return;
++                }
+                 if let Some(links) = self.shared.selected_links() {
+                     cx.write_to_clipboard(ClipboardItem::new_string(links));
+                     self.app.update(cx, |state, cx| {
+@@ -532,11 +630,12 @@ impl ConversationView {
+                     });
+                 }
+             }
+-            SharedCommand::Open(index) => {
+-                let Some(entry) = self.library_entry(index) else {
++            SharedCommand::Open(index, generation) => {
++                let Some(entry) = self.library_entry(index, generation) else {
+                     return;
+                 };
+                 if entry.is_folder() {
++                    self.shared.close_search();
+                     if let Some(path) = self.shared.path.as_mut() {
+                         path.enter(&entry);
+                     }
+@@ -554,18 +653,18 @@ impl ConversationView {
+                     }
+                 }
+             }
+-            SharedCommand::OpenInBrowser(index) => {
+-                if let Some(entry) = self.library_entry(index) {
++            SharedCommand::OpenInBrowser(index, generation) => {
++                if let Some(entry) = self.library_entry(index, generation) {
+                     app_base::open_link::open_url(cx, &entry.web_url);
+                 }
+             }
+-            SharedCommand::Download(index) => {
+-                if let Some(entry) = self.library_entry(index) {
++            SharedCommand::Download(index, generation) => {
++                if let Some(entry) = self.library_entry(index, generation) {
+                     self.download_library_entry(&conversation_id, &entry, cx);
+                 }
+             }
+-            SharedCommand::CopyLink(index) => {
+-                if let Some(entry) = self.library_entry(index) {
++            SharedCommand::CopyLink(index, generation) => {
++                if let Some(entry) = self.library_entry(index, generation) {
+                     cx.write_to_clipboard(ClipboardItem::new_string(entry.web_url));
+                     self.app.update(cx, |state, cx| {
+                         state.raise_notice(
+@@ -640,6 +739,67 @@ impl ConversationView {
+         }
+     }
+ 
++    fn toggle_shared_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
++        if !self.shared_active() {
++            return;
++        }
++        if self.shared.search.is_some() {
++            self.shared.close_search();
++            window.focus(&self.focus_handle, cx);
++        } else {
++            let placeholder = match self.shared.scope {
++                SharedScope::Library => "shared_tab.filter_folder",
++                SharedScope::Messages => "shared_tab.filter_loaded",
++            };
++            let input = localized_input(move || tr(placeholder), window, cx);
++            let subscription = cx.subscribe_in(&input, window, Self::on_shared_search_event);
++            self.shared.search = Some((input.clone(), subscription));
++            input.update(cx, |input, cx| input.focus(window, cx));
++        }
++        cx.notify();
++    }
++
++    pub(super) fn close_shared_search_on_escape(
++        &mut self,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) -> bool {
++        if !self.shared_active() {
++            return false;
++        }
++        let Some((input, _)) = self.shared.search.as_ref() else {
++            return false;
++        };
++        let input = input.clone();
++        if !input.read(cx).focus_handle(cx).is_focused(window)
++            || input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some())
++        {
++            return false;
++        }
++        self.toggle_shared_search(window, cx);
++        true
++    }
++
++    fn on_shared_search_event(
++        &mut self,
++        input: &Entity<InputState>,
++        event: &InputEvent,
++        _: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        if matches!(event, InputEvent::Change)
++            && self.shared_active()
++            && self
++                .shared
++                .search
++                .as_ref()
++                .is_some_and(|(active, _)| active.entity_id() == input.entity_id())
++        {
++            self.shared.set_query(input.read(cx).value().to_string());
++            cx.notify();
++        }
++    }
++
+     fn load_library(&mut self, cx: &mut Context<Self>) {
+         let Some(channel_id) = self.channel_id() else {
+             return;
+@@ -1317,6 +1477,58 @@ mod tests {
+         assert!(!state.return_from_changed_folder(&folder.folder()));
+     }
+ 
++    #[test]
++    fn library_read_actions_cannot_target_a_new_listing_using_a_stale_row_index() {
++        let mut state = library();
++        let initial_generation = state.generation;
++        assert!(state.listed_entry(0, initial_generation).is_some());
++        state.generation += 1; // start refresh
++        state.listing = Listing::Loading;
++        assert!(state.listed_entry(0, initial_generation).is_none());
++        state.listing = library().listing;
++        assert!(state.listed_entry(0, initial_generation).is_none());
++        assert!(state.listed_entry(0, state.generation).is_some());
++        state.set_query("not-in-demo".into());
++        assert!(state.listed_entry(0, state.generation).is_none());
++    }
++
++    #[test]
++    fn library_filter_select_all_uses_only_visible_original_indices() {
++        let mut state = library();
++        let name = match &state.listing {
++            Listing::Ready(entries) => entries
++                .iter()
++                .find(|entry| !entry.is_folder())
++                .unwrap()
++                .name
++                .clone(),
++            _ => unreachable!(),
++        };
++        state.select_all_files(true);
++        assert!(state.selected.len() > 1);
++        state.set_query(name.clone());
++        assert!(state.selected.is_empty());
++        state.select_all_files(true);
++        assert_eq!(
++            state.selected,
++            state
++                .visible_indices()
++                .into_iter()
++                .collect::<std::collections::BTreeSet<_>>()
++        );
++        assert_eq!(state.selected.len(), 1);
++        let selected = state.selected.clone();
++        let links = state.selected_links();
++        state.set_sort(super::LibrarySort {
++            descending: true,
++            ..Default::default()
++        });
++        assert_eq!(state.selected, selected);
++        assert_eq!(state.selected_links(), links);
++        state.close_search();
++        assert!(state.selected.is_empty());
++    }
++
+     #[test]
+     fn select_all_skips_folders_and_clears_the_selection() {
+         let mut state = library();
+diff --git a/crates/ui/conversation/src/views/shared_tab.rs b/crates/ui/conversation/src/views/shared_tab.rs
+index 6950618..9ca0e54 100644
+--- a/crates/ui/conversation/src/views/shared_tab.rs
++++ b/crates/ui/conversation/src/views/shared_tab.rs
+@@ -21,8 +21,8 @@ use super::drive_entry::{BADGE_SIZE, entry_badge, modified_text};
+ use super::file_badge::file_badge;
+ use super::widgets::{icon, menu_icon};
+ use crate::channel_files::{
+-    LibraryPath, MessageFilter, SharedContent, SharedItem, folder_badge_ink, grouped_items,
+-    sharepoint_folder_color, size_label,
++    LibraryPath, LibrarySort, LibrarySortField, MessageFilter, SharedContent, SharedItem,
++    folder_badge_ink, grouped_items, sharepoint_folder_color, size_label, visible_library_indices,
+ };
+ use crate::downloads::{DownloadState, percent_label};
+ use crate::i18n::{tr, tr_with};
+@@ -46,16 +46,19 @@ pub enum SharedScope {
+ pub enum SharedCommand {
+     Scope(SharedScope),
+     Filter(MessageFilter),
++    ToggleSearch,
++    Sort(LibrarySortField),
++    SortDirection(bool),
+     Crumb(usize),
+-    Open(usize),
+-    OpenInBrowser(usize),
+-    Download(usize),
+-    CopyLink(usize),
++    Open(usize, u64),
++    OpenInBrowser(usize, u64),
++    Download(usize, u64),
++    CopyLink(usize, u64),
+     Rename(usize, u64),
+     Delete(usize, u64),
+-    SelectFile(usize, bool),
+-    SelectAllFiles(bool),
+-    CopySelectedLinks,
++    SelectFile(usize, bool, u64),
++    SelectAllFiles(bool, u64),
++    CopySelectedLinks(u64),
+     Retry,
+     ToggleNewFolder,
+     Upload,
+@@ -76,6 +79,9 @@ pub struct LibraryView<'a> {
+     pub path: Option<&'a LibraryPath>,
+     pub listing: &'a Listing,
+     pub selected: &'a BTreeSet<usize>,
++    pub query: &'a str,
++    pub sort: LibrarySort,
++    pub search: Option<&'a Entity<InputState>>,
+     pub new_folder: Option<&'a Entity<InputState>>,
+     pub renaming: bool,
+     pub writable: bool,
+@@ -88,6 +94,8 @@ pub struct LibraryView<'a> {
+ pub struct MessagesView<'a> {
+     pub items: &'a [SharedItem],
+     pub filter: MessageFilter,
++    pub query: &'a str,
++    pub search: Option<&'a Entity<InputState>>,
+     pub download_states: Vec<Option<DownloadState>>,
+     pub has_library: bool,
+ }
+@@ -234,7 +242,7 @@ fn column(width: Option<f32>) -> Div {
+     }
+ }
+ 
+-fn column_header(files: usize, selected: usize, run: &SharedRun) -> Div {
++fn column_header(files: usize, selected: usize, generation: u64, run: &SharedRun) -> Div {
+     let run = run.clone();
+     h_flex()
+         .w_full()
+@@ -252,7 +260,11 @@ fn column_header(files: usize, selected: usize, run: &SharedRun) -> Div {
+                 .checked(files > 0 && selected == files)
+                 .disabled(files == 0)
+                 .on_change(move |checked, window, cx| {
+-                    run(SharedCommand::SelectAllFiles(*checked), window, cx)
++                    run(
++                        SharedCommand::SelectAllFiles(*checked, generation),
++                        window,
++                        cx,
++                    )
+                 }),
+         )
+         .child(
+@@ -269,6 +281,7 @@ fn library_row_menu(
+     popup: PopupMenu,
+     folder: bool,
+     index: usize,
++    generation: u64,
+     mutation_generation: Option<u64>,
+     run: &SharedRun,
+ ) -> PopupMenu {
+@@ -281,7 +294,7 @@ fn library_row_menu(
+     let popup = popup.item(item(
+         tr("text_viewer.open_in_browser"),
+         IconName::ExternalLink,
+-        SharedCommand::OpenInBrowser(index),
++        SharedCommand::OpenInBrowser(index, generation),
+     ));
+     let popup = if folder {
+         popup
+@@ -289,13 +302,13 @@ fn library_row_menu(
+         popup.item(item(
+             tr("text_viewer.download"),
+             IconName::Download,
+-            SharedCommand::Download(index),
++            SharedCommand::Download(index, generation),
+         ))
+     };
+     let popup = popup.item(item(
+         tr("common.copy_link"),
+         IconName::Link,
+-        SharedCommand::CopyLink(index),
++        SharedCommand::CopyLink(index, generation),
+     ));
+     if let Some(generation) = mutation_generation {
+         popup
+@@ -338,6 +351,7 @@ fn entry_row(
+     entry: &DriveEntry,
+     selected: bool,
+     download: Option<String>,
++    generation: u64,
+     mutation_generation: Option<u64>,
+     run: &SharedRun,
+ ) -> impl IntoElement {
+@@ -377,7 +391,7 @@ fn entry_row(
+         .text_color(theme::text_muted())
+         .when(selected, |row| row.bg(theme::selection()))
+         .hover(|row| row.bg(theme::row_hover()))
+-        .on_click(move |_, window, cx| open_run(SharedCommand::Open(index), window, cx))
++        .on_click(move |_, window, cx| open_run(SharedCommand::Open(index, generation), window, cx))
+         .child(div().w_4().flex_none().when(!folder, |cell| {
+             cell.child(
+                 Checkbox::new(("library-check", index))
+@@ -385,7 +399,11 @@ fn entry_row(
+                     .checked(selected)
+                     .on_change(move |checked, window, cx| {
+                         cx.stop_propagation();
+-                        select(SharedCommand::SelectFile(index, *checked), window, cx);
++                        select(
++                            SharedCommand::SelectFile(index, *checked, generation),
++                            window,
++                            cx,
++                        );
+                     }),
+             )
+         }))
+@@ -405,7 +423,14 @@ fn entry_row(
+                         .accessibility_label(format!("{}: {}", tr("card.more_actions"), entry.name))
+                         .tab_stop(true)
+                         .dropdown_menu(move |popup, _, _| {
+-                            library_row_menu(popup, folder, index, mutation_generation, &more_run)
++                            library_row_menu(
++                                popup,
++                                folder,
++                                index,
++                                generation,
++                                mutation_generation,
++                                &more_run,
++                            )
+                         }),
+                 ),
+         )
+@@ -413,7 +438,14 @@ fn entry_row(
+         .child(column(Some(MODIFIED_BY_WIDTH)).child(entry.modified_by.clone().unwrap_or_default()))
+         .child(column(Some(SIZE_WIDTH)).child(size_label(entry)))
+         .context_menu(move |popup, _, _| {
+-            library_row_menu(popup, folder, index, mutation_generation, &menu_run)
++            library_row_menu(
++                popup,
++                folder,
++                index,
++                generation,
++                mutation_generation,
++                &menu_run,
++            )
+         })
+ }
+ 
+@@ -515,15 +547,156 @@ fn new_folder_row(input: &Entity<InputState>, renaming: bool) -> Div {
+         )
+ }
+ 
++fn search_control(
++    input: Option<&Entity<InputState>>,
++    scope: SharedScope,
++    run: &SharedRun,
++) -> AnyElement {
++    let label = tr(match scope {
++        SharedScope::Library => "shared_tab.filter_folder",
++        SharedScope::Messages => "shared_tab.filter_loaded",
++    });
++    let toggle = run.clone();
++    if let Some(input) = input {
++        h_flex()
++            .flex_1()
++            .min_w_0()
++            .gap(px(4.))
++            .child(
++                h_flex()
++                    .flex_1()
++                    .min_w_0()
++                    .h(px(30.))
++                    .px(px(8.))
++                    .gap(px(6.))
++                    .items_center()
++                    .rounded(px(8.))
++                    .bg(theme::surface_raised())
++                    .child(icon(IconName::Search, 14., theme::text_muted()))
++                    .child(Input::new(input).appearance(false).bordered(false)),
++            )
++            .child(
++                Button::new("shared-close-search")
++                    .ghost()
++                    .compact()
++                    .icon(IconName::X)
++                    .accessibility_label(tr("common.cancel"))
++                    .tab_stop(true)
++                    .on_click(move |_, window, cx| toggle(SharedCommand::ToggleSearch, window, cx)),
++            )
++            .into_any_element()
++    } else {
++        Button::new("shared-open-search")
++            .ghost()
++            .compact()
++            .icon(IconName::Search)
++            .label(label)
++            .tab_stop(true)
++            .on_click(move |_, window, cx| toggle(SharedCommand::ToggleSearch, window, cx))
++            .into_any_element()
++    }
++}
++
++fn sort_label(field: LibrarySortField) -> String {
++    tr(match field {
++        LibrarySortField::Name => "shared_tab.name",
++        LibrarySortField::Type => "shared_tab.sort_type",
++        LibrarySortField::Modified => "shared_tab.modified",
++        LibrarySortField::ModifiedBy => "shared_tab.modified_by",
++        LibrarySortField::Size => "shared_tab.size",
++    })
++}
++
++fn direction_label(descending: bool) -> String {
++    tr(if descending {
++        "shared_tab.sort_descending"
++    } else {
++        "shared_tab.sort_ascending"
++    })
++}
++
++fn sort_control(sort: LibrarySort, run: &SharedRun) -> impl IntoElement {
++    let run = run.clone();
++    let label = format!("{} · {}", tr("shared_tab.sort"), sort_label(sort.field));
++    Button::new("library-sort")
++        .ghost()
++        .compact()
++        .icon(if sort.descending {
++            IconName::ArrowDown
++        } else {
++            IconName::ArrowUp
++        })
++        .label(label.clone())
++        .accessibility_label(format!("{} · {}", label, direction_label(sort.descending)))
++        .tab_stop(true)
++        .dropdown_menu(move |mut popup, _, _| {
++            for field in [
++                LibrarySortField::Name,
++                LibrarySortField::Type,
++                LibrarySortField::Modified,
++                LibrarySortField::ModifiedBy,
++                LibrarySortField::Size,
++            ] {
++                let run = run.clone();
++                popup = popup.item(
++                    PopupMenuItem::new(sort_label(field))
++                        .checked(sort.field == field)
++                        .on_click(move |_, window, cx| run(SharedCommand::Sort(field), window, cx)),
++                );
++            }
++            popup = popup.separator();
++            for descending in [false, true] {
++                let run = run.clone();
++                popup = popup.item(
++                    PopupMenuItem::new(direction_label(descending))
++                        .checked(sort.descending == descending)
++                        .on_click(move |_, window, cx| {
++                            run(SharedCommand::SortDirection(descending), window, cx)
++                        }),
++                );
++            }
++            popup
++        })
++}
++
++fn library_controls(view: &LibraryView, run: &SharedRun) -> Div {
++    let refresh = run.clone();
++    h_flex()
++        .w_full()
++        .flex_none()
++        .px(px(SIDE_PADDING))
++        .pb(px(6.))
++        .gap(px(6.))
++        .child(search_control(view.search, SharedScope::Library, run))
++        .child(div().flex_1())
++        .child(sort_control(view.sort, run))
++        .child(
++            Button::new("library-refresh")
++                .ghost()
++                .compact()
++                .icon(IconName::RefreshCw)
++                .tooltip(tr("shared_tab.refresh"))
++                .accessibility_label(tr("shared_tab.refresh"))
++                .tab_stop(true)
++                .disabled(matches!(view.listing, Listing::Loading))
++                .on_click(move |_, window, cx| refresh(SharedCommand::Retry, window, cx)),
++        )
++}
++
+ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
+     let entries = match view.listing {
+         Listing::Ready(entries) => entries.as_slice(),
+         _ => &[],
+     };
+-    let files = entries.iter().filter(|entry| !entry.is_folder()).count();
++    let visible = visible_library_indices(entries, view.query, view.sort);
++    let files = visible
++        .iter()
++        .filter(|&&index| !entries[index].is_folder())
++        .count();
+     let toolbar = view.path.map(|path| {
+         if !view.selected.is_empty() {
+             let copy = run.clone();
++            let generation = view.generation;
+             let can_copy = view.selected.iter().all(|&index| {
+                 entries
+                     .get(index)
+@@ -542,14 +715,14 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
+                         ))
+                         .disabled(!can_copy)
+                         .on_click(move |_, window, cx| {
+-                            copy(SharedCommand::CopySelectedLinks, window, cx)
++                            copy(SharedCommand::CopySelectedLinks(generation), window, cx)
+                         }),
+                 )
+                 .child(tool_button(
+                     "library-clear",
+                     tr("common.cancel"),
+                     IconName::X,
+-                    SharedCommand::SelectAllFiles(false),
++                    SharedCommand::SelectAllFiles(false, generation),
+                     run,
+                 ))
+                 .into_any_element();
+@@ -611,13 +784,17 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
+         Listing::Ready(entries) if entries.is_empty() => {
+             centered_note(tr("shared_tab.empty_library")).into_any_element()
+         }
++        Listing::Ready(_) if visible.is_empty() => {
++            centered_note(tr("sidebar.filter.no_matches")).into_any_element()
++        }
+         Listing::Ready(entries) => v_flex()
+             .id("library-rows")
+             .w_full()
+             .flex_1()
+             .min_h_0()
+             .overflow_y_scrollbar()
+-            .children(entries.iter().enumerate().map(|(index, entry)| {
++            .children(visible.into_iter().map(|index| {
++                let entry = &entries[index];
+                 let download = view
+                     .download_states
+                     .get(index)
+@@ -632,6 +809,7 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
+                     entry,
+                     view.selected.contains(&index),
+                     download,
++                    view.generation,
+                     generation,
+                     run,
+                 )
+@@ -641,6 +819,7 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
+     v_flex()
+         .size_full()
+         .child(header(SharedScope::Library, true, toolbar, run))
++        .child(library_controls(&view, run))
+         .children(
+             view.new_folder
+                 .map(|input| new_folder_row(input, view.renaming)),
+@@ -653,7 +832,12 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
+                 .text_color(theme::accent_text())
+                 .child(status.to_owned())
+         }))
+-        .child(column_header(files, view.selected.len(), run))
++        .child(column_header(
++            files,
++            view.selected.len(),
++            view.generation,
++            run,
++        ))
+         .child(body)
+         .into_any_element()
+ }
+@@ -798,11 +982,17 @@ pub fn render_messages(view: MessagesView, run: &SharedRun) -> AnyElement {
+     let groups = grouped_items(
+         view.items,
+         view.filter,
++        view.query,
+         now.date_naive(),
+         now.offset().fix(),
+     );
+     let body = if groups.is_empty() {
+-        centered_note(tr("shared_tab.empty_messages")).into_any_element()
++        centered_note(tr(if view.query.trim().is_empty() {
++            "shared_tab.empty_messages"
++        } else {
++            "sidebar.filter.no_matches"
++        }))
++        .into_any_element()
+     } else {
+         v_flex()
+             .id("shared-messages")
+@@ -841,6 +1031,14 @@ pub fn render_messages(view: MessagesView, run: &SharedRun) -> AnyElement {
+             Some(chips(view.filter, run)),
+             run,
+         ))
++        .child(
++            h_flex()
++                .w_full()
++                .flex_none()
++                .px(px(SIDE_PADDING))
++                .pb(px(6.))
++                .child(search_control(view.search, SharedScope::Messages, run)),
++        )
+         .child(body)
+         .into_any_element()
+ }
+@@ -871,6 +1069,7 @@ mod tests {
+                 &self.entry,
+                 false,
+                 None,
++                42,
+                 Some(42),
+                 &run,
+             ))
+diff --git a/crates/ui/state/src/channel_files.rs b/crates/ui/state/src/channel_files.rs
+index e8073fa..1f11d30 100644
+--- a/crates/ui/state/src/channel_files.rs
++++ b/crates/ui/state/src/channel_files.rs
+@@ -126,6 +126,110 @@ pub fn folder_badge_ink(rgb: u32) -> u32 {
+     }
+ }
+ 
++/// Presentation only: an index always refers to the original library listing.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
++pub enum LibrarySortField {
++    #[default]
++    Name,
++    Type,
++    Modified,
++    ModifiedBy,
++    Size,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
++pub struct LibrarySort {
++    pub field: LibrarySortField,
++    pub descending: bool,
++}
++
++impl LibrarySort {
++    pub fn select(self, field: LibrarySortField) -> Self {
++        Self {
++            field,
++            descending: if field == self.field {
++                !self.descending
++            } else {
++                false
++            },
++        }
++    }
++}
++
++#[derive(PartialEq, Eq, PartialOrd, Ord)]
++enum LibrarySortValue {
++    Text(store::NameSortKey),
++    Date(DateTime<Utc>),
++    Size(u64),
++}
++
++fn file_extension(name: &str) -> Option<&str> {
++    name.rsplit_once('.').and_then(|(stem, extension)| {
++        (!stem.is_empty() && !extension.is_empty()).then_some(extension)
++    })
++}
++
++fn library_sort_value(entry: &DriveEntry, field: LibrarySortField) -> Option<LibrarySortValue> {
++    use LibrarySortValue::*;
++    match field {
++        LibrarySortField::Name => Some(Text(store::name_sort_key(&entry.name))),
++        LibrarySortField::Type => (!entry.is_folder())
++            .then(|| file_extension(&entry.name))
++            .flatten()
++            .map(|extension| Text(store::name_sort_key(extension))),
++        LibrarySortField::Modified => entry.modified_at.map(Date),
++        LibrarySortField::ModifiedBy => entry
++            .modified_by
++            .as_deref()
++            .filter(|author| !author.trim().is_empty())
++            .map(|author| Text(store::name_sort_key(author))),
++        LibrarySortField::Size => (!entry.is_folder()).then_some(Size(entry.size)),
++    }
++}
++
++pub fn library_name_matches(entry: &DriveEntry, query: &str) -> bool {
++    store::folded_name(&entry.name).contains(&store::folded_name(query.trim()))
++}
++
++/// Keep folders first and missing values last, in either direction. Retain the
++/// original index for selection, menus, downloads and mutation guards.
++pub fn visible_library_indices(
++    entries: &[DriveEntry],
++    query: &str,
++    sort: LibrarySort,
++) -> Vec<usize> {
++    let query = store::folded_name(query.trim());
++    let mut keys: Vec<_> = entries
++        .iter()
++        .enumerate()
++        .filter(|(_, entry)| store::folded_name(&entry.name).contains(&query))
++        .map(|(index, entry)| {
++            (
++                index,
++                !entry.is_folder(),
++                library_sort_value(entry, sort.field),
++                store::name_sort_key(&entry.name),
++            )
++        })
++        .collect();
++    keys.sort_by(|left, right| {
++        left.1
++            .cmp(&right.1)
++            .then_with(|| left.2.is_none().cmp(&right.2.is_none()))
++            .then_with(|| {
++                let order = left.2.cmp(&right.2);
++                if sort.descending {
++                    order.reverse()
++                } else {
++                    order
++                }
++            })
++            .then_with(|| left.3.cmp(&right.3))
++            .then_with(|| left.0.cmp(&right.0))
++    });
++    keys.into_iter().map(|(index, ..)| index).collect()
++}
++
+ pub fn file_card(entry: &DriveEntry) -> FileCard {
+     FileCard {
+         kind: teams_core::FileKind::from_name(&entry.name),
+@@ -254,15 +358,15 @@ pub fn group_of(created_at: DateTime<Utc>, today: NaiveDate, offset: FixedOffset
+ pub fn grouped_items(
+     items: &[SharedItem],
+     filter: MessageFilter,
++    query: &str,
+     today: NaiveDate,
+     offset: FixedOffset,
+ ) -> Vec<(SharedGroup, Vec<usize>)> {
++    let query = store::folded_name(query.trim());
+     let mut groups: Vec<(SharedGroup, Vec<usize>)> = Vec::new();
+-    for (index, item) in items
+-        .iter()
+-        .enumerate()
+-        .filter(|(_, item)| item.matches(filter))
+-    {
++    for (index, item) in items.iter().enumerate().filter(|(_, item)| {
++        item.matches(filter) && store::folded_name(item.name()).contains(&query)
++    }) {
+         let group = group_of(item.created_at, today, offset);
+         match groups.iter_mut().find(|(known, _)| *known == group) {
+             Some((_, members)) => members.push(index),
+@@ -360,6 +464,107 @@ mod tests {
+         (NaiveDate::from_ymd_opt(2026, 10, 9).unwrap(), offset)
+     }
+ 
++    #[test]
++    fn library_filter_and_sort_preserve_original_indices_and_folder_group() {
++        let entries = vec![
++            entry("Été.pdf", None, 2),
++            entry("Docs", Some(5), 0),
++            entry("Budget.xlsx", None, 30),
++            entry("Photo.pdf", None, 8),
++        ];
++        assert_eq!(
++            visible_library_indices(&entries, "ete", LibrarySort::default()),
++            vec![0]
++        );
++        assert_eq!(
++            visible_library_indices(&entries, "", LibrarySort::default()),
++            vec![1, 2, 0, 3]
++        );
++        assert_eq!(
++            visible_library_indices(
++                &entries,
++                "",
++                LibrarySort {
++                    field: LibrarySortField::Size,
++                    descending: true
++                }
++            ),
++            vec![1, 2, 3, 0]
++        );
++        assert_eq!(
++            visible_library_indices(
++                &entries,
++                "pdf",
++                LibrarySort {
++                    field: LibrarySortField::Size,
++                    descending: true
++                }
++            ),
++            vec![3, 0]
++        );
++    }
++
++    #[test]
++    fn library_type_and_modified_sort_keep_missing_values_last() {
++        let mut entries = vec![
++            entry("Z.txt", None, 1),
++            entry("A.pdf", None, 1),
++            entry("Unknown", None, 1),
++        ];
++        entries[0].modified_at = Some(Utc.with_ymd_and_hms(2026, 10, 9, 12, 0, 0).unwrap());
++        entries[1].modified_at = Some(Utc.with_ymd_and_hms(2026, 10, 8, 12, 0, 0).unwrap());
++        for field in [LibrarySortField::Type, LibrarySortField::Modified] {
++            let asc = LibrarySort {
++                field,
++                descending: false,
++            };
++            assert_eq!(visible_library_indices(&entries, "", asc), vec![1, 0, 2]);
++            assert_eq!(
++                visible_library_indices(&entries, "", asc.select(field)),
++                vec![0, 1, 2]
++            );
++        }
++    }
++
++    #[test]
++    fn library_author_sort_uses_accent_aware_names_and_keeps_unknown_last() {
++        let mut entries = vec![
++            entry("A.docx", None, 1),
++            entry("B.docx", None, 1),
++            entry("C.docx", None, 1),
++        ];
++        entries[0].modified_by = Some("Zoë".into());
++        entries[1].modified_by = Some("Élodie".into());
++        let sort = LibrarySort {
++            field: LibrarySortField::ModifiedBy,
++            descending: false,
++        };
++        assert_eq!(visible_library_indices(&entries, "", sort), vec![1, 0, 2]);
++        assert_eq!(
++            visible_library_indices(&entries, "", sort.select(sort.field)),
++            vec![0, 1, 2]
++        );
++    }
++
++    #[test]
++    fn shared_message_query_respects_kind_and_preserves_indices() {
++        let records = [
++            with_file(record("1", None, 0, "<p>text</p>"), "Été.pdf"),
++            with_file(record("2", None, 1, "<p>text</p>"), "Budget.xlsx"),
++        ];
++        let items = shared_items(&records);
++        let (day, offset) = today();
++        let indices = |filter, query| {
++            grouped_items(&items, filter, query, day, offset)
++                .into_iter()
++                .flat_map(|(_, indices)| indices)
++                .collect::<Vec<_>>()
++        };
++        assert_eq!(indices(MessageFilter::Files, "budget"), vec![1]);
++        assert_eq!(indices(MessageFilter::All, "ete"), vec![0]);
++        assert!(indices(MessageFilter::Links, "ete").is_empty());
++    }
++
+     #[test]
+     fn a_listed_download_url_is_used_until_it_is_about_to_expire() {
+         let mut listed = entry("a.pdf", None, 5);
+@@ -460,7 +665,7 @@ mod tests {
+         ];
+         let items = shared_items(&records);
+         let (day, offset) = today();
+-        let groups = grouped_items(&items, MessageFilter::All, day, offset);
++        let groups = grouped_items(&items, MessageFilter::All, "", day, offset);
+         assert_eq!(groups.len(), 2);
+         assert_eq!(groups[0].0, SharedGroup::ThisWeek);
+         let week: Vec<&str> = groups[0]
+@@ -482,7 +687,7 @@ mod tests {
+         let items = shared_items(&records);
+         let (day, offset) = today();
+         let count = |filter| -> usize {
+-            grouped_items(&items, filter, day, offset)
++            grouped_items(&items, filter, "", day, offset)
+                 .iter()
+                 .map(|(_, members)| members.len())
+                 .sum()
