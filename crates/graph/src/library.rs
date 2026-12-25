@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::json;
@@ -246,14 +248,51 @@ impl Graph {
         entry: &DriveEntry,
         name: Option<&str>,
     ) -> Result<()> {
+        self.change_library_item_inner(parent, entry, name, None)
+            .await
+            .map(|_| ())
+    }
+
+    /// Batch deletion is for files only. A cancellation observed before
+    /// submission returns false without sending a DELETE. Once submitted,
+    /// await the actual result instead of claiming the operation was undone.
+    pub async fn delete_library_file_guarded(
+        &self,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+        cancelled: &AtomicBool,
+    ) -> Result<bool> {
+        if entry.is_folder() {
+            return Err(Error::LibraryItemChanged);
+        }
+        self.change_library_item_inner(parent, entry, None, Some(cancelled))
+            .await
+    }
+
+    async fn change_library_item_inner(
+        &self,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+        name: Option<&str>,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<bool> {
         let request = mutation_request(parent, entry, name)?;
+        let is_cancelled = || cancelled.is_some_and(|flag| flag.load(Ordering::Acquire));
+        if is_cancelled() {
+            return Ok(false);
+        }
         let scope = Scope::graph(FILES_SCOPE);
         let current: DriveEntry = serde_json::from_value(self.get(&request.url, &scope).await?)?;
         if !same_library_version(parent, entry, &current) {
             return Err(Error::LibraryItemChanged);
         }
+        // Navigation can occur while the preflight GET is in flight.
+        // This is a submission checkpoint, not an atomic transport guarantee.
+        if is_cancelled() {
+            return Ok(false);
+        }
         self.session().send(request, &scope).await?;
-        Ok(())
+        Ok(true)
     }
 
     pub async fn channel_files_root(&self, team_id: &str, channel_id: &str) -> Result<DriveEntry> {
@@ -647,6 +686,137 @@ mod tests {
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
         ));
         result
+    }
+
+    #[tokio::test]
+    async fn bulk_delete_cancellation_after_preflight_sends_no_delete() {
+        let (parent, entry) = listed_item();
+        let cancelled = AtomicBool::new(false);
+        let mut tab = session::TabChannel::new(false);
+        let session = session::Session::with_transport(
+            std::sync::Arc::new(MutationTab(tab.control.clone())),
+            session::SessionConfig {
+                native_http: false,
+                apps: &[session::App::Teams],
+                ..session::SessionConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let graph = Graph::new(session);
+        let serve = async {
+            let mut command = tab.commands.recv().await.expect("expected preflight GET");
+            assert_eq!(command.method, "Runtime.evaluate");
+            let expression = command.params["expression"].as_str().unwrap();
+            let offset = expression.rfind(")({").unwrap() + 2;
+            let payload: serde_json::Value =
+                serde_json::from_str(&expression[offset..expression.len() - 1]).unwrap();
+            assert_eq!(payload["requests"][0]["method"], "GET");
+            assert_eq!(
+                payload["requests"][0]["url"],
+                urls::drive_item("drive", "item")
+            );
+            assert!(command.begin_dispatch());
+            // Simulate leaving the folder during the in-flight preflight.
+            cancelled.store(true, Ordering::Release);
+            command.respond(Ok(json!({
+                "result": {"value": {"results": [{"status": 200, "body": {
+                    "id": entry.id, "name": entry.name, "eTag": entry.e_tag,
+                    "parentReference": {"driveId": "drive", "id": "parent"}
+                }}]}}
+            })));
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(
+                graph.delete_library_file_guarded(&parent, &entry, &cancelled),
+                serve
+            )
+        })
+        .await
+        .expect("scripted cancellation did not finish");
+        assert!(!result.unwrap());
+        assert!(matches!(
+            tab.commands.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        // A pre-cancelled next file does not even issue a GET.
+        assert!(
+            !graph
+                .delete_library_file_guarded(&parent, &entry, &cancelled)
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            tab.commands.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn bulk_delete_cancellation_after_submission_keeps_actual_result() {
+        let (parent, entry) = listed_item();
+        let cancelled = AtomicBool::new(false);
+        let mut tab = session::TabChannel::new(false);
+        let session = session::Session::with_transport(
+            std::sync::Arc::new(MutationTab(tab.control.clone())),
+            session::SessionConfig {
+                native_http: false,
+                apps: &[session::App::Teams],
+                ..session::SessionConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let graph = Graph::new(session);
+        let serve = async {
+            for method in ["GET", "DELETE"] {
+                let mut command = tab.commands.recv().await.expect("expected Graph request");
+                let expression = command.params["expression"].as_str().unwrap();
+                let offset = expression.rfind(")({").unwrap() + 2;
+                let payload: serde_json::Value =
+                    serde_json::from_str(&expression[offset..expression.len() - 1]).unwrap();
+                let request = &payload["requests"][0];
+                assert_eq!(request["method"], method);
+                assert_eq!(request["url"], urls::drive_item("drive", "item"));
+                assert!(command.begin_dispatch());
+                if method == "DELETE" {
+                    assert_eq!(
+                        request["headers"]["If-Match"],
+                        entry.e_tag.as_deref().unwrap()
+                    );
+                    cancelled.store(true, Ordering::Release);
+                    command.respond(Ok(json!({
+                        "result": {"value": {"results": [{"status": 204, "body": null}]}}
+                    })));
+                } else {
+                    command.respond(Ok(json!({
+                        "result": {"value": {"results": [{"status": 200, "body": {
+                            "id": entry.id, "name": entry.name, "eTag": entry.e_tag,
+                            "parentReference": {"driveId": "drive", "id": "parent"}
+                        }}]}}
+                    })));
+                }
+            }
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(
+                graph.delete_library_file_guarded(&parent, &entry, &cancelled),
+                serve
+            )
+        })
+        .await
+        .expect("scripted mutation did not finish");
+        assert!(result.unwrap());
+        assert!(
+            !graph
+                .delete_library_file_guarded(&parent, &entry, &cancelled)
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            tab.commands.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
     }
 
     #[tokio::test]
