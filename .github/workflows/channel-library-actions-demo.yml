@@ -204,15 +204,27 @@ jobs:
           }
           choose_conflict screenshots/demo-upload-first.png
           shot screenshots/demo-upload-conflict.png
-          locate screenshots/demo-upload-conflict.png "Upload a copy" 350 180 1270 780 >/dev/null
-          locate screenshots/demo-upload-conflict.png "Cancel" 350 180 1270 780 >/dev/null
-          click_label screenshots/demo-upload-conflict.png "Cancel" 350 180 1270 780
+          # Actual capture from the first run shows the modal at y=80..216.
+          # OCR its buttons separately; full-window sparse OCR misses dark/light buttons.
+          assert_dialog() {
+            local png="$1" labels
+            locate "$png" "Roadmap-Q4.pptx already exists" 400 80 855 150 >/dev/null
+            convert "$png" -crop 200x40+660+164 +repage -resize 400% "$RUNNER_TEMP/dialog-buttons.png"
+            labels="$(tesseract "$RUNNER_TEMP/dialog-buttons.png" stdout --psm 7 2>/dev/null)"
+            echo "Detected dialog buttons: $labels"
+            grep -F 'Cancel' <<<"$labels"
+            grep -F 'Upload a copy' <<<"$labels"
+          }
+          assert_dialog screenshots/demo-upload-conflict.png
+          xdotool mousemove 708 186 click 1
+          sleep 2
           shot screenshots/demo-upload-cancelled.png
           require_row screenshots/demo-upload-cancelled.png "Roadmap-Q4.pptx"
           require_absent screenshots/demo-upload-cancelled.png "Roadmap-Q4 1.pptx"
           choose_conflict screenshots/demo-upload-repeat.png
           shot screenshots/demo-upload-copy-choice.png
-          click_label screenshots/demo-upload-copy-choice.png "Upload a copy" 350 180 1270 780
+          assert_dialog screenshots/demo-upload-copy-choice.png
+          xdotool mousemove 797 186 click 1
           sleep 3
           shot screenshots/demo-upload-copy-created.png
           require_row screenshots/demo-upload-copy-created.png "Roadmap-Q4.pptx"
