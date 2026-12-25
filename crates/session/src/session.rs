@@ -359,10 +359,9 @@ impl Session {
             // Only non-anonymous 401s reflect a stale AAD bearer managed by Session;
             // anonymous requests (such as AMS with skype_token) handle their own 401 retry.
             let unauthorized_first_try = attempt == 0
-                && pending
-                    .iter()
-                    .zip(&answers)
-                    .any(|(&index, answer)| !requests[index].anonymous && answer.status == 401);
+                && pending.iter().zip(&answers).any(|(&index, answer)| {
+                    !requests[index].no_retry && !requests[index].anonymous && answer.status == 401
+                });
             if unauthorized_first_try {
                 let reload = reload_helps(scope);
                 log::info!(
@@ -393,8 +392,9 @@ impl Session {
             let mut throttled_any = false;
             for (&index, answer) in pending.iter().zip(answers) {
                 throttled_any |= answer.status == 429;
-                let throttled = answer.status == 429
-                    || (attempt == 0 && !requests[index].anonymous && answer.status == 401);
+                let throttled = !requests[index].no_retry
+                    && (answer.status == 429
+                        || (attempt == 0 && !requests[index].anonymous && answer.status == 401));
                 results[index] = Some(answer);
                 if throttled {
                     retry.push(index);

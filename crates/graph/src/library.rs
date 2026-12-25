@@ -322,10 +322,14 @@ mod tests {
                 let request = &requests[0];
                 assert_eq!(request["url"], url);
                 assert_eq!(request["method"], method);
+                assert_eq!(request["noRedirects"], true);
                 if method == "POST" {
                     let body: serde_json::Value =
                         serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
                     assert_eq!(body["item"]["@microsoft.graph.conflictBehavior"], "fail");
+                }
+                if method == "DELETE" {
+                    assert_eq!(request["anonymous"], true);
                 }
                 if method == "PUT" {
                     assert_eq!(request["anonymous"], true);
@@ -421,7 +425,7 @@ mod tests {
 
     #[tokio::test]
     async fn library_upload_conflict_final_409_does_not_retry_the_final_fragment() {
-        let upload = "https://graph.microsoft.com/mock/upload-session".to_owned();
+        let upload = "https://tenant.sharepoint.com/mock/upload-session?auth=synthetic".to_owned();
         let result = library_upload_fixture(
             crate::LibraryUploadChoice::Create,
             vec![
@@ -448,6 +452,133 @@ mod tests {
         )
         .await;
         assert!(matches!(result, Err(Error::LibraryNameConflict)));
+    }
+
+    fn successful_library_upload(name: &str) -> serde_json::Value {
+        json!({
+            "id": "new", "name": name, "file": {}, "size": 3,
+            "parentReference": { "driveId": "drive", "id": "parent" },
+            "eTag": "\"version\"", "webUrl": "https://tenant.sharepoint.com/site/report"
+        })
+    }
+
+    fn upload_responses(
+        name: &str,
+        status: u16,
+        body: serde_json::Value,
+    ) -> Vec<(&'static str, String, u16, serde_json::Value)> {
+        let upload = "https://tenant.sharepoint.com/mock/upload-session?auth=synthetic".to_owned();
+        vec![
+            (
+                "GET",
+                urls::folder_item("drive", "parent", name),
+                404,
+                json!({}),
+            ),
+            (
+                "POST",
+                urls::folder_upload_session("drive", "parent", name),
+                200,
+                json!({"uploadUrl": upload}),
+            ),
+            ("PUT", upload, status, body),
+        ]
+    }
+
+    #[tokio::test]
+    async fn library_upload_conflict_create_and_copy_confirm_new_file() {
+        for (choice, name) in [
+            (crate::LibraryUploadChoice::Create, "Report.docx"),
+            (crate::LibraryUploadChoice::UploadCopy, "Report 1.docx"),
+        ] {
+            let item = library_upload_fixture(
+                choice,
+                upload_responses(name, 201, successful_library_upload(name)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(item.name, name);
+            assert_eq!(item.item_id, "new");
+        }
+    }
+
+    #[tokio::test]
+    async fn library_upload_conflict_unconfirmed_completion_is_not_replayed_or_deleted() {
+        for (key, wrong) in [
+            ("name", json!("Other.docx")),
+            ("id", json!("parent")),
+            ("size", json!(4)),
+            ("file", json!(null)),
+            ("parentReference", json!({"driveId":"other","id":"parent"})),
+            ("parentReference", json!({"driveId":"drive","id":"other"})),
+        ] {
+            let mut item = successful_library_upload("Report.docx");
+            item[key] = wrong;
+            let result = library_upload_fixture(
+                crate::LibraryUploadChoice::Create,
+                upload_responses("Report.docx", 201, item),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(Error::LibraryUploadUnconfirmed)),
+                "{key}"
+            );
+        }
+        let result = library_upload_fixture(
+            crate::LibraryUploadChoice::Create,
+            upload_responses("Report.docx", 200, successful_library_upload("Report.docx")),
+        )
+        .await;
+        assert!(matches!(result, Err(Error::LibraryUploadUnconfirmed)));
+    }
+
+    #[tokio::test]
+    async fn library_upload_conflict_no_retry_on_throttle_or_uncertain_fragment() {
+        for status in [429, 503, 0, 307] {
+            let result = library_upload_fixture(
+                crate::LibraryUploadChoice::Create,
+                upload_responses("Report.docx", status, json!("network error")),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(Error::LibraryUploadUnconfirmed)),
+                "{status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn library_upload_conflict_rejects_untrusted_signed_url_before_sending_bytes() {
+        for upload in [
+            "https://example.invalid/session?secret=synthetic",
+            "https://tenant.sharepoint.com.example.invalid/session",
+            "http://tenant.sharepoint.com/session",
+            "https://user@tenant.sharepoint.com/session",
+            "https://tenant.sharepoint.com:8443/session",
+            "https://tenant.sharepoint.com/session#fragment",
+        ] {
+            let result = library_upload_fixture(
+                crate::LibraryUploadChoice::Create,
+                vec![
+                    (
+                        "GET",
+                        urls::folder_item("drive", "parent", "Report.docx"),
+                        404,
+                        json!({}),
+                    ),
+                    (
+                        "POST",
+                        urls::folder_upload_session("drive", "parent", "Report.docx"),
+                        200,
+                        json!({"uploadUrl": upload}),
+                    ),
+                ],
+            )
+            .await;
+            assert!(
+                matches!(result, Err(Error::Upload(ref message)) if message == "untrusted library upload session")
+            );
+        }
     }
 
     async fn mutation_fixture(

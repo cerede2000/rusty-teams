@@ -214,6 +214,7 @@ struct SessionGuard {
     session: Session,
     url: String,
     armed: bool,
+    strict: bool,
 }
 
 impl SessionGuard {
@@ -234,6 +235,8 @@ impl Drop for SessionGuard {
         let request = Request {
             method: Method::Delete,
             anonymous: true,
+            no_redirects: self.strict,
+            no_retry: self.strict,
             ..Request::get(std::mem::take(&mut self.url))
         };
         runtime.spawn(async move {
@@ -273,6 +276,45 @@ fn validate_library_upload_name(name: &str) -> Result<()> {
         return Err(Error::Upload("invalid library file name".into()));
     }
     Ok(())
+}
+
+fn library_upload_url(raw: &str) -> Option<String> {
+    use session::trusted_url::{HostRule, trusted_https_url};
+    const HOSTS: [HostRule; 4] = [
+        HostRule::Domain("sharepoint.com"),
+        HostRule::Domain("sharepoint.us"),
+        HostRule::Domain("1drv.com"),
+        HostRule::Domain("onedrive.com"),
+    ];
+    let url = trusted_https_url(raw, &HOSTS)?;
+    url.fragment().is_none().then(|| url.to_string())
+}
+
+fn confirmed_library_upload(
+    status: u16,
+    body: Value,
+    destination: &UploadDestination,
+    name: &str,
+    total: u64,
+) -> Result<UploadedFile> {
+    let UploadDestination::Folder(folder) = destination else {
+        return Err(Error::LibraryUploadUnconfirmed);
+    };
+    // A strict create must return a newly-created file at the chosen destination.
+    // 200 can denote a replacement; never claim it as a new document.
+    if status != 201
+        || body["name"].as_str() != Some(name)
+        || body["parentReference"]["driveId"].as_str() != Some(folder.drive_id.as_str())
+        || body["parentReference"]["id"].as_str() != Some(folder.item_id.as_str())
+        || !body["file"].is_object()
+        || body["size"].as_u64() != Some(total)
+        || !body["id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && id != folder.item_id)
+    {
+        return Err(Error::LibraryUploadUnconfirmed);
+    }
+    finished_item(body).map_err(|_| Error::LibraryUploadUnconfirmed)
 }
 
 fn library_name_conflict(error: &session::Error) -> bool {
@@ -363,7 +405,14 @@ impl Graph {
         let url = urls::folder_item(&folder.drive_id, &folder.item_id, file_name);
         match self
             .session()
-            .request(Method::Get, &url, &Scope::graph(FILES_SCOPE), None)
+            .send(
+                Request {
+                    no_redirects: true,
+                    no_retry: true,
+                    ..Request::get(url)
+                },
+                &Scope::graph(FILES_SCOPE),
+            )
             .await
         {
             Ok(_) => Ok(true),
@@ -385,7 +434,6 @@ impl Graph {
             return Err(Error::EmptyUpload);
         }
         let destination = UploadDestination::Folder(folder.clone());
-        let session = self.session();
         let chosen = match choice {
             LibraryUploadChoice::Create => {
                 if self.library_name_taken(folder, file_name).await? {
@@ -396,7 +444,15 @@ impl Graph {
             // Even if the original disappeared after the prompt, do not turn an explicit
             // copy into a write to that original name.
             LibraryUploadChoice::UploadCopy => {
-                self.free_name(session, &destination, file_name, 1).await?
+                let mut free = None;
+                for number in 1..MAX_NAME_ATTEMPTS {
+                    let candidate = numbered_name(file_name, number);
+                    if !self.library_name_taken(folder, &candidate).await? {
+                        free = Some(candidate);
+                        break;
+                    }
+                }
+                free.ok_or(Error::LibraryNameConflict)?
             }
         };
         // Same existing upload session transport; conflictBehavior=fail remains mandatory.
@@ -427,11 +483,15 @@ impl Graph {
             }
         };
         let created = session
-            .request(
-                Method::Post,
-                &session_url,
+            .send(
+                Request {
+                    method: Method::Post,
+                    body: Some(json!({"item": {"@microsoft.graph.conflictBehavior": "fail"}})),
+                    no_redirects: strict_create,
+                    no_retry: strict_create,
+                    ..Request::get(session_url)
+                },
                 &scope,
-                Some(json!({"item": {"@microsoft.graph.conflictBehavior": "fail"}})),
             )
             .await
             .map_err(|error| {
@@ -447,10 +507,17 @@ impl Graph {
             .and_then(Value::as_str)
             .ok_or_else(|| Error::Upload("no upload URL in the answer".into()))?
             .to_owned();
+        let upload_url = if strict_create {
+            library_upload_url(&upload_url)
+                .ok_or_else(|| Error::Upload("untrusted library upload session".into()))?
+        } else {
+            upload_url
+        };
         let mut guard = SessionGuard {
             session: session.clone(),
             url: upload_url.clone(),
             armed: true,
+            strict: strict_create,
         };
         let total = bytes.len() as u64;
         progress(0);
@@ -458,42 +525,66 @@ impl Graph {
         let mut failures = 0;
         while offset < total {
             let (start, end) = chunk_range_at(offset, total);
-            let request = Request::anonymous_bytes(
+            let mut request = Request::anonymous_bytes(
                 Method::Put,
                 upload_url.clone(),
                 vec![("Content-Range".to_owned(), content_range(start, end, total))],
                 STANDARD.encode(&bytes[start as usize..=end as usize]),
             );
+            request.no_redirects = strict_create;
+            request.no_retry = strict_create;
+            // Cancellation while the PUT is in flight leaves its outcome unknown.
+            // Do not issue a cleanup request in that case.
+            if strict_create {
+                guard.disarm();
+            }
             match session.send(request, &scope).await {
                 Ok(answer) if matches!(answer.status, 200 | 201) => {
+                    // A completion or possible completion is never cleaned up as an item delete.
                     guard.disarm();
+                    let mut uploaded = if strict_create {
+                        confirmed_library_upload(
+                            answer.status,
+                            answer.body,
+                            destination,
+                            file_name,
+                            total,
+                        )?
+                    } else {
+                        finished_item(answer.body)?
+                    };
                     progress(100);
-                    let mut uploaded = finished_item(answer.body)?;
                     if let Some(shown_name) = shown_name {
                         uploaded.name = shown_name.to_owned();
                     }
                     uploaded.home_drive = home_drive;
                     return Ok(uploaded);
                 }
-                Ok(_) => {
+                Ok(answer) => {
+                    if strict_create
+                        && (answer.status != 202
+                            || next_expected_start(&answer.body) != Some(end + 1))
+                    {
+                        guard.disarm();
+                        return Err(Error::LibraryUploadUnconfirmed);
+                    }
+                    if strict_create {
+                        guard.armed = true;
+                    }
                     failures = 0;
                     offset = end + 1;
                     progress(percent_done(offset, total).min(99));
                 }
                 Err(error) => {
                     if strict_create && library_name_conflict(&error) {
+                        guard.armed = true;
                         return Err(Error::LibraryNameConflict);
                     }
-                    if strict_create
-                        && matches!(
-                            &error,
-                            session::Error::Api {
-                                status: 400 | 401 | 403 | 404 | 423,
-                                ..
-                            }
-                        )
-                    {
-                        return Err(error.into());
+                    if strict_create {
+                        // A signed URL or its error text must never reach UI diagnostics.
+                        // Do not probe or replay an uncertain fragment; the session expires.
+                        guard.disarm();
+                        return Err(Error::LibraryUploadUnconfirmed);
                     }
                     failures += 1;
                     if failures > MAX_CHUNK_RETRIES {
@@ -505,9 +596,14 @@ impl Graph {
                 }
             }
         }
-        Err(Error::Upload(
-            "the last chunk did not finish the upload".into(),
-        ))
+        if strict_create {
+            guard.disarm();
+            Err(Error::LibraryUploadUnconfirmed)
+        } else {
+            Err(Error::Upload(
+                "the last chunk did not finish the upload".into(),
+            ))
+        }
     }
 
     pub async fn resolve_share(&self, open_url: &str) -> Result<SharedFile> {
