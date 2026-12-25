@@ -1,0 +1,1112 @@
+diff --git a/crates/ui/base/locales/ar.yml b/crates/ui/base/locales/ar.yml
+index 37ed1d8..93b8df3 100644
+--- a/crates/ui/base/locales/ar.yml
++++ b/crates/ui/base/locales/ar.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: "إبقاء الشريط ظاهرًا"
+   unpin: "إلغاء تثبيت الشريط"
+ shared_tab:
++  bulk_retry_session: "تغيرت جلسة التنزيل. حدد الملف في المكتبة مرة أخرى."
++  bulk_download: "تنزيل (%{count})"
++  bulk_limit: "حدد %{count} ملفات كحد أقصى في دفعة واحدة."
++  bulk_unavailable: "يتعذر تنزيل الملفات المحددة بأمان."
++  bulk_download_hint: "احفظ الملفات المحددة دون استبدال الملفات الموجودة. يتم تخطي التنزيلات المحفوظة أو الجارية."
++  bulk_destination: "اختر مجلد الوجهة"
++  bulk_queued: "تمت إضافة %{count} من %{total} ملفات محددة إلى قائمة الانتظار."
+   sort: "فرز"
+   sort_type: "النوع"
+   filter_folder: "تصفية هذا المجلد"
+diff --git a/crates/ui/base/locales/de.yml b/crates/ui/base/locales/de.yml
+index bcdf22b..5b36c86 100644
+--- a/crates/ui/base/locales/de.yml
++++ b/crates/ui/base/locales/de.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: "Leiste sichtbar halten"
+   unpin: "Leiste lösen"
+ shared_tab:
++  bulk_retry_session: "Die Download-Sitzung hat sich geändert. Wählen Sie die Datei erneut in der Bibliothek aus."
++  bulk_download: "Herunterladen (%{count})"
++  bulk_limit: "Wählen Sie höchstens %{count} Dateien pro Stapel aus."
++  bulk_unavailable: "Die ausgewählten Dateien können nicht sicher heruntergeladen werden."
++  bulk_download_hint: "Ausgewählte Dateien speichern, ohne vorhandene Dateien zu ersetzen. Bereits gespeicherte oder laufende Downloads werden übersprungen."
++  bulk_destination: "Zielordner auswählen"
++  bulk_queued: "%{count} von %{total} ausgewählten Dateien zur Warteschlange hinzugefügt."
+   sort: "Sortieren"
+   sort_type: "Typ"
+   filter_folder: "Diesen Ordner filtern"
+diff --git a/crates/ui/base/locales/en.yml b/crates/ui/base/locales/en.yml
+index 40ff4d9..80018be 100644
+--- a/crates/ui/base/locales/en.yml
++++ b/crates/ui/base/locales/en.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: "Keep the bar visible"
+   unpin: "Unpin the bar"
+ shared_tab:
++  bulk_retry_session: "The download session changed. Select the file again in the library."
++  bulk_download: "Download (%{count})"
++  bulk_limit: "Select at most %{count} files in one batch."
++  bulk_unavailable: "The selected files cannot be downloaded safely."
++  bulk_download_hint: "Save selected files without replacing existing files. Already saved or running downloads are skipped."
++  bulk_destination: "Choose a destination folder"
++  bulk_queued: "Queued %{count} of %{total} selected files."
+   sort: "Sort"
+   sort_type: "Type"
+   filter_folder: "Filter this folder"
+diff --git a/crates/ui/base/locales/es.yml b/crates/ui/base/locales/es.yml
+index 525ed12..6e218ee 100644
+--- a/crates/ui/base/locales/es.yml
++++ b/crates/ui/base/locales/es.yml
+@@ -972,6 +972,13 @@ regional:
+     tw: Taiwán
+     us: Estados Unidos
+ shared_tab:
++  bulk_retry_session: "La sesión de descarga ha cambiado. Selecciona de nuevo el archivo en la biblioteca."
++  bulk_download: "Descargar (%{count})"
++  bulk_limit: "Selecciona como máximo %{count} archivos por lote."
++  bulk_unavailable: "No se pueden descargar de forma segura los archivos seleccionados."
++  bulk_download_hint: "Guardar los archivos seleccionados sin reemplazar los existentes. Se omiten las descargas ya guardadas o en curso."
++  bulk_destination: "Elegir una carpeta de destino"
++  bulk_queued: "%{count} de %{total} archivos seleccionados en cola."
+   sort: "Ordenar"
+   sort_type: "Tipo"
+   filter_folder: "Filtrar esta carpeta"
+diff --git a/crates/ui/base/locales/fr.yml b/crates/ui/base/locales/fr.yml
+index 67d250a..db339d3 100644
+--- a/crates/ui/base/locales/fr.yml
++++ b/crates/ui/base/locales/fr.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: "Garder la barre visible"
+   unpin: "Désépingler la barre"
+ shared_tab:
++  bulk_retry_session: "La session de téléchargement a changé. Sélectionnez de nouveau le fichier dans la bibliothèque."
++  bulk_download: "Télécharger (%{count})"
++  bulk_limit: "Sélectionnez au maximum %{count} fichiers par lot."
++  bulk_unavailable: "Impossible de télécharger les fichiers sélectionnés en toute sécurité."
++  bulk_download_hint: "Enregistrer les fichiers sélectionnés sans remplacer les fichiers existants. Les fichiers déjà enregistrés ou en cours de téléchargement sont ignorés."
++  bulk_destination: "Choisir un dossier de destination"
++  bulk_queued: "%{count} fichiers sur %{total} ajoutés à la file de téléchargement."
+   sort: "Tri"
+   sort_type: "Type"
+   filter_folder: "Filtrer ce dossier"
+diff --git a/crates/ui/base/locales/it.yml b/crates/ui/base/locales/it.yml
+index 2405ae5..d2f48f3 100644
+--- a/crates/ui/base/locales/it.yml
++++ b/crates/ui/base/locales/it.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: Mantieni visibile la barra
+   unpin: Non fissare più la barra
+ shared_tab:
++  bulk_retry_session: "La sessione di download è cambiata. Seleziona nuovamente il file nella raccolta."
++  bulk_download: "Scarica (%{count})"
++  bulk_limit: "Seleziona al massimo %{count} file per gruppo."
++  bulk_unavailable: "Impossibile scaricare in modo sicuro i file selezionati."
++  bulk_download_hint: "Salva i file selezionati senza sostituire quelli esistenti. I download già salvati o in corso vengono ignorati."
++  bulk_destination: "Scegli una cartella di destinazione"
++  bulk_queued: "%{count} di %{total} file selezionati in coda."
+   sort: "Ordina"
+   sort_type: "Tipo"
+   filter_folder: "Filtra questa cartella"
+diff --git a/crates/ui/base/locales/ja.yml b/crates/ui/base/locales/ja.yml
+index 49cf2ea..291c3bb 100644
+--- a/crates/ui/base/locales/ja.yml
++++ b/crates/ui/base/locales/ja.yml
+@@ -2626,6 +2626,13 @@ share_bar:
+   keep_visible: "バーを常に表示"
+   unpin: "バーのピン留めを外す"
+ shared_tab:
++  bulk_retry_session: "ダウンロードセッションが変更されました。ライブラリでファイルを再選択してください。"
++  bulk_download: "ダウンロード (%{count})"
++  bulk_limit: "一度に最大 %{count} ファイルを選択してください。"
++  bulk_unavailable: "選択したファイルを安全にダウンロードできません。"
++  bulk_download_hint: "既存ファイルを置き換えずに選択したファイルを保存します。 保存済みまたはダウンロード中のファイルはスキップされます。"
++  bulk_destination: "保存先フォルダーを選択"
++  bulk_queued: "選択した %{total} ファイルのうち %{count} 件をキューに追加しました。"
+   sort: "並べ替え"
+   sort_type: "種類"
+   filter_folder: "このフォルダーを絞り込む"
+diff --git a/crates/ui/base/locales/ko.yml b/crates/ui/base/locales/ko.yml
+index fb33ba9..9ea7284 100644
+--- a/crates/ui/base/locales/ko.yml
++++ b/crates/ui/base/locales/ko.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: "도구 모음 고정"
+   unpin: "도구 모음을 고정 해제"
+ shared_tab:
++  bulk_retry_session: "다운로드 세션이 변경되었습니다. 라이브러리에서 파일을 다시 선택하세요."
++  bulk_download: "다운로드 (%{count})"
++  bulk_limit: "한 번에 최대 %{count}개의 파일을 선택하세요."
++  bulk_unavailable: "선택한 파일을 안전하게 다운로드할 수 없습니다."
++  bulk_download_hint: "기존 파일을 바꾸지 않고 선택한 파일을 저장합니다. 이미 저장되었거나 진행 중인 다운로드는 건너뜁니다."
++  bulk_destination: "대상 폴더 선택"
++  bulk_queued: "선택한 %{total}개 파일 중 %{count}개가 대기열에 추가되었습니다."
+   sort: "정렬"
+   sort_type: "유형"
+   filter_folder: "이 폴더 필터링"
+diff --git a/crates/ui/base/locales/nl.yml b/crates/ui/base/locales/nl.yml
+index 90fb8f9..11734b7 100644
+--- a/crates/ui/base/locales/nl.yml
++++ b/crates/ui/base/locales/nl.yml
+@@ -962,6 +962,13 @@ regional:
+     tw: Taiwan
+     us: Verenigde Staten
+ shared_tab:
++  bulk_retry_session: "De downloadsessie is gewijzigd. Selecteer het bestand opnieuw in de bibliotheek."
++  bulk_download: "Downloaden (%{count})"
++  bulk_limit: "Selecteer maximaal %{count} bestanden per batch."
++  bulk_unavailable: "De geselecteerde bestanden kunnen niet veilig worden gedownload."
++  bulk_download_hint: "Geselecteerde bestanden opslaan zonder bestaande bestanden te vervangen. Opgeslagen of actieve downloads worden overgeslagen."
++  bulk_destination: "Kies een doelmap"
++  bulk_queued: "%{count} van %{total} geselecteerde bestanden in de wachtrij."
+   sort: "Sorteren"
+   sort_type: "Type"
+   filter_folder: "Deze map filteren"
+diff --git a/crates/ui/base/locales/pl.yml b/crates/ui/base/locales/pl.yml
+index 43789e3..0dd3625 100644
+--- a/crates/ui/base/locales/pl.yml
++++ b/crates/ui/base/locales/pl.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: "Zostaw pasek widoczny"
+   unpin: "Odepnij pasek"
+ shared_tab:
++  bulk_retry_session: "Sesja pobierania uległa zmianie. Wybierz plik ponownie w bibliotece."
++  bulk_download: "Pobierz (%{count})"
++  bulk_limit: "Wybierz maksymalnie %{count} plików w jednej partii."
++  bulk_unavailable: "Nie można bezpiecznie pobrać wybranych plików."
++  bulk_download_hint: "Zapisz wybrane pliki bez zastępowania istniejących. Zapisane lub trwające pobrania są pomijane."
++  bulk_destination: "Wybierz folder docelowy"
++  bulk_queued: "Dodano do kolejki %{count} z %{total} wybranych plików."
+   sort: "Sortuj"
+   sort_type: "Typ"
+   filter_folder: "Filtruj ten folder"
+diff --git a/crates/ui/base/locales/pt-BR.yml b/crates/ui/base/locales/pt-BR.yml
+index 0df1837..40f8842 100644
+--- a/crates/ui/base/locales/pt-BR.yml
++++ b/crates/ui/base/locales/pt-BR.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: "Manter a barra visível"
+   unpin: "Desafixar a barra"
+ shared_tab:
++  bulk_retry_session: "A sessão de download mudou. Selecione o arquivo novamente na biblioteca."
++  bulk_download: "Baixar (%{count})"
++  bulk_limit: "Selecione no máximo %{count} arquivos por lote."
++  bulk_unavailable: "Não é possível baixar os arquivos selecionados com segurança."
++  bulk_download_hint: "Salvar os arquivos selecionados sem substituir os existentes. Downloads já salvos ou em andamento são ignorados."
++  bulk_destination: "Escolher uma pasta de destino"
++  bulk_queued: "%{count} de %{total} arquivos selecionados na fila."
+   sort: "Ordenar"
+   sort_type: "Tipo"
+   filter_folder: "Filtrar esta pasta"
+diff --git a/crates/ui/base/locales/ru.yml b/crates/ui/base/locales/ru.yml
+index 3cba678..1d8e8d5 100644
+--- a/crates/ui/base/locales/ru.yml
++++ b/crates/ui/base/locales/ru.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: "Не скрывать панель"
+   unpin: "Открепить панель"
+ shared_tab:
++  bulk_retry_session: "Сеанс скачивания изменился. Выберите файл в библиотеке заново."
++  bulk_download: "Скачать (%{count})"
++  bulk_limit: "Выберите не более %{count} файлов за один раз."
++  bulk_unavailable: "Не удаётся безопасно скачать выбранные файлы."
++  bulk_download_hint: "Сохранить выбранные файлы без замены существующих. Уже сохранённые и скачиваемые файлы будут пропущены."
++  bulk_destination: "Выберите папку для сохранения"
++  bulk_queued: "В очередь добавлено %{count} из %{total} выбранных файлов."
+   sort: "Сортировка"
+   sort_type: "Тип"
+   filter_folder: "Фильтр этой папки"
+diff --git a/crates/ui/base/locales/sk.yml b/crates/ui/base/locales/sk.yml
+index 7d3b7f7..ca4f071 100644
+--- a/crates/ui/base/locales/sk.yml
++++ b/crates/ui/base/locales/sk.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: "Ponechať panel viditeľný"
+   unpin: "Odopnúť panel"
+ shared_tab:
++  bulk_retry_session: "Relácia sťahovania sa zmenila. Vyberte súbor v knižnici znova."
++  bulk_download: "Stiahnuť (%{count})"
++  bulk_limit: "Vyberte najviac %{count} súborov v jednej dávke."
++  bulk_unavailable: "Vybrané súbory nemožno bezpečne stiahnuť."
++  bulk_download_hint: "Uložiť vybrané súbory bez nahradenia existujúcich. Uložené alebo prebiehajúce sťahovania sa preskočia."
++  bulk_destination: "Vyberte cieľový priečinok"
++  bulk_queued: "Do frontu bolo pridaných %{count} z %{total} vybraných súborov."
+   sort: "Zoradiť"
+   sort_type: "Typ"
+   filter_folder: "Filtrovať tento priečinok"
+diff --git a/crates/ui/base/locales/tr.yml b/crates/ui/base/locales/tr.yml
+index 0b4699c..eaca00c 100644
+--- a/crates/ui/base/locales/tr.yml
++++ b/crates/ui/base/locales/tr.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: Çubuğu görünür tut
+   unpin: Çubuğun sabitlemesini kaldır
+ shared_tab:
++  bulk_retry_session: "İndirme oturumu değişti. Dosyayı kitaplıktan yeniden seçin."
++  bulk_download: "İndir (%{count})"
++  bulk_limit: "Bir seferde en fazla %{count} dosya seçin."
++  bulk_unavailable: "Seçilen dosyalar güvenli bir şekilde indirilemiyor."
++  bulk_download_hint: "Mevcut dosyaları değiştirmeden seçilen dosyaları kaydedin. Kaydedilmiş veya devam eden indirmeler atlanır."
++  bulk_destination: "Hedef klasör seçin"
++  bulk_queued: "Seçilen %{total} dosyanın %{count} tanesi kuyruğa alındı."
+   sort: "Sırala"
+   sort_type: "Tür"
+   filter_folder: "Bu klasörü filtrele"
+diff --git a/crates/ui/base/locales/uk.yml b/crates/ui/base/locales/uk.yml
+index bb3292b..9334ce7 100644
+--- a/crates/ui/base/locales/uk.yml
++++ b/crates/ui/base/locales/uk.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: "Завжди показувати панель"
+   unpin: "Відкріпити панель"
+ shared_tab:
++  bulk_retry_session: "Сеанс завантаження змінився. Виберіть файл у бібліотеці знову."
++  bulk_download: "Завантажити (%{count})"
++  bulk_limit: "Виберіть не більше %{count} файлів за один раз."
++  bulk_unavailable: "Не вдалося безпечно завантажити вибрані файли."
++  bulk_download_hint: "Зберегти вибрані файли без заміни наявних. Збережені або активні завантаження пропускаються."
++  bulk_destination: "Виберіть папку призначення"
++  bulk_queued: "Додано до черги %{count} з %{total} вибраних файлів."
+   sort: "Сортувати"
+   sort_type: "Тип"
+   filter_folder: "Фільтрувати цю папку"
+diff --git a/crates/ui/base/locales/vi.yml b/crates/ui/base/locales/vi.yml
+index 7e4783e..60bf037 100644
+--- a/crates/ui/base/locales/vi.yml
++++ b/crates/ui/base/locales/vi.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: "Giữ thanh luôn hiển thị"
+   unpin: "Bỏ ghim thanh"
+ shared_tab:
++  bulk_retry_session: "Phiên tải xuống đã thay đổi. Hãy chọn lại tệp trong thư viện."
++  bulk_download: "Tải xuống (%{count})"
++  bulk_limit: "Chọn tối đa %{count} tệp mỗi đợt."
++  bulk_unavailable: "Không thể tải xuống các tệp đã chọn một cách an toàn."
++  bulk_download_hint: "Lưu các tệp đã chọn mà không thay thế tệp hiện có. Bỏ qua các tệp đã lưu hoặc đang tải."
++  bulk_destination: "Chọn thư mục đích"
++  bulk_queued: "Đã đưa %{count} trong số %{total} tệp đã chọn vào hàng đợi."
+   sort: "Sắp xếp"
+   sort_type: "Loại"
+   filter_folder: "Lọc thư mục này"
+diff --git a/crates/ui/base/locales/zh-CN.yml b/crates/ui/base/locales/zh-CN.yml
+index 4c4e37b..f3efe02 100644
+--- a/crates/ui/base/locales/zh-CN.yml
++++ b/crates/ui/base/locales/zh-CN.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: "保持控制栏可见"
+   unpin: "取消固定控制栏"
+ shared_tab:
++  bulk_retry_session: "下载会话已更改。请在库中重新选择文件。"
++  bulk_download: "下载 (%{count})"
++  bulk_limit: "每批最多选择 %{count} 个文件。"
++  bulk_unavailable: "无法安全下载选定的文件。"
++  bulk_download_hint: "保存选定文件，不替换现有文件。 已保存或正在下载的文件将被跳过。"
++  bulk_destination: "选择目标文件夹"
++  bulk_queued: "已将 %{total} 个选定文件中的 %{count} 个加入队列。"
+   sort: "排序"
+   sort_type: "类型"
+   filter_folder: "筛选此文件夹"
+diff --git a/crates/ui/base/locales/zh-TW.yml b/crates/ui/base/locales/zh-TW.yml
+index f54b854..bbdc320 100644
+--- a/crates/ui/base/locales/zh-TW.yml
++++ b/crates/ui/base/locales/zh-TW.yml
+@@ -2912,6 +2912,13 @@ share_bar:
+   keep_visible: "保持工具列顯示"
+   unpin: "取消釘選工具列"
+ shared_tab:
++  bulk_retry_session: "下載工作階段已變更。請在文件庫中重新選取檔案。"
++  bulk_download: "下載 (%{count})"
++  bulk_limit: "每批最多選取 %{count} 個檔案。"
++  bulk_unavailable: "無法安全下載選取的檔案。"
++  bulk_download_hint: "儲存選取的檔案，不取代現有檔案。 已儲存或正在下載的檔案將略過。"
++  bulk_destination: "選擇目的地資料夾"
++  bulk_queued: "已將 %{total} 個選取檔案中的 %{count} 個加入佇列。"
+   sort: "排序"
+   sort_type: "類型"
+   filter_folder: "篩選此資料夾"
+diff --git a/crates/ui/base/src/downloads.rs b/crates/ui/base/src/downloads.rs
+index 0576f52..a882521 100644
+--- a/crates/ui/base/src/downloads.rs
++++ b/crates/ui/base/src/downloads.rs
+@@ -17,6 +17,8 @@ const ASK_KEY: &str = "ask_where_to_save_files";
+ const DEMO_CONTENT: &[u8] = b"Rusty Teams demo file\n";
+ /// Finished entries kept in memory and in the saved history; active downloads are never pruned.
+ pub const MAX_HISTORY_ENTRIES: usize = 50;
++/// Keep a batch within the number of completed items the downloads list retains.
++pub const MAX_BULK_DOWNLOAD_FILES: usize = MAX_HISTORY_ENTRIES;
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum DownloadState {
+@@ -132,6 +134,11 @@ pub fn click_action(state: Option<&DownloadState>) -> ClickAction {
+     }
+ }
+ 
++/// A bulk action must not discard a previously successful download's history.
++pub fn bulk_download_should_start(state: Option<&DownloadState>) -> bool {
++    matches!(state, None | Some(DownloadState::Failed(_)))
++}
++
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct ButtonLook {
+     pub symbol: &'static str,
+@@ -732,6 +739,32 @@ pub fn free_name(directory: &Path, file_name: &str) -> String {
+         .expect("the numbering never runs out")
+ }
+ 
++/// Choose distinct safe targets in selection order without creating files.
++/// PartFile still claims a free name at completion to handle filesystem races.
++pub fn bulk_targets<'a>(
++    directory: &Path,
++    names: impl IntoIterator<Item = &'a str>,
++) -> Vec<PathBuf> {
++    let mut reserved = std::collections::HashSet::new();
++    names
++        .into_iter()
++        .map(|name| {
++            let safe = safe_file_name(name);
++            let candidate = (0usize..)
++                .map(|number| numbered_name(&safe, number))
++                .find(|candidate| {
++                    // Be conservative even on case-sensitive filesystems. A dangling
++                    // symlink is taken too; PartFile will additionally protect the final claim.
++                    !reserved.contains(&candidate.to_lowercase())
++                        && std::fs::symlink_metadata(directory.join(candidate)).is_err()
++                })
++                .expect("the numbering never runs out");
++            reserved.insert(candidate.to_lowercase());
++            directory.join(candidate)
++        })
++        .collect()
++}
++
+ fn target_directory(path: &Path) -> &Path {
+     match path.parent() {
+         Some(parent) if !parent.as_os_str().is_empty() => parent,
+@@ -789,11 +822,18 @@ impl PartFile {
+     }
+ 
+     pub fn finish_from(self, source_url: Option<&str>) -> std::io::Result<PathBuf> {
+-        self.finish_with_mark(|path| mark_internet(path, source_url))
++        self.finish_with_mark(false, |path| mark_internet(path, source_url))
++    }
++
++    /// Bulk saves never replace anything, even when another process writes a
++    /// chosen name while the download is finishing.
++    pub fn finish_bulk_from(self, source_url: Option<&str>) -> std::io::Result<PathBuf> {
++        self.finish_with_mark(true, |path| mark_internet(path, source_url))
+     }
+ 
+     fn finish_with_mark(
+         mut self,
++        no_clobber: bool,
+         mark: impl FnOnce(&Path) -> std::io::Result<()>,
+     ) -> std::io::Result<PathBuf> {
+         self.file.flush()?;
+@@ -816,7 +856,8 @@ impl PartFile {
+         let target = extended_target.as_path();
+         #[cfg(not(windows))]
+         let target = self.target.as_path();
+-        if let Some(replacement) = &self.replacement
++        if !no_clobber
++            && let Some(replacement) = &self.replacement
+             && file_identity(target).as_ref() == Some(&replacement.identity)
+         {
+             // MoveFileEx cannot replace a file while another handle to it is open, so release the
+@@ -830,6 +871,18 @@ impl PartFile {
+         for number in 0usize.. {
+             let numbered = numbered_os_name(file_name, number);
+             let candidate = target.with_file_name(&numbered);
++            if no_clobber {
++                // Use the tempfile no-replace primitive instead of creating a
++                // placeholder and then doing an unconditional overwrite.
++                match self.file.persist_noclobber(&candidate) {
++                    Ok(_) => return Ok(self.target.with_file_name(numbered)),
++                    Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
++                        self.file = error.file;
++                        continue;
++                    }
++                    Err(error) => return Err(error.error),
++                }
++            }
+             // Close the claim file before persist: Windows cannot replace an open file.
+             match std::fs::OpenOptions::new()
+                 .write(true)
+@@ -913,6 +966,12 @@ pub fn write_demo_file(
+     part.finish()
+ }
+ 
++pub fn write_demo_bulk_file(target: &Path) -> std::io::Result<PathBuf> {
++    let mut part = PartFile::create_at(target, None)?;
++    part.write(DEMO_CONTENT)?;
++    part.finish_bulk_from(None)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -924,7 +983,7 @@ mod tests {
+         let mut part = PartFile::create_at(&target, None).unwrap();
+         part.write(b"download").unwrap();
+         let path = part
+-            .finish_with_mark(|_| {
++            .finish_with_mark(false, |_| {
+                 Err(std::io::Error::new(
+                     std::io::ErrorKind::Unsupported,
+                     "metadata unsupported",
+@@ -1315,6 +1374,72 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn bulk_selection_skips_saved_and_running_downloads() {
++        assert!(bulk_download_should_start(None));
++        assert!(bulk_download_should_start(Some(&DownloadState::Failed(
++            "offline".into()
++        ))));
++        assert!(!bulk_download_should_start(Some(&DownloadState::Saving(0))));
++        assert!(!bulk_download_should_start(Some(&DownloadState::Saved(
++            PathBuf::from("existing.txt")
++        ))));
++    }
++
++    #[test]
++    fn bulk_publication_preserves_preexisting_and_concurrent_targets() {
++        let directory = tempfile::tempdir().unwrap();
++        let target = directory.path().join("report.txt");
++        let mut first = PartFile::create_at(&target, None).unwrap();
++        let mut second = PartFile::create_at(&target, None).unwrap();
++        first.write(b"one").unwrap();
++        second.write(b"two").unwrap();
++        std::fs::write(&target, b"existing").unwrap();
++        let first_path = first.finish_bulk_from(None).unwrap();
++        let second_path = second.finish_bulk_from(None).unwrap();
++        assert_eq!(first_path, directory.path().join("report (1).txt"));
++        assert_eq!(second_path, directory.path().join("report (2).txt"));
++        assert_eq!(std::fs::read(&target).unwrap(), b"existing");
++        assert_eq!(std::fs::read(first_path).unwrap(), b"one");
++        assert_eq!(std::fs::read(second_path).unwrap(), b"two");
++        assert_eq!(part_files(directory.path()), 0);
++    }
++
++    #[test]
++    fn bulk_targets_are_distinct_safe_and_never_choose_existing_names() {
++        let directory = tempfile::tempdir().unwrap();
++        std::fs::write(directory.path().join("Report.pdf"), b"original").unwrap();
++        let paths = bulk_targets(
++            directory.path(),
++            [
++                "Report.pdf",
++                "Report.pdf",
++                "report (1).pdf",
++                "../bad.txt",
++                "CON",
++            ],
++        );
++        assert_eq!(paths[0], directory.path().join("Report (1).pdf"));
++        assert_eq!(paths[1], directory.path().join("Report (2).pdf"));
++        for path in &paths {
++            assert_eq!(path.parent(), Some(directory.path()));
++        }
++        assert_eq!(
++            paths
++                .iter()
++                .map(|path| path.file_name().unwrap().to_string_lossy().to_lowercase())
++                .collect::<std::collections::HashSet<_>>()
++                .len(),
++            paths.len()
++        );
++        assert_eq!(paths[4], directory.path().join("_CON"));
++        assert_eq!(
++            std::fs::read(directory.path().join("Report.pdf")).unwrap(),
++            b"original"
++        );
++        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
++    }
++
+     #[test]
+     fn part_file_is_renamed_on_finish() {
+         let directory = tempfile::tempdir().unwrap();
+diff --git a/crates/ui/conversation/src/views/conversation.rs b/crates/ui/conversation/src/views/conversation.rs
+index 4d61e72..decb8aa 100644
+--- a/crates/ui/conversation/src/views/conversation.rs
++++ b/crates/ui/conversation/src/views/conversation.rs
+@@ -875,6 +875,13 @@ impl ConversationView {
+         cx: &mut Context<Self>,
+     ) {
+         let key = DownloadKey::new(conversation_id, message_key, &card.open_url);
++        if self
++            .app
++            .update(cx, |state, cx| state.retry_bulk_download(&key, cx))
++            .is_some()
++        {
++            return;
++        }
+         let current = self.app.read(cx).downloads.state(&key).cloned();
+         match downloads::click_action(current.as_ref()) {
+             ClickAction::Ignore => {}
+diff --git a/crates/ui/conversation/src/views/conversation/shared.rs b/crates/ui/conversation/src/views/conversation/shared.rs
+index 1f2e27e..2b043e4 100644
+--- a/crates/ui/conversation/src/views/conversation/shared.rs
++++ b/crates/ui/conversation/src/views/conversation/shared.rs
+@@ -1,4 +1,4 @@
+-use std::collections::BTreeSet;
++use std::collections::{BTreeSet, HashSet};
+ use std::path::PathBuf;
+ use std::rc::Rc;
+ use std::time::Instant;
+@@ -19,7 +19,7 @@ use crate::channel_files::{
+     file_card, library_file, library_name_matches, shared_items, sorted_entries,
+     visible_library_indices,
+ };
+-use crate::downloads::DownloadKey;
++use crate::downloads::{self, DownloadKey, MAX_BULK_DOWNLOAD_FILES};
+ use crate::i18n::{tr, tr_with};
+ use crate::notice::short_error;
+ use crate::runtime;
+@@ -243,6 +243,38 @@ impl SharedState {
+         }
+     }
+ 
++    fn selected_files(&self, generation: u64) -> Option<Vec<DriveEntry>> {
++        if self.selected.is_empty() || self.selected.len() > MAX_BULK_DOWNLOAD_FILES {
++            return None;
++        }
++        let parent = self.path.as_ref()?.current();
++        let mut identities = HashSet::new();
++        let mut urls = HashSet::new();
++        let mut files = Vec::with_capacity(self.selected.len());
++        for index in self
++            .visible_indices()
++            .into_iter()
++            .filter(|index| self.selected.contains(index))
++        {
++            let entry = self.listed_entry(index, generation)?;
++            // This batch is files-only in the currently listed folder, not a
++            // recursive or cross-drive download. Fail rather than pick the wrong item.
++            if entry.is_folder()
++                || entry.drive_id != parent.drive_id
++                || entry.parent_item_id.as_deref() != Some(parent.item_id.as_str())
++                || entry.drive_id.is_empty()
++                || entry.id.is_empty()
++                || entry.web_url.trim().is_empty()
++                || !identities.insert((entry.drive_id.clone(), entry.id.clone()))
++                || !urls.insert(entry.web_url.clone())
++            {
++                return None;
++            }
++            files.push(entry.clone());
++        }
++        (files.len() == self.selected.len()).then_some(files)
++    }
++
+     fn selected_links(&self) -> Option<String> {
+         let Listing::Ready(entries) = &self.listing else {
+             return None;
+@@ -535,6 +567,10 @@ impl ConversationView {
+                         path: self.shared.path.as_ref(),
+                         listing: &self.shared.listing,
+                         selected: &self.shared.selected,
++                        can_download_selected: self
++                            .shared
++                            .selected_files(self.shared.generation)
++                            .is_some(),
+                         query: &self.shared.query,
+                         sort: self.shared.sort,
+                         search: self.shared.search.as_ref().map(|(input, _)| input),
+@@ -638,6 +674,9 @@ impl ConversationView {
+                     });
+                 }
+             }
++            SharedCommand::DownloadSelected(generation) => {
++                self.download_selected(generation, cx);
++            }
+             SharedCommand::Open(index, generation) => {
+                 let Some(entry) = self.library_entry(index, generation) else {
+                     return;
+@@ -747,6 +786,106 @@ impl ConversationView {
+         }
+     }
+ 
++    fn download_selected(&mut self, generation: u64, cx: &mut Context<Self>) {
++        if !self.current_library_generation(generation) {
++            return;
++        }
++        let Some(files) = self.shared.selected_files(generation) else {
++            self.show_notice(&tr("shared_tab.bulk_unavailable"), cx);
++            return;
++        };
++        let Some(conversation) = self.conversation_id() else {
++            return;
++        };
++        let (demo, ask) = {
++            let state = self.app.read(cx);
++            (state.mode.demo, downloads::load_ask_where(&state.store))
++        };
++        if !ask {
++            let directory = if demo {
++                downloads::demo_directory()
++            } else {
++                downloads::downloads_directory()
++            };
++            self.queue_selected_downloads(&conversation, generation, files, directory, cx);
++            return;
++        }
++        // One destination for the batch, never a sequence of Save As dialogs.
++        let receiver = cx.prompt_for_paths(PathPromptOptions {
++            files: false,
++            directories: true,
++            multiple: false,
++            prompt: Some(tr("shared_tab.bulk_destination").into()),
++        });
++        cx.spawn(async move |this, cx| {
++            let Ok(Ok(Some(mut paths))) = receiver.await else {
++                return;
++            };
++            if paths.len() != 1 {
++                return;
++            }
++            let directory = paths.remove(0);
++            this.update(cx, |this, cx| {
++                if directory.is_dir() {
++                    this.queue_selected_downloads(&conversation, generation, files, directory, cx);
++                }
++            })
++            .ok();
++        })
++        .detach();
++    }
++
++    fn queue_selected_downloads(
++        &mut self,
++        conversation: &str,
++        generation: u64,
++        files: Vec<DriveEntry>,
++        directory: PathBuf,
++        cx: &mut Context<Self>,
++    ) {
++        // A delayed directory picker may return after navigation/selection changed.
++        if self.conversation_id().as_deref() != Some(conversation)
++            || !self.current_library_generation(generation)
++            || self.shared.selected_files(generation).as_ref() != Some(&files)
++        {
++            self.app.update(cx, |state, cx| {
++                state.raise_notice(tr("shared_tab.item_changed"), None, cx)
++            });
++            return;
++        }
++        let targets =
++            downloads::bulk_targets(&directory, files.iter().map(|file| file.name.as_str()));
++        let count = files.len();
++        let started = self.app.update(cx, |state, cx| {
++            let mut started = 0;
++            for (file, target) in files.into_iter().zip(targets) {
++                let key = DownloadKey::new(conversation, LIBRARY_KEY, &file.web_url);
++                // Resolve each selected item afresh by drive/item identity, rather
++                // than relying on a previously cached preauthorized download URL.
++                let source = DownloadSource::Library(library_file(&file, None, Instant::now()));
++                if state.start_bulk_download(key, file_card(&file), source, target, cx) {
++                    started += 1;
++                }
++            }
++            state.raise_notice(
++                tr_with(
++                    "shared_tab.bulk_queued",
++                    &[
++                        ("count", &started.to_string()),
++                        ("total", &count.to_string()),
++                    ],
++                ),
++                None,
++                cx,
++            );
++            started
++        });
++        if started > 0 {
++            self.shared.selected.clear();
++        }
++        cx.notify();
++    }
++
+     fn toggle_shared_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+         if !self.shared_active() {
+             return;
+@@ -1579,6 +1718,75 @@ mod tests {
+         assert!(!state.return_from_changed_folder(&folder.folder()));
+     }
+ 
++    #[test]
++    fn bulk_selection_requires_exact_current_file_identities_and_generation() {
++        let mut demo = DemoLibrary::default();
++        let root = demo.root("channel", "General");
++        let mut state = library();
++        state.path = Some(super::LibraryPath::new(super::Crumb {
++            name: root.name.clone(),
++            folder: root.folder(),
++            web_url: root.web_url.clone(),
++        }));
++        state.select_all_files(true);
++        let generation = state.generation;
++        let selected = state.selected_files(generation).unwrap();
++        assert!(selected.len() > 1);
++        assert!(
++            selected.iter().all(|entry| !entry.is_folder()
++                && entry.parent_item_id.as_deref() == Some(root.id.as_str()))
++        );
++        state.set_sort(super::LibrarySort {
++            descending: true,
++            ..Default::default()
++        });
++        assert!(state.selected_files(generation).is_none());
++        let reordered = state.selected_files(state.generation).unwrap();
++        let ids = |files: &[DriveEntry]| {
++            files
++                .iter()
++                .map(|entry| entry.id.clone())
++                .collect::<std::collections::BTreeSet<_>>()
++        };
++        assert_eq!(ids(&selected), ids(&reordered));
++        state.set_query("not-in-demo".into());
++        assert!(state.selected_files(state.generation).is_none());
++    }
++
++    #[test]
++    fn bulk_selection_refuses_folder_and_cross_drive_or_duplicate_identity() {
++        let mut demo = DemoLibrary::default();
++        let root = demo.root("channel", "General");
++        let mut state = library();
++        state.path = Some(super::LibraryPath::new(super::Crumb {
++            name: root.name.clone(),
++            folder: root.folder(),
++            web_url: root.web_url.clone(),
++        }));
++        let Listing::Ready(entries) = &mut state.listing else {
++            unreachable!()
++        };
++        let folder = entries.iter().position(DriveEntry::is_folder).unwrap();
++        state.selected.insert(folder);
++        assert!(state.selected_files(state.generation).is_none());
++        state.selected.clear();
++        let Listing::Ready(entries) = &mut state.listing else {
++            unreachable!()
++        };
++        let first = entries.iter().position(|entry| !entry.is_folder()).unwrap();
++        entries[first].drive_id = "different-drive".into();
++        state.selected.insert(first);
++        assert!(state.selected_files(state.generation).is_none());
++        let Listing::Ready(entries) = &mut state.listing else {
++            unreachable!()
++        };
++        entries[first].drive_id = root.drive_id.clone();
++        let duplicate = entries[first].clone();
++        entries.push(duplicate);
++        state.selected.insert(entries.len() - 1);
++        assert!(state.selected_files(state.generation).is_none());
++    }
++
+     #[test]
+     fn library_read_actions_cannot_target_a_new_listing_using_a_stale_row_index() {
+         let mut state = library();
+diff --git a/crates/ui/conversation/src/views/shared_tab.rs b/crates/ui/conversation/src/views/shared_tab.rs
+index 3e80485..f54d350 100644
+--- a/crates/ui/conversation/src/views/shared_tab.rs
++++ b/crates/ui/conversation/src/views/shared_tab.rs
+@@ -24,7 +24,7 @@ use crate::channel_files::{
+     LibraryPath, LibrarySort, LibrarySortField, MessageFilter, SharedContent, SharedItem,
+     grouped_items, size_label, visible_library_indices,
+ };
+-use crate::downloads::{DownloadState, percent_label};
++use crate::downloads::{DownloadState, MAX_BULK_DOWNLOAD_FILES, percent_label};
+ use crate::i18n::{tr, tr_with};
+ use crate::theme;
+ 
+@@ -59,6 +59,7 @@ pub enum SharedCommand {
+     SelectFile(usize, bool, u64),
+     SelectAllFiles(bool, u64),
+     CopySelectedLinks(u64),
++    DownloadSelected(u64),
+     Retry,
+     ToggleNewFolder,
+     Upload,
+@@ -79,6 +80,7 @@ pub struct LibraryView<'a> {
+     pub path: Option<&'a LibraryPath>,
+     pub listing: &'a Listing,
+     pub selected: &'a BTreeSet<usize>,
++    pub can_download_selected: bool,
+     pub query: &'a str,
+     pub sort: LibrarySort,
+     pub search: Option<&'a Entity<InputState>>,
+@@ -729,6 +731,7 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
+     let toolbar = view.path.map(|path| {
+         if !view.selected.is_empty() {
+             let copy = run.clone();
++            let download = run.clone();
+             let generation = view.generation;
+             let can_copy = view.selected.iter().all(|&index| {
+                 entries
+@@ -751,6 +754,31 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
+                             copy(SharedCommand::CopySelectedLinks(generation), window, cx)
+                         }),
+                 )
++                .child(
++                    Button::new("library-download-selected")
++                        .ghost()
++                        .compact()
++                        .icon(IconName::Download)
++                        .label(tr_with(
++                            "shared_tab.bulk_download",
++                            &[("count", &view.selected.len().to_string())],
++                        ))
++                        .tooltip(if view.selected.len() > MAX_BULK_DOWNLOAD_FILES {
++                            tr_with(
++                                "shared_tab.bulk_limit",
++                                &[("count", &MAX_BULK_DOWNLOAD_FILES.to_string())],
++                            )
++                        } else if !view.can_download_selected {
++                            tr("shared_tab.bulk_unavailable")
++                        } else {
++                            tr("shared_tab.bulk_download_hint")
++                        })
++                        .disabled(!view.can_download_selected)
++                        .tab_stop(true)
++                        .on_click(move |_, window, cx| {
++                            download(SharedCommand::DownloadSelected(generation), window, cx)
++                        }),
++                )
+                 .child(tool_button(
+                     "library-clear",
+                     tr("common.cancel"),
+diff --git a/crates/ui/sidebar/src/views/downloads_dialog.rs b/crates/ui/sidebar/src/views/downloads_dialog.rs
+index 2a95dc2..ae06cec 100644
+--- a/crates/ui/sidebar/src/views/downloads_dialog.rs
++++ b/crates/ui/sidebar/src/views/downloads_dialog.rs
+@@ -205,6 +205,13 @@ impl DownloadsDialog {
+     }
+ 
+     fn retry(&mut self, key: DownloadKey, cx: &mut Context<Self>) {
++        if self
++            .app
++            .update(cx, |state, cx| state.retry_bulk_download(&key, cx))
++            .is_some()
++        {
++            return;
++        }
+         let Some(request) = self.app.read(cx).download_request(&key) else {
+             return;
+         };
+diff --git a/crates/ui/state/src/download_actions.rs b/crates/ui/state/src/download_actions.rs
+index a0a4d01..d85b97c 100644
+--- a/crates/ui/state/src/download_actions.rs
++++ b/crates/ui/state/src/download_actions.rs
+@@ -1,4 +1,5 @@
+ use std::path::{Path, PathBuf};
++use std::sync::{Arc, OnceLock, Weak};
+ use std::time::Duration;
+ 
+ use crate::channel_files::DownloadSource;
+@@ -20,11 +21,51 @@ const DOWNLOADS_META_KEY: &str = "downloads_history";
+ const DEMO_DOWNLOAD_STEPS: u8 = 10;
+ const DEMO_DOWNLOAD_STEP: Duration = Duration::from_millis(100);
+ 
++const BULK_DOWNLOAD_CONCURRENCY: usize = 3;
++static BULK_DOWNLOAD_PERMITS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
++
++async fn bulk_download_permit(bulk: bool) -> Option<tokio::sync::OwnedSemaphorePermit> {
++    if !bulk {
++        return None;
++    }
++    Some(
++        BULK_DOWNLOAD_PERMITS
++            .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(BULK_DOWNLOAD_CONCURRENCY)))
++            .clone()
++            .acquire_owned()
++            .await
++            .expect("private bulk download semaphore is never closed"),
++    )
++}
++
+ /// What a file download was started from, so it can run again after a failure.
+ #[derive(Debug, Clone)]
+ pub struct DownloadRequest {
+     pub card: FileCard,
+     pub source: DownloadSource,
++    bulk_retry: Option<BulkRetry>,
++}
++
++#[derive(Debug, Clone)]
++struct BulkRetry {
++    target: PathBuf,
++    engine: Option<Weak<Engine>>,
++    demo: bool,
++}
++
++impl BulkRetry {
++    fn same_session(&self, demo: bool, engine: Option<&Arc<Engine>>) -> bool {
++        if self.demo {
++            return demo;
++        }
++        !demo
++            && self
++                .engine
++                .as_ref()
++                .and_then(Weak::upgrade)
++                .zip(engine)
++                .is_some_and(|(previous, current)| Arc::ptr_eq(&previous, current))
++    }
+ }
+ 
+ enum DownloadEvent {
+@@ -43,6 +84,7 @@ async fn save_file(
+     target: &Path,
+     source: &DownloadSource,
+     replacement: Option<Replacement>,
++    bulk: bool,
+     events: &UnboundedSender<DownloadEvent>,
+ ) -> Result<PathBuf, String> {
+     let mut part = PartFile::create_at(target, replacement).map_err(|error| short_error(&error))?;
+@@ -55,8 +97,12 @@ async fn save_file(
+         DownloadSource::Library(file) => engine.download_library_file(file, write, progress).await,
+     }
+     .map_err(|error| short_error(&error))?;
+-    part.finish_from(Some(&card.open_url))
+-        .map_err(|error| short_error(&error))
++    let saved = if bulk {
++        part.finish_bulk_from(Some(&card.open_url))
++    } else {
++        part.finish_from(Some(&card.open_url))
++    };
++    saved.map_err(|error| short_error(&error))
+ }
+ 
+ async fn save_personal_file(
+@@ -128,6 +174,59 @@ impl AppState {
+         target: PathBuf,
+         replace: bool,
+         cx: &mut Context<Self>,
++    ) -> bool {
++        if let Some(started) = self.retry_bulk_download(&key, cx) {
++            return started;
++        }
++        self.start_download_inner(key, card, source, target, replace, false, cx)
++    }
++
++    /// Retry a failed batch item in its original directory under the same
++    /// no-replace and concurrency policy. None means it was not a bulk retry.
++    pub fn retry_bulk_download(
++        &mut self,
++        key: &DownloadKey,
++        cx: &mut Context<Self>,
++    ) -> Option<bool> {
++        if !matches!(
++            self.downloads.state(key),
++            Some(downloads::DownloadState::Failed(_))
++        ) {
++            return None;
++        }
++        let request = self.download_request(key)?;
++        let retry = request.bulk_retry?;
++        if !retry.same_session(self.mode.demo, self.engine.as_ref()) {
++            self.raise_notice(tr("shared_tab.bulk_retry_session"), None, cx);
++            return Some(false);
++        }
++        Some(self.start_bulk_download(key.clone(), request.card, request.source, retry.target, cx))
++    }
++
++    /// The batch chooses its directory once and never requests replacement.
++    pub fn start_bulk_download(
++        &mut self,
++        key: DownloadKey,
++        card: FileCard,
++        source: DownloadSource,
++        target: PathBuf,
++        cx: &mut Context<Self>,
++    ) -> bool {
++        if !downloads::bulk_download_should_start(self.downloads.state(&key)) {
++            return false;
++        }
++        self.start_download_inner(key, card, source, target, false, true, cx)
++    }
++
++    fn start_download_inner(
++        &mut self,
++        key: DownloadKey,
++        card: FileCard,
++        source: DownloadSource,
++        target: PathBuf,
++        replace: bool,
++        bulk: bool,
++        cx: &mut Context<Self>,
+     ) -> bool {
+         let source_title = selection_for(&self.sidebar, &key.conversation_id)
+             .map(|selection| selection_title(&self.sidebar, &selection))
+@@ -147,6 +246,11 @@ impl AppState {
+             DownloadRequest {
+                 card: card.clone(),
+                 source: source.clone(),
++                bulk_retry: bulk.then(|| BulkRetry {
++                    target: target.clone(),
++                    engine: self.engine.as_ref().map(Arc::downgrade),
++                    demo: self.mode.demo,
++                }),
+             },
+         );
+         self.notify_downloads(cx);
+@@ -155,6 +259,7 @@ impl AppState {
+         let personal_session = self.personal_session.clone();
+         if demo {
+             cx.spawn(async move |this, cx| {
++                let _permit = bulk_download_permit(bulk).await;
+                 for step in 1..=DEMO_DOWNLOAD_STEPS {
+                     cx.background_executor().timer(DEMO_DOWNLOAD_STEP).await;
+                     let percent = (u32::from(step) * 100 / u32::from(DEMO_DOWNLOAD_STEPS)) as u8;
+@@ -167,8 +272,12 @@ impl AppState {
+                         return;
+                     }
+                 }
+-                let outcome = downloads::write_demo_file(&target, replacement)
+-                    .map_err(|error| short_error(&error));
++                let outcome = if bulk {
++                    downloads::write_demo_bulk_file(&target)
++                } else {
++                    downloads::write_demo_file(&target, replacement)
++                }
++                .map_err(|error| short_error(&error));
+                 this.update(cx, |state, cx| state.finish_download(&key, outcome, cx))
+                     .ok();
+             })
+@@ -185,9 +294,10 @@ impl AppState {
+         };
+         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<DownloadEvent>();
+         drop(runtime::spawn(async move {
++            let _permit = bulk_download_permit(bulk).await;
+             let outcome = match backend {
+                 DownloadBackend::Work(engine) => {
+-                    save_file(&engine, &card, &target, &source, replacement, &sender).await
++                    save_file(&engine, &card, &target, &source, replacement, bulk, &sender).await
+                 }
+                 DownloadBackend::Personal(session) => {
+                     save_personal_file(&session, &card, &target, &source, replacement, &sender)
+@@ -379,6 +489,26 @@ impl AppState {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn bulk_retry_is_bound_to_original_mode_and_destination() {
++        let target = PathBuf::from("/tmp/chosen/report.pdf");
++        let retry = BulkRetry {
++            target: target.clone(),
++            engine: None,
++            demo: true,
++        };
++        assert_eq!(retry.target, target);
++        assert!(retry.same_session(true, None));
++        assert!(!retry.same_session(false, None));
++        let disconnected = BulkRetry {
++            target,
++            engine: None,
++            demo: false,
++        };
++        assert!(!disconnected.same_session(false, None));
++        assert!(!disconnected.same_session(true, None));
++    }
++
+     #[test]
+     fn missing_history_loads_empty_and_remains_writable() {
+         let store = store::Store::open_in_memory().unwrap();
