@@ -27,6 +27,7 @@ pub struct CopyMonitor {
     client: reqwest::Client,
     url: String,
     session_key: (u64, u64),
+    initial_retry_after: Option<Duration>,
 }
 
 /// An individual monitor response. It is not proof of completion; Graph must
@@ -82,11 +83,19 @@ fn location(headers: &HeaderMap) -> Option<&str> {
 fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     let retry_values = headers.get_all(RETRY_AFTER);
     let mut values = retry_values.iter();
-    let seconds = values.next()?.to_str().ok()?.parse::<u64>().ok()?;
+    let value = values.next()?;
+    // Unknown/date/duplicate values are deliberately too long to poll, not
+    // absent. An unsupported backoff must not cause an early request.
     if values.next().is_some() {
-        return None;
+        return Some(Duration::MAX);
     }
-    Some(Duration::from_secs(seconds))
+    Some(
+        value
+            .to_str()
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .map_or(Duration::MAX, Duration::from_secs),
+    )
 }
 
 fn copy_request(drive: &str, source: &str, destination: &str, name: &str) -> (String, Value) {
@@ -148,10 +157,17 @@ async fn submit_to(
         client,
         url,
         session_key: key,
+        initial_retry_after: retry_after(response.headers()),
     })
 }
 
 impl CopyMonitor {
+    /// Backoff from the submission's own HTTP header, before the first poll.
+    /// Unsupported or ambiguous values signal an unbounded wait.
+    pub fn initial_retry_after(&self) -> Option<Duration> {
+        self.initial_retry_after
+    }
+
     /// Exactly one anonymous monitor read. Caller owns the overall deadline
     /// and poll limit. Stopping observation does not stop the server-side copy.
     pub async fn poll(&self, session: &Session, stopped: &AtomicBool) -> Option<CopyMonitorReport> {
@@ -266,6 +282,21 @@ mod tests {
     }
 
     #[test]
+    fn strict_copy_ambiguous_retry_after_cannot_trigger_early_poll() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(retry_after(&headers), None);
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("12"));
+        assert_eq!(retry_after(&headers), Some(Duration::from_secs(12)));
+        headers.append(RETRY_AFTER, HeaderValue::from_static("1"));
+        assert_eq!(retry_after(&headers), Some(Duration::MAX));
+        headers.insert(
+            RETRY_AFTER,
+            HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT"),
+        );
+        assert_eq!(retry_after(&headers), Some(Duration::MAX));
+    }
+
+    #[test]
     fn strict_copy_request_pins_name_and_fail_on_conflict() {
         let (url, body) = copy_request("b!drive", "source", "dest", "Rapport 2026.docx");
         assert_eq!(
@@ -292,7 +323,7 @@ mod tests {
     async fn strict_copy_uses_actual_location_not_body() {
         let (url, request) = fixture(response(
             "202 Accepted",
-            &format!("Location: {MONITOR}\r\n"),
+            &format!("Location: {MONITOR}\r\nRetry-After: 3\r\n"),
             r#"{"location":"https://attacker.invalid/monitor"}"#,
         ))
         .await;
@@ -309,6 +340,7 @@ mod tests {
             panic!("expected actual header")
         };
         assert_eq!(monitor.url, MONITOR);
+        assert_eq!(monitor.initial_retry_after(), Some(Duration::from_secs(3)));
         assert!(
             request
                 .await
@@ -403,6 +435,7 @@ mod tests {
             client: client().unwrap(),
             url: MONITOR.into(),
             session_key: session.cache_key(),
+            initial_retry_after: None,
         };
         let stopped = AtomicBool::new(false);
         assert!(monitor.poll(&other, &stopped).await.is_none());

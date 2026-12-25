@@ -1,8 +1,11 @@
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use serde_json::Value;
-use session::Scope;
 use session::trusted_url::{sharepoint_copy_monitor_url, sharepoint_copy_origin};
+use session::{CopyMonitorReport, CopySubmission, Scope};
+use tokio::time::{Instant, sleep, timeout_at};
 
 use super::{DriveEntry, same_library_version};
 use crate::client::Graph;
@@ -11,8 +14,8 @@ use crate::files::{DriveFolder, FILES_SCOPE};
 use crate::urls;
 
 /// Read-only preparation for a copy to an immediate child folder in the same
-/// library. No request in this module creates, moves, overwrites or deletes an
-/// item. A fresh source eTag is not a server-side snapshot of the copied version.
+/// library. A fresh source eTag is not a server-side snapshot of the copied
+/// version; the copy uses the latest version at the service's execution time.
 pub struct LibraryCopyPreparation {
     source_id: String,
     parent: DriveFolder,
@@ -31,6 +34,102 @@ pub enum LibraryCopyProgress {
     Conflict,
     Failed,
     Unconfirmed,
+}
+
+/// Result of a single copy attempt. None of the unsuccessful outcomes is a
+/// promise that the server left the destination untouched after submission.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LibraryCopyOutcome {
+    NotSubmitted,
+    Unconfirmed,
+    ServiceConflict,
+    ServiceFailed,
+    Verified(String),
+}
+
+const COPY_DEADLINE: Duration = Duration::from_secs(60);
+const COPY_POLL_LIMIT: usize = 20;
+const COPY_MIN_POLL_DELAY: Duration = Duration::from_secs(1);
+const COPY_DEFAULT_POLL_DELAY: Duration = Duration::from_secs(2);
+const COPY_MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy)]
+struct PollLimits {
+    count: usize,
+    minimum: Duration,
+    default: Duration,
+    max_retry_after: Duration,
+}
+
+const POLL_LIMITS: PollLimits = PollLimits {
+    count: COPY_POLL_LIMIT,
+    minimum: COPY_MIN_POLL_DELAY,
+    default: COPY_DEFAULT_POLL_DELAY,
+    max_retry_after: COPY_MAX_RETRY_AFTER,
+};
+
+/// Poll only the handle obtained from this operation's real response header.
+/// A terminal report still needs a distinct, exact, fresh Graph item read.
+/// No recovery by destination name, no cleanup and no repeating the POST.
+async fn observe_copy<P, PF, V, VF>(
+    preparation: &LibraryCopyPreparation,
+    deadline: Instant,
+    limits: PollLimits,
+    current: impl Fn() -> bool,
+    initial_retry_after: Option<Duration>,
+    mut poll: P,
+    mut verify: V,
+) -> LibraryCopyOutcome
+where
+    P: FnMut() -> PF,
+    PF: Future<Output = Option<CopyMonitorReport>>,
+    V: FnMut(String) -> VF,
+    VF: Future<Output = bool>,
+{
+    let mut next_delay = initial_retry_after;
+    for attempt in 0..limits.count {
+        if !current() || Instant::now() >= deadline {
+            return LibraryCopyOutcome::Unconfirmed;
+        }
+        let delay = next_delay.unwrap_or(limits.default).max(limits.minimum);
+        if delay > limits.max_retry_after
+            || deadline.saturating_duration_since(Instant::now()) <= delay
+        {
+            break;
+        }
+        sleep(delay).await;
+        if !current() || Instant::now() >= deadline {
+            break;
+        }
+        let Ok(Some(report)) = timeout_at(deadline, poll()).await else {
+            return LibraryCopyOutcome::Unconfirmed;
+        };
+        if !current() || Instant::now() >= deadline {
+            return LibraryCopyOutcome::Unconfirmed;
+        }
+        match preparation.classify_monitor(report.status, &report.body) {
+            LibraryCopyProgress::Pending => {
+                if attempt + 1 == limits.count {
+                    break;
+                }
+                // Do not accelerate a server-requested long backoff.
+                // The next loop checks it against both limits and deadline.
+                next_delay = report.retry_after;
+            }
+            LibraryCopyProgress::VerifyItem(id) => {
+                let verified = matches!(timeout_at(deadline, verify(id.clone())).await, Ok(true));
+                return if verified && current() && Instant::now() < deadline {
+                    LibraryCopyOutcome::Verified(id)
+                } else {
+                    LibraryCopyOutcome::Unconfirmed
+                };
+            }
+            LibraryCopyProgress::Conflict => return LibraryCopyOutcome::ServiceConflict,
+            LibraryCopyProgress::Failed => return LibraryCopyOutcome::ServiceFailed,
+            LibraryCopyProgress::Unconfirmed => break,
+        }
+    }
+    LibraryCopyOutcome::Unconfirmed
 }
 
 fn path_id(id: &str) -> bool {
@@ -189,7 +288,11 @@ impl Graph {
         if !candidate_children(parent, source, destination) {
             return Err(Error::LibraryItemChanged);
         }
-        let stopped = || cancelled.load(Ordering::Acquire);
+        let session = self.session();
+        let key = session.cache_key();
+        let stopped = || {
+            cancelled.load(Ordering::Acquire) || session.is_revoked() || session.cache_key() != key
+        };
         if stopped() {
             return Ok(None);
         }
@@ -208,6 +311,83 @@ impl Graph {
         }
         LibraryCopyPreparation::from_fresh(parent, source, destination, source_raw, destination_raw)
             .map(Some)
+    }
+
+    /// One conservative library-file copy attempt. No UI/Remote caller is
+    /// enabled yet. The future caller must obtain explicit confirmation and
+    /// exclude conflicting mutations in the active library; the destination
+    /// inherits its own permissions and only the latest source version is copied.
+    /// Stopping observation after dispatch is not a remote cancellation.
+    pub async fn copy_library_file_once(
+        &self,
+        parent: &DriveFolder,
+        source: &DriveEntry,
+        destination: &DriveEntry,
+        cancelled: &AtomicBool,
+    ) -> Result<LibraryCopyOutcome> {
+        let session = self.session();
+        let key = session.cache_key();
+        let current = || {
+            !cancelled.load(Ordering::Acquire)
+                && !session.is_revoked()
+                && session.cache_key() == key
+        };
+        if !current() || !session.is_native() {
+            return Ok(LibraryCopyOutcome::NotSubmitted);
+        }
+        // One absolute deadline includes preflight, token/queue wait,
+        // submission, polling and independent result verification.
+        let deadline = Instant::now() + COPY_DEADLINE;
+        let Ok(preflight) = timeout_at(
+            deadline,
+            self.prepare_library_copy(parent, source, destination, cancelled),
+        )
+        .await
+        else {
+            return Ok(LibraryCopyOutcome::NotSubmitted);
+        };
+        let Some(preparation) = preflight? else {
+            return Ok(LibraryCopyOutcome::NotSubmitted);
+        };
+        if !current() || Instant::now() >= deadline {
+            return Ok(LibraryCopyOutcome::NotSubmitted);
+        }
+        let submitted = timeout_at(
+            deadline,
+            session.submit_library_copy_once(
+                key,
+                &preparation.parent.drive_id,
+                &preparation.source_id,
+                &preparation.destination.item_id,
+                &preparation.name,
+                &preparation.origin,
+                cancelled,
+            ),
+        )
+        .await;
+        let monitor = match submitted {
+            Ok(CopySubmission::NotSubmitted) => return Ok(LibraryCopyOutcome::NotSubmitted),
+            Ok(CopySubmission::Accepted(monitor)) => monitor,
+            // A timed-out submit could have dispatched. Never label it as
+            // safe to repeat and never cancel/delete anything remotely.
+            _ => return Ok(LibraryCopyOutcome::Unconfirmed),
+        };
+        let monitor = &monitor;
+        let preparation = &preparation;
+        Ok(observe_copy(
+            preparation,
+            deadline,
+            POLL_LIMITS,
+            current,
+            monitor.initial_retry_after(),
+            || monitor.poll(session, cancelled),
+            |id| async move {
+                self.verify_library_copy_result(preparation, &id)
+                    .await
+                    .unwrap_or(false)
+            },
+        )
+        .await)
     }
 
     /// Independently verify the resource ID from a completed report obtained
@@ -417,6 +597,210 @@ mod tests {
             assert!(!prep.verifies_result("new-id", wrong), "{field}");
         }
     }
+    fn prepared() -> LibraryCopyPreparation {
+        let (parent, source, dest, s, d) = fixture();
+        LibraryCopyPreparation::from_fresh(&parent, &source, &dest, s, d).unwrap()
+    }
+
+    fn instant_limits(count: usize) -> PollLimits {
+        PollLimits {
+            count,
+            minimum: Duration::ZERO,
+            default: Duration::ZERO,
+            max_retry_after: Duration::from_secs(10),
+        }
+    }
+
+    fn report(status: u16, body: Value) -> Option<CopyMonitorReport> {
+        Some(CopyMonitorReport {
+            status,
+            body,
+            retry_after: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn library_copy_observation_requires_independent_verified_item() {
+        use std::{cell::RefCell, collections::VecDeque, future::ready};
+        let prep = prepared();
+        let responses = RefCell::new(VecDeque::from([
+            report(
+                202,
+                json!({"status":"inProgress", "percentageComplete":100}),
+            ),
+            report(
+                202,
+                json!({"status":"completed", "resourceId":"new-id",
+                "resourceLocation":"https://bad.invalid/never"}),
+            ),
+        ]));
+        let ids = RefCell::new(Vec::new());
+        let outcome = observe_copy(
+            &prep,
+            Instant::now() + Duration::from_secs(1),
+            instant_limits(3),
+            || true,
+            None,
+            || ready(responses.borrow_mut().pop_front().unwrap()),
+            |id| {
+                ids.borrow_mut().push(id);
+                ready(true)
+            },
+        )
+        .await;
+        assert_eq!(outcome, LibraryCopyOutcome::Verified("new-id".into()));
+        assert_eq!(&*ids.borrow(), &["new-id"]);
+        assert!(responses.borrow().is_empty());
+
+        for verified in [false, true] {
+            let current = AtomicBool::new(true);
+            let result = observe_copy(
+                &prep,
+                Instant::now() + Duration::from_secs(1),
+                instant_limits(1),
+                || current.load(Ordering::Acquire),
+                None,
+                || {
+                    ready(report(
+                        200,
+                        json!({"status":"completed", "resourceId":"new-id"}),
+                    ))
+                },
+                |_| {
+                    current.store(false, Ordering::Release);
+                    ready(verified)
+                },
+            )
+            .await;
+            assert_eq!(result, LibraryCopyOutcome::Unconfirmed);
+        }
+    }
+
+    #[tokio::test]
+    async fn library_copy_observation_bounds_polls_deadline_and_retry_after() {
+        use std::{
+            cell::Cell,
+            future::{pending, ready},
+        };
+        let prep = prepared();
+        let count = Cell::new(0);
+        let outcome = observe_copy(
+            &prep,
+            Instant::now() + Duration::from_secs(1),
+            instant_limits(3),
+            || true,
+            None,
+            || {
+                count.set(count.get() + 1);
+                ready(report(202, json!({"status":"inProgress"})))
+            },
+            |_| ready(false),
+        )
+        .await;
+        assert_eq!(outcome, LibraryCopyOutcome::Unconfirmed);
+        assert_eq!(count.get(), 3);
+        count.set(0);
+        let outcome = observe_copy(
+            &prep,
+            Instant::now() + Duration::from_secs(1),
+            instant_limits(20),
+            || true,
+            None,
+            || {
+                count.set(count.get() + 1);
+                ready(Some(CopyMonitorReport {
+                    status: 202,
+                    body: json!({"status":"inProgress"}),
+                    retry_after: Some(Duration::from_secs(40)),
+                }))
+            },
+            |_| ready(false),
+        )
+        .await;
+        assert_eq!(outcome, LibraryCopyOutcome::Unconfirmed);
+        assert_eq!(count.get(), 1);
+        let outcome = observe_copy(
+            &prep,
+            Instant::now() + Duration::from_secs(1),
+            instant_limits(20),
+            || true,
+            Some(Duration::MAX),
+            || -> std::future::Ready<Option<CopyMonitorReport>> { panic!("no early first poll") },
+            |_| ready(false),
+        )
+        .await;
+        assert_eq!(outcome, LibraryCopyOutcome::Unconfirmed);
+        let outcome = observe_copy(
+            &prep,
+            Instant::now() + Duration::from_millis(10),
+            instant_limits(20),
+            || true,
+            None,
+            || pending::<Option<CopyMonitorReport>>(),
+            |_| ready(false),
+        )
+        .await;
+        assert_eq!(outcome, LibraryCopyOutcome::Unconfirmed);
+    }
+
+    #[tokio::test]
+    async fn library_copy_observation_does_not_verify_unknown_or_stopped_reports() {
+        use std::future::ready;
+        let prep = prepared();
+        for (status, body, expected) in [
+            (
+                303,
+                json!({"status":"completed","resourceId":"new-id"}),
+                LibraryCopyOutcome::Unconfirmed,
+            ),
+            (
+                202,
+                json!({"status":"completed","resourceId":"source"}),
+                LibraryCopyOutcome::Unconfirmed,
+            ),
+            (
+                200,
+                json!({"status":"failed","error":{"code":"nameAlreadyExists"}}),
+                LibraryCopyOutcome::ServiceConflict,
+            ),
+            (
+                200,
+                json!({"status":"failed","error":{"message":"secret"}}),
+                LibraryCopyOutcome::ServiceFailed,
+            ),
+        ] {
+            let result = observe_copy(
+                &prep,
+                Instant::now() + Duration::from_secs(1),
+                instant_limits(2),
+                || true,
+                None,
+                || ready(report(status, body.clone())),
+                |_| -> std::future::Ready<bool> { panic!("no independent item read") },
+            )
+            .await;
+            assert_eq!(result, expected);
+        }
+        let current = AtomicBool::new(true);
+        let result = observe_copy(
+            &prep,
+            Instant::now() + Duration::from_secs(1),
+            instant_limits(2),
+            || current.load(Ordering::Acquire),
+            None,
+            || {
+                current.store(false, Ordering::Release);
+                ready(report(
+                    200,
+                    json!({"status":"completed","resourceId":"new-id"}),
+                ))
+            },
+            |_| -> std::future::Ready<bool> { panic!("stopped after monitor") },
+        )
+        .await;
+        assert_eq!(result, LibraryCopyOutcome::Unconfirmed);
+    }
+
     struct ReadTab(session::TabControl);
     impl session::Transport for ReadTab {
         fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
@@ -493,6 +877,138 @@ mod tests {
             .await
             .expect("copy preflight timed out");
             assert_eq!(result.unwrap().is_none(), cancel_after_source);
+            assert!(matches!(
+                tab.commands.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ));
+        }
+    }
+    #[tokio::test]
+    async fn library_copy_preflight_stale_session_stops_before_destination() {
+        let (parent, source, dest, s, _) = fixture();
+        let cancelled = AtomicBool::new(false);
+        let mut tab = session::TabChannel::new(false);
+        let session = session::Session::with_transport(
+            std::sync::Arc::new(ReadTab(tab.control.clone())),
+            session::SessionConfig {
+                native_http: false,
+                apps: &[session::App::Teams],
+                ..session::SessionConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let graph = Graph::new(session.clone());
+        // The write orchestration has no page fallback at all.
+        assert_eq!(
+            graph
+                .copy_library_file_once(&parent, &source, &dest, &cancelled)
+                .await
+                .unwrap(),
+            LibraryCopyOutcome::NotSubmitted
+        );
+        assert!(matches!(
+            tab.commands.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        let serve = async {
+            let mut command = tab.commands.recv().await.expect("source read");
+            assert!(command.begin_dispatch());
+            session.end_token_cooldowns();
+            command.respond(Ok(json!({
+                "result": {"value": {"results": [{"status": 200, "body": s}]}}
+            })));
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                graph.prepare_library_copy(&parent, &source, &dest, &cancelled),
+                serve
+            )
+        })
+        .await
+        .unwrap();
+        assert!(result.unwrap().is_none());
+        assert!(matches!(
+            tab.commands.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn library_copy_observation_verifies_exact_graph_id_not_resource_location() {
+        use std::future::ready;
+        for exact in [true, false] {
+            let (parent, source, dest, s, d) = fixture();
+            let preparation =
+                LibraryCopyPreparation::from_fresh(&parent, &source, &dest, s.clone(), d).unwrap();
+            let mut item = s;
+            item["id"] = json!("new-id");
+            item["parentReference"]["id"] = json!(if exact { "folder" } else { "other" });
+            item["webUrl"] =
+                json!("https://contoso.sharepoint.com/sites/Team/Library/Archive/Report.docx");
+            let mut tab = session::TabChannel::new(false);
+            let session = session::Session::with_transport(
+                std::sync::Arc::new(ReadTab(tab.control.clone())),
+                session::SessionConfig {
+                    native_http: false,
+                    apps: &[session::App::Teams],
+                    ..session::SessionConfig::default()
+                },
+            )
+            .await
+            .unwrap();
+            let graph = Graph::new(session);
+            let serve = async {
+                let mut command = tab.commands.recv().await.expect("one independent GET");
+                let expression = command.params["expression"].as_str().unwrap();
+                let offset = expression.rfind(")({").unwrap() + 2;
+                let payload: Value =
+                    serde_json::from_str(&expression[offset..expression.len() - 1]).unwrap();
+                let requests = payload["requests"].as_array().unwrap();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0]["method"], "GET");
+                assert_eq!(requests[0]["url"], urls::drive_item("b!drive", "new-id"));
+                assert_eq!(requests[0]["anonymous"], false);
+                assert!(command.begin_dispatch());
+                command.respond(Ok(json!({
+                    "result": {"value": {"results": [{"status": 200, "body": item}]}}
+                })));
+            };
+            let graph_ref = &graph;
+            let prep_ref = &preparation;
+            let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    observe_copy(
+                        prep_ref,
+                        Instant::now() + Duration::from_secs(4),
+                        instant_limits(1),
+                        || true,
+                        None,
+                        || ready(report(
+                            202,
+                            json!({"status":"completed","resourceId":"new-id",
+                            "resourceLocation":"https://bad.invalid/wrong"})
+                        )),
+                        |id| async move {
+                            graph_ref
+                                .verify_library_copy_result(prep_ref, &id)
+                                .await
+                                .unwrap_or(false)
+                        }
+                    ),
+                    serve,
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                outcome,
+                if exact {
+                    LibraryCopyOutcome::Verified("new-id".into())
+                } else {
+                    LibraryCopyOutcome::Unconfirmed
+                }
+            );
             assert!(matches!(
                 tab.commands.try_recv(),
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty)

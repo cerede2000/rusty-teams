@@ -1,5 +1,5 @@
 mod copy;
-pub use copy::{LibraryCopyPreparation, LibraryCopyProgress};
+pub use copy::{LibraryCopyOutcome, LibraryCopyPreparation, LibraryCopyProgress};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

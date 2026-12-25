@@ -1433,30 +1433,22 @@ mod tests {
         let tab = ScriptedTab::answering(vec![]);
         let native = native_session(tab.clone()).await;
         let held = native.writes.lock().await;
-        let stopped = Arc::new(AtomicBool::new(false));
-        let running = native.clone();
-        let flag = stopped.clone();
+        let stopped = AtomicBool::new(false);
         let key = native.cache_key();
-        let task = tokio::spawn(async move {
-            running
-                .submit_library_copy_once(
-                    key,
-                    "b!drive",
-                    "source",
-                    "dest",
-                    "Report.docx",
-                    "https://contoso.sharepoint.com",
-                    &flag,
-                )
-                .await
-        });
-        tokio::task::yield_now().await;
+        let task = native.submit_library_copy_once(
+            key,
+            "b!drive",
+            "source",
+            "dest",
+            "Report.docx",
+            "https://contoso.sharepoint.com",
+            &stopped,
+        );
+        tokio::pin!(task);
+        assert!(futures_util::poll!(&mut task).is_pending());
         stopped.store(true, Ordering::Release);
         drop(held);
-        assert!(matches!(
-            task.await.unwrap(),
-            crate::CopySubmission::NotSubmitted
-        ));
+        assert!(matches!(task.await, crate::CopySubmission::NotSubmitted));
         assert!(tab.expressions().is_empty());
     }
 
