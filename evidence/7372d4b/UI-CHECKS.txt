@@ -1,0 +1,1 @@
+Filter Roadmap shows only the intended file; selected links count one; clear restores hidden entries; size descending places Screenshots.zip above Roadmap-Q4.pptx and folders remain first.
