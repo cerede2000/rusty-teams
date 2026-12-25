@@ -951,6 +951,13 @@ regional:
     tw: Taiwan
     us: Verenigde Staten
 shared_tab:
+  sort: "Sorteren"
+  sort_type: "Type"
+  filter_folder: "Deze map filteren"
+  filter_loaded: "Geladen gedeelde items filteren"
+  refresh: "Map vernieuwen"
+  sort_ascending: "Oplopend"
+  sort_descending: "Aflopend"
   change_running: "Er loopt nog een andere wijziging, probeer het zo opnieuw"
   rename: "Naam wijzigen"
   delete_one: "‘%{name}’ verwijderen? Het item en de mapinhoud gaan naar de prullenbak."

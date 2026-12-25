@@ -12,8 +12,9 @@ use super::ConversationView;
 use crate::active_locale::localized_input;
 use crate::app_state::Selection;
 use crate::channel_files::{
-    Crumb, DownloadSource, LibraryPath, MessageFilter, SharedContent, SharedItem, file_card,
-    library_file, shared_items, sorted_entries,
+    Crumb, DownloadSource, LibraryPath, LibrarySort, MessageFilter, SharedContent, SharedItem,
+    file_card, library_file, library_name_matches, shared_items, sorted_entries,
+    visible_library_indices,
 };
 use crate::downloads::DownloadKey;
 use crate::i18n::{tr, tr_with};
@@ -37,6 +38,9 @@ const ITEM_SCAN_LIMIT: usize = 5000;
 pub(super) struct SharedState {
     scope: SharedScope,
     filter: MessageFilter,
+    query: String,
+    sort: LibrarySort,
+    search: Option<(Entity<InputState>, Subscription)>,
     path: Option<LibraryPath>,
     listing: Listing,
     selected: BTreeSet<usize>,
@@ -56,6 +60,9 @@ impl Default for SharedState {
         SharedState {
             scope: SharedScope::Library,
             filter: MessageFilter::All,
+            query: String::new(),
+            sort: LibrarySort::default(),
+            search: None,
             path: None,
             listing: Listing::Loading,
             selected: BTreeSet::new(),
@@ -112,11 +119,50 @@ impl SharedState {
         self.mutation_running = None;
         let inside_changed_folder =
             changed_folder.is_some_and(|changed| self.return_from_changed_folder(changed));
+        if inside_changed_folder {
+            self.close_search();
+        }
         inside_changed_folder
             || self
                 .path
                 .as_ref()
                 .is_none_or(|path| path.current() == parent)
+    }
+
+    fn visible_indices(&self) -> Vec<usize> {
+        match &self.listing {
+            Listing::Ready(entries) => visible_library_indices(entries, &self.query, self.sort),
+            _ => Vec::new(),
+        }
+    }
+
+    fn set_query(&mut self, query: String) {
+        if query == self.query {
+            return;
+        }
+        self.query = query;
+        self.selected.clear();
+        self.clear_edit();
+        // Never invalidate a pending listing just for a local presentation change.
+        if matches!(&self.listing, Listing::Ready(_)) {
+            self.generation += 1;
+        }
+    }
+
+    fn close_search(&mut self) {
+        self.search = None;
+        self.set_query(String::new());
+    }
+
+    fn set_sort(&mut self, sort: LibrarySort) {
+        if self.sort == sort {
+            return;
+        }
+        self.sort = sort;
+        self.clear_edit();
+        if matches!(&self.listing, Listing::Ready(_)) {
+            self.generation += 1;
+        }
     }
 
     fn mutable_entry(&self, index: usize, generation: u64) -> Option<DriveEntry> {
@@ -132,14 +178,19 @@ impl SharedState {
         };
         let entry = entries.get(index)?;
         let parent = self.path.as_ref()?.current();
-        entry.can_modify_in(parent).then(|| entry.clone())
+        (library_name_matches(entry, &self.query) && entry.can_modify_in(parent))
+            .then(|| entry.clone())
     }
 
     fn select_file(&mut self, index: usize, checked: bool) {
         let Listing::Ready(entries) = &self.listing else {
             return;
         };
-        if checked && entries.get(index).is_some_and(|entry| !entry.is_folder()) {
+        if checked
+            && entries
+                .get(index)
+                .is_some_and(|entry| !entry.is_folder() && library_name_matches(entry, &self.query))
+        {
             self.selected.insert(index);
         } else {
             self.selected.remove(&index);
@@ -149,12 +200,11 @@ impl SharedState {
     fn select_all_files(&mut self, checked: bool) {
         self.selected.clear();
         if checked && let Listing::Ready(entries) = &self.listing {
-            self.selected.extend(
-                entries
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, entry)| (!entry.is_folder()).then_some(index)),
-            );
+            self.selected = self
+                .visible_indices()
+                .into_iter()
+                .filter(|&index| !entries[index].is_folder())
+                .collect();
         }
     }
 
@@ -178,9 +228,10 @@ impl SharedState {
             return None;
         };
         let links = self
-            .selected
-            .iter()
-            .map(|&index| {
+            .visible_indices()
+            .into_iter()
+            .filter(|index| self.selected.contains(index))
+            .map(|index| {
                 let url = entries.get(index)?.web_url.trim();
                 (!url.is_empty()).then_some(url)
             })
@@ -353,6 +404,7 @@ impl ConversationView {
             return;
         }
         self.pane = pane;
+        self.shared.close_search();
         self.shared.selected.clear();
         self.shared.clear_edit();
         if matches!(&self.shared.listing, Listing::Ready(_)) {
@@ -396,7 +448,10 @@ impl ConversationView {
 
     fn library_entry(&self, index: usize) -> Option<DriveEntry> {
         match &self.shared.listing {
-            Listing::Ready(entries) => entries.get(index).cloned(),
+            Listing::Ready(entries) => entries
+                .get(index)
+                .filter(|entry| library_name_matches(entry, &self.shared.query))
+                .cloned(),
             _ => None,
         }
     }
@@ -462,6 +517,9 @@ impl ConversationView {
                         path: self.shared.path.as_ref(),
                         listing: &self.shared.listing,
                         selected: &self.shared.selected,
+                        query: &self.shared.query,
+                        sort: self.shared.sort,
+                        search: self.shared.search.as_ref().map(|(input, _)| input),
                         new_folder: self
                             .new_folder_input
                             .as_ref()
@@ -481,6 +539,8 @@ impl ConversationView {
                 MessagesView {
                     items: &self.shared.items,
                     filter: self.shared.filter,
+                    query: &self.shared.query,
+                    search: self.shared.search.as_ref().map(|(input, _)| input),
                     download_states: self.item_download_states(downloads),
                     has_library: !self.in_chat(),
                 },
@@ -499,6 +559,7 @@ impl ConversationView {
         match command {
             SharedCommand::Scope(scope) => {
                 if self.shared.scope != scope {
+                    self.shared.close_search();
                     self.shared.selected.clear();
                     self.shared.clear_edit();
                     if matches!(&self.shared.listing, Listing::Ready(_)) {
@@ -515,7 +576,20 @@ impl ConversationView {
                 self.shared.filter = filter;
                 cx.notify();
             }
+            SharedCommand::ToggleSearch => self.toggle_shared_search(window, cx),
+            SharedCommand::Sort(field) => {
+                self.shared.set_sort(self.shared.sort.select(field));
+                cx.notify();
+            }
+            SharedCommand::SortDirection(descending) => {
+                self.shared.set_sort(LibrarySort {
+                    descending,
+                    ..self.shared.sort
+                });
+                cx.notify();
+            }
             SharedCommand::Crumb(index) => {
+                self.shared.close_search();
                 if let Some(path) = self.shared.path.as_mut() {
                     path.go_to(index);
                 }
@@ -543,6 +617,7 @@ impl ConversationView {
                     return;
                 };
                 if entry.is_folder() {
+                    self.shared.close_search();
                     if let Some(path) = self.shared.path.as_mut() {
                         path.enter(&entry);
                     }
@@ -659,6 +734,45 @@ impl ConversationView {
                 self.select_pane(ChannelPane::Posts, cx);
                 self.jump_to_message(&conversation_id, &message_id, cx);
             }
+        }
+    }
+
+    fn toggle_shared_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shared_active() {
+            return;
+        }
+        if self.shared.search.is_some() {
+            self.shared.close_search();
+        } else {
+            let placeholder = match self.shared.scope {
+                SharedScope::Library => "shared_tab.filter_folder",
+                SharedScope::Messages => "shared_tab.filter_loaded",
+            };
+            let input = localized_input(move || tr(placeholder), window, cx);
+            let subscription = cx.subscribe_in(&input, window, Self::on_shared_search_event);
+            self.shared.search = Some((input.clone(), subscription));
+            input.update(cx, |input, cx| input.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn on_shared_search_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::Change)
+            && self.shared_active()
+            && self
+                .shared
+                .search
+                .as_ref()
+                .is_some_and(|(active, _)| active.entity_id() == input.entity_id())
+        {
+            self.shared.set_query(input.read(cx).value().to_string());
+            cx.notify();
         }
     }
 
@@ -1280,6 +1394,43 @@ mod tests {
         assert!(state.return_from_changed_folder(&folder.folder()));
         assert_eq!(state.path.as_ref().unwrap().current(), &root.folder());
         assert!(!state.return_from_changed_folder(&folder.folder()));
+    }
+
+    #[test]
+    fn library_filter_select_all_uses_only_visible_original_indices() {
+        let mut state = library();
+        let name = match &state.listing {
+            Listing::Ready(entries) => entries
+                .iter()
+                .find(|entry| !entry.is_folder())
+                .unwrap()
+                .name
+                .clone(),
+            _ => unreachable!(),
+        };
+        state.select_all_files(true);
+        assert!(state.selected.len() > 1);
+        state.set_query(name.clone());
+        assert!(state.selected.is_empty());
+        state.select_all_files(true);
+        assert_eq!(
+            state.selected,
+            state
+                .visible_indices()
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        );
+        assert_eq!(state.selected.len(), 1);
+        let selected = state.selected.clone();
+        let links = state.selected_links();
+        state.set_sort(super::LibrarySort {
+            descending: true,
+            ..Default::default()
+        });
+        assert_eq!(state.selected, selected);
+        assert_eq!(state.selected_links(), links);
+        state.close_search();
+        assert!(state.selected.is_empty());
     }
 
     #[test]

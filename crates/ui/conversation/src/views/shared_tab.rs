@@ -21,7 +21,8 @@ use super::drive_entry::{BADGE_SIZE, entry_badge, modified_text};
 use super::file_badge::file_badge;
 use super::widgets::{icon, menu_icon};
 use crate::channel_files::{
-    LibraryPath, MessageFilter, SharedContent, SharedItem, grouped_items, size_label,
+    LibraryPath, LibrarySort, LibrarySortField, MessageFilter, SharedContent, SharedItem,
+    grouped_items, size_label, visible_library_indices,
 };
 use crate::downloads::{DownloadState, percent_label};
 use crate::i18n::{tr, tr_with};
@@ -45,6 +46,9 @@ pub enum SharedScope {
 pub enum SharedCommand {
     Scope(SharedScope),
     Filter(MessageFilter),
+    ToggleSearch,
+    Sort(LibrarySortField),
+    SortDirection(bool),
     Crumb(usize),
     Open(usize),
     OpenInBrowser(usize),
@@ -77,6 +81,9 @@ pub struct LibraryView<'a> {
     pub path: Option<&'a LibraryPath>,
     pub listing: &'a Listing,
     pub selected: &'a BTreeSet<usize>,
+    pub query: &'a str,
+    pub sort: LibrarySort,
+    pub search: Option<&'a Entity<InputState>>,
     pub new_folder: Option<&'a Entity<InputState>>,
     pub renaming: bool,
     pub delete_confirmation: Option<&'a str>,
@@ -90,6 +97,8 @@ pub struct LibraryView<'a> {
 pub struct MessagesView<'a> {
     pub items: &'a [SharedItem],
     pub filter: MessageFilter,
+    pub query: &'a str,
+    pub search: Option<&'a Entity<InputState>>,
     pub download_states: Vec<Option<DownloadState>>,
     pub has_library: bool,
 }
@@ -498,12 +507,152 @@ fn new_folder_row(input: &Entity<InputState>, renaming: bool) -> Div {
         )
 }
 
+fn search_control(
+    input: Option<&Entity<InputState>>,
+    scope: SharedScope,
+    run: &SharedRun,
+) -> AnyElement {
+    let label = tr(match scope {
+        SharedScope::Library => "shared_tab.filter_folder",
+        SharedScope::Messages => "shared_tab.filter_loaded",
+    });
+    let toggle = run.clone();
+    if let Some(input) = input {
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(4.))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(30.))
+                    .px(px(8.))
+                    .gap(px(6.))
+                    .items_center()
+                    .rounded(px(8.))
+                    .bg(theme::surface_raised())
+                    .child(icon(IconName::Search, 14., theme::text_muted()))
+                    .child(Input::new(input).appearance(false).bordered(false)),
+            )
+            .child(
+                Button::new("shared-close-search")
+                    .ghost()
+                    .compact()
+                    .icon(IconName::X)
+                    .accessibility_label(tr("common.cancel"))
+                    .tab_stop(true)
+                    .on_click(move |_, window, cx| toggle(SharedCommand::ToggleSearch, window, cx)),
+            )
+            .into_any_element()
+    } else {
+        Button::new("shared-open-search")
+            .ghost()
+            .compact()
+            .icon(IconName::Search)
+            .label(label)
+            .tab_stop(true)
+            .on_click(move |_, window, cx| toggle(SharedCommand::ToggleSearch, window, cx))
+            .into_any_element()
+    }
+}
+
+fn sort_label(field: LibrarySortField) -> String {
+    tr(match field {
+        LibrarySortField::Name => "shared_tab.name",
+        LibrarySortField::Type => "shared_tab.sort_type",
+        LibrarySortField::Modified => "shared_tab.modified",
+        LibrarySortField::ModifiedBy => "shared_tab.modified_by",
+        LibrarySortField::Size => "shared_tab.size",
+    })
+}
+
+fn direction_label(descending: bool) -> String {
+    tr(if descending {
+        "shared_tab.sort_descending"
+    } else {
+        "shared_tab.sort_ascending"
+    })
+}
+
+fn sort_control(sort: LibrarySort, run: &SharedRun) -> impl IntoElement {
+    let run = run.clone();
+    let label = format!("{} · {}", tr("shared_tab.sort"), sort_label(sort.field));
+    Button::new("library-sort")
+        .ghost()
+        .compact()
+        .icon(if sort.descending {
+            IconName::ArrowDown
+        } else {
+            IconName::ArrowUp
+        })
+        .label(label.clone())
+        .accessibility_label(format!("{} · {}", label, direction_label(sort.descending)))
+        .tab_stop(true)
+        .dropdown_menu(move |mut popup, _, _| {
+            for field in [
+                LibrarySortField::Name,
+                LibrarySortField::Type,
+                LibrarySortField::Modified,
+                LibrarySortField::ModifiedBy,
+                LibrarySortField::Size,
+            ] {
+                let run = run.clone();
+                popup = popup.item(
+                    PopupMenuItem::new(sort_label(field))
+                        .checked(sort.field == field)
+                        .on_click(move |_, window, cx| run(SharedCommand::Sort(field), window, cx)),
+                );
+            }
+            popup = popup.separator();
+            for descending in [false, true] {
+                let run = run.clone();
+                popup = popup.item(
+                    PopupMenuItem::new(direction_label(descending))
+                        .checked(sort.descending == descending)
+                        .on_click(move |_, window, cx| {
+                            run(SharedCommand::SortDirection(descending), window, cx)
+                        }),
+                );
+            }
+            popup
+        })
+}
+
+fn library_controls(view: &LibraryView, run: &SharedRun) -> Div {
+    let refresh = run.clone();
+    h_flex()
+        .w_full()
+        .flex_none()
+        .px(px(SIDE_PADDING))
+        .pb(px(6.))
+        .gap(px(6.))
+        .child(search_control(view.search, SharedScope::Library, run))
+        .child(div().flex_1())
+        .child(sort_control(view.sort, run))
+        .child(
+            Button::new("library-refresh")
+                .ghost()
+                .compact()
+                .icon(IconName::RefreshCw)
+                .tooltip(tr("shared_tab.refresh"))
+                .accessibility_label(tr("shared_tab.refresh"))
+                .tab_stop(true)
+                .disabled(matches!(view.listing, Listing::Loading))
+                .on_click(move |_, window, cx| refresh(SharedCommand::Retry, window, cx)),
+        )
+}
+
 pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
     let entries = match view.listing {
         Listing::Ready(entries) => entries.as_slice(),
         _ => &[],
     };
-    let files = entries.iter().filter(|entry| !entry.is_folder()).count();
+    let visible = visible_library_indices(entries, view.query, view.sort);
+    let files = visible
+        .iter()
+        .filter(|&&index| !entries[index].is_folder())
+        .count();
     let toolbar = view.path.map(|path| {
         if !view.selected.is_empty() {
             let copy = run.clone();
@@ -594,13 +743,17 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
         Listing::Ready(entries) if entries.is_empty() => {
             centered_note(tr("shared_tab.empty_library")).into_any_element()
         }
+        Listing::Ready(_) if visible.is_empty() => {
+            centered_note(tr("sidebar.filter.no_matches")).into_any_element()
+        }
         Listing::Ready(entries) => v_flex()
             .id("library-rows")
             .w_full()
             .flex_1()
             .min_h_0()
             .overflow_y_scrollbar()
-            .children(entries.iter().enumerate().map(|(index, entry)| {
+            .children(visible.into_iter().map(|index| {
+                let entry = &entries[index];
                 let download = view
                     .download_states
                     .get(index)
@@ -624,6 +777,7 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
     v_flex()
         .size_full()
         .child(header(SharedScope::Library, true, toolbar, run))
+        .child(library_controls(&view, run))
         .children(
             view.new_folder
                 .map(|input| new_folder_row(input, view.renaming)),
@@ -811,11 +965,17 @@ pub fn render_messages(view: MessagesView, run: &SharedRun) -> AnyElement {
     let groups = grouped_items(
         view.items,
         view.filter,
+        view.query,
         now.date_naive(),
         now.offset().fix(),
     );
     let body = if groups.is_empty() {
-        centered_note(tr("shared_tab.empty_messages")).into_any_element()
+        centered_note(tr(if view.query.trim().is_empty() {
+            "shared_tab.empty_messages"
+        } else {
+            "sidebar.filter.no_matches"
+        }))
+        .into_any_element()
     } else {
         v_flex()
             .id("shared-messages")
@@ -854,6 +1014,14 @@ pub fn render_messages(view: MessagesView, run: &SharedRun) -> AnyElement {
             Some(chips(view.filter, run)),
             run,
         ))
+        .child(
+            h_flex()
+                .w_full()
+                .flex_none()
+                .px(px(SIDE_PADDING))
+                .pb(px(6.))
+                .child(search_control(view.search, SharedScope::Messages, run)),
+        )
         .child(body)
         .into_any_element()
 }
