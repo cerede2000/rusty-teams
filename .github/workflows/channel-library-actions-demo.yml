@@ -1,20 +1,20 @@
-name: Bulk library file deletion core validation
+name: Bulk selected library file deletion validation
 on:
   push:
-    branches: [ci/1127-bulk-delete-core]
+    branches: [ci/1127-bulk-delete-ui]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-bulk-delete-core
+  group: library-bulk-delete-ui
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 4dbdadb41381ae7130d44e1a60f145dcd6912938
+  SOURCE_SHA: 464cd8f3af22148bd5a086c4dceed2fe418cb0e9
 jobs:
   demo:
-    name: Linux guarded deletion core tests
+    name: Linux guarded deletion and UI tests
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,12 +39,19 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/error.rs crates/ui/state/src/notice/errors.rs crates/ui/conversation/src/views/conversation/shared.rs
-      - name: Run guarded deletion regressions and core tests
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/error.rs crates/ui/state/src/notice/errors.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/conversation/src/views/shared_tab.rs
+      - name: Run shared deletion regressions
         run: |
           set -o pipefail
-          cargo test --lib -p graph -p teams-core 2>&1 | tee "$RUNNER_TEMP/bulk-delete-test.log"
+          cargo test --workspace bulk_delete_ -- --nocapture 2>&1 | tee "$RUNNER_TEMP/bulk-delete-test.log"
           grep -E 'bulk_delete_cancellation_after_preflight_sends_no_delete .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
           grep -E 'bulk_delete_cancellation_after_submission_keeps_actual_result .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
           grep -E 'bulk_delete_rejects_nonfile_facets_even_if_identity_and_version_match .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
           grep -E 'bulk_delete_requires_confirmed_204_not_other_success_status .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
+          grep -E 'bulk_delete_selection_requires_exact_current_writable_files .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
+          grep -E 'bulk_delete_context_changes_cancel_the_pending_batch .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
+          grep -E 'bulk_delete_demo_rejects_stale_selection_then_deletes_only_confirmed_files .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
+      - name: Verify Microsoft host registry
+        run: cargo test -p chatsvc --test internal_endpoints
+      - name: Run full Graph and core library tests
+        run: cargo test --lib -p graph -p teams-core
