@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::json;
@@ -23,6 +25,69 @@ pub struct DriveEntry {
     pub download_url: Option<String>,
     pub parent_item_id: Option<String>,
     pub e_tag: Option<String>,
+}
+
+/// A stored version's display metadata only. Never retain signed download URLs
+/// returned in the resource; downloading/restoring is a separate workflow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryVersion {
+    pub id: String,
+    pub modified_at: Option<DateTime<Utc>>,
+    pub modified_by: Option<String>,
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryVersionHistory {
+    pub versions: Vec<LibraryVersion>,
+    pub truncated: bool,
+}
+
+const VERSION_HISTORY_MAX_PAGES: usize = 10;
+const VERSION_HISTORY_MAX_ITEMS: usize = 500;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawVersion {
+    id: String,
+    last_modified_date_time: Option<DateTime<Utc>>,
+    last_modified_by: Option<RawActor>,
+    size: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct RawVersionPage {
+    value: Vec<RawVersion>,
+    #[serde(rename = "@odata.nextLink")]
+    next_link: Option<String>,
+}
+
+fn invalid_version_response(message: &str) -> Error {
+    Error::Parse(<serde_json::Error as serde::de::Error>::custom(message))
+}
+
+fn version_target_in(parent: &DriveFolder, entry: &DriveEntry) -> bool {
+    !entry.is_folder()
+        && !entry.id.is_empty()
+        && !parent.item_id.is_empty()
+        && !parent.drive_id.is_empty()
+        && entry.id != parent.item_id
+        && entry.drive_id == parent.drive_id
+        && entry.parent_item_id.as_deref() == Some(parent.item_id.as_str())
+}
+
+fn same_version_endpoint(base: &str, link: &str) -> bool {
+    // Preserve the original method, drive, item and collection path. Treat
+    // Graph's query string as opaque, but never follow another endpoint.
+    link.strip_prefix(base)
+        .and_then(|suffix| suffix.strip_prefix('?'))
+        .is_some_and(|query| {
+            !query.is_empty()
+                && !query.contains(['#', '\\'])
+                && !query
+                    .chars()
+                    .any(|ch| ch.is_control() || ch.is_whitespace())
+        })
 }
 
 impl DriveEntry {
@@ -254,6 +319,97 @@ impl Graph {
         }
         self.session().send(request, &scope).await?;
         Ok(())
+    }
+
+    /// Microsoft Graph driveItem/list-versions (v1.0), read-only.
+    /// https://learn.microsoft.com/en-us/graph/api/driveitem-list-versions
+    pub async fn library_versions(
+        &self,
+        parent: &DriveFolder,
+        listed: &DriveEntry,
+    ) -> Result<LibraryVersionHistory> {
+        if !version_target_in(parent, listed) {
+            return Err(Error::LibraryItemChanged);
+        }
+        let scope = Scope::graph(FILES_SCOPE);
+        let item = urls::drive_item(&parent.drive_id, &listed.id);
+        let raw = self.get(&item, &scope).await?;
+        if !raw.get("file").is_some_and(serde_json::Value::is_object)
+            || ["folder", "package", "remoteItem"]
+                .iter()
+                .any(|facet| raw.get(*facet).is_some_and(|value| !value.is_null()))
+        {
+            return Err(Error::LibraryItemChanged);
+        }
+        let current: DriveEntry = serde_json::from_value(raw)?;
+        if !version_target_in(parent, &current)
+            || current.id != listed.id
+            || current.name != listed.name
+        {
+            return Err(Error::LibraryItemChanged);
+        }
+
+        let base = format!("{item}/versions");
+        let mut next = base.clone();
+        let mut links = HashSet::new();
+        let mut ids = HashSet::new();
+        let mut versions = Vec::new();
+        for page_index in 0..VERSION_HISTORY_MAX_PAGES {
+            if !links.insert(next.clone()) {
+                return Err(Error::ForeignNextLink);
+            }
+            let response = self.session().send(Request::get(&next), &scope).await?;
+            if response.status != 200 {
+                return Err(invalid_version_response(
+                    "unexpected version history response",
+                ));
+            }
+            let page: RawVersionPage = serde_json::from_value(response.body)?;
+            for version in page.value {
+                if versions.len() == VERSION_HISTORY_MAX_ITEMS {
+                    return Ok(LibraryVersionHistory {
+                        versions,
+                        truncated: true,
+                    });
+                }
+                if version.id.trim().is_empty() || !ids.insert(version.id.clone()) {
+                    return Err(invalid_version_response(
+                        "empty or duplicate version identifier",
+                    ));
+                }
+                let modified_by = version.last_modified_by.and_then(|actor| {
+                    actor
+                        .user
+                        .or(actor.application)
+                        .and_then(|identity| identity.display_name)
+                });
+                versions.push(LibraryVersion {
+                    id: version.id,
+                    modified_at: version.last_modified_date_time,
+                    modified_by,
+                    size: version.size,
+                });
+            }
+            let Some(link) = page.next_link else {
+                return Ok(LibraryVersionHistory {
+                    versions,
+                    truncated: false,
+                });
+            };
+            if !same_version_endpoint(&base, &link) {
+                return Err(Error::ForeignNextLink);
+            }
+            if versions.len() == VERSION_HISTORY_MAX_ITEMS
+                || page_index + 1 == VERSION_HISTORY_MAX_PAGES
+            {
+                return Ok(LibraryVersionHistory {
+                    versions,
+                    truncated: true,
+                });
+            }
+            next = link;
+        }
+        unreachable!("bounded version history loop always returns")
     }
 
     pub async fn channel_files_root(&self, team_id: &str, channel_id: &str) -> Result<DriveEntry> {
@@ -565,6 +721,147 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].folder_color, None);
         assert_eq!(entries[0].drive_id, "drive");
+    }
+
+    async fn version_history_fixture(
+        pages: Vec<(String, serde_json::Value)>,
+        facets: serde_json::Value,
+    ) -> Result<LibraryVersionHistory> {
+        let (parent, mut entry) = listed_item();
+        // Reading versions does not require the listed item's mutation eTag.
+        entry.e_tag = None;
+        let mut tab = session::TabChannel::new(false);
+        let session = session::Session::with_transport(
+            std::sync::Arc::new(MutationTab(tab.control.clone())),
+            session::SessionConfig {
+                native_http: false,
+                apps: &[session::App::Teams],
+                ..session::SessionConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let graph = Graph::new(session);
+        let serve = async {
+            let item_url = urls::drive_item("drive", "item");
+            let mut current = json!({
+                "id": entry.id, "name": entry.name,
+                "parentReference": { "driveId": "drive", "id": "parent" }
+            });
+            current
+                .as_object_mut()
+                .unwrap()
+                .extend(facets.as_object().unwrap().clone());
+            for (url, body) in std::iter::once((item_url, current)).chain(pages) {
+                let mut command = tab.commands.recv().await.expect("expected Graph read");
+                let expression = command.params["expression"].as_str().unwrap();
+                let offset = expression.rfind(")({").unwrap() + 2;
+                let payload: serde_json::Value =
+                    serde_json::from_str(&expression[offset..expression.len() - 1]).unwrap();
+                let requests = payload["requests"].as_array().unwrap();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0]["method"], "GET");
+                assert_eq!(requests[0]["url"], url);
+                assert_eq!(requests[0]["anonymous"], false);
+                assert!(command.begin_dispatch());
+                command.respond(Ok(json!({
+                    "result": {"value": {"results": [{"status": 200, "body": body}]}}
+                })));
+            }
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(graph.library_versions(&parent, &entry), serve)
+        })
+        .await
+        .expect("scripted version history did not finish");
+        assert!(matches!(
+            tab.commands.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        result
+    }
+
+    #[tokio::test]
+    async fn library_version_history_reads_original_item_and_discards_signed_urls() {
+        let base = format!("{}/versions", urls::drive_item("drive", "item"));
+        let next = format!("{base}?$skiptoken=opaque");
+        let result = version_history_fixture(
+            vec![
+                (
+                    base,
+                    json!({"value": [{
+                    "id": "2.0", "lastModifiedDateTime": "2026-01-02T03:04:05Z",
+                    "lastModifiedBy": {"user": {"displayName": "Demo Author"}},
+                    "size": 42, "@microsoft.graph.downloadUrl": "https://example.com/secret-token"
+                }], "@odata.nextLink": next}),
+                ),
+                (next.clone(), json!({"value": [{"id": "1.0"}]})),
+            ],
+            json!({"file": {}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.versions.len(), 2);
+        assert_eq!(result.versions[0].id, "2.0");
+        assert_eq!(result.versions[0].size, Some(42));
+        assert_eq!(
+            result.versions[0].modified_by.as_deref(),
+            Some("Demo Author")
+        );
+        assert!(result.versions[0].modified_at.is_some());
+        assert_eq!(result.versions[1].id, "1.0");
+        assert_eq!(result.versions[1].size, None);
+        assert!(!result.truncated);
+        assert!(!format!("{result:?}").contains("secret-token"));
+    }
+
+    #[tokio::test]
+    async fn library_version_history_rejects_foreign_or_other_collection_next_links() {
+        let base = format!("{}/versions", urls::drive_item("drive", "item"));
+        for link in [
+            "https://example.com/versions".to_owned(),
+            format!(
+                "{}/versions?$skiptoken=x",
+                urls::drive_item("drive", "other")
+            ),
+            format!("{base}/other?$skiptoken=x"),
+        ] {
+            let result = version_history_fixture(
+                vec![(
+                    base.clone(),
+                    json!({
+                        "value": [{"id": "1.0"}], "@odata.nextLink": link
+                    }),
+                )],
+                json!({"file": {}}),
+            )
+            .await;
+            assert!(matches!(result, Err(Error::ForeignNextLink)));
+        }
+        let folder = version_history_fixture(Vec::new(), json!({"folder": {}})).await;
+        assert!(matches!(folder, Err(Error::LibraryItemChanged)));
+    }
+
+    #[tokio::test]
+    async fn library_version_history_reports_truncation_and_invalid_ids() {
+        let base = format!("{}/versions", urls::drive_item("drive", "item"));
+        let values = (0..=VERSION_HISTORY_MAX_ITEMS)
+            .map(|id| json!({"id": id.to_string()}))
+            .collect::<Vec<_>>();
+        let limited = version_history_fixture(
+            vec![(base.clone(), json!({"value": values}))],
+            json!({"file": {}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(limited.versions.len(), VERSION_HISTORY_MAX_ITEMS);
+        assert!(limited.truncated);
+        let duplicate = version_history_fixture(
+            vec![(base, json!({"value": [{"id": "1"}, {"id": "1"}]}))],
+            json!({"file": {}}),
+        )
+        .await;
+        assert!(matches!(duplicate, Err(Error::Parse(_))));
     }
 
     async fn mutation_fixture(

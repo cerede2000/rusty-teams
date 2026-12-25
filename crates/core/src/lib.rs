@@ -186,8 +186,9 @@ pub use forwarded::{
     ForwardInfo, ForwardState, forwarded_texts, forwards, is_forwarded,
 };
 pub use graph::{
-    CloudFile, DriveEntry, DriveFolder, FileReference, HostedImage, KeptAttachment, MentionTarget,
-    MessageExtras, QuickSite, Recipient, SharedFile, UploadedFile,
+    CloudFile, DriveEntry, DriveFolder, FileReference, HostedImage, KeptAttachment, LibraryVersion,
+    LibraryVersionHistory, MentionTarget, MessageExtras, QuickSite, Recipient, SharedFile,
+    UploadedFile,
 };
 pub use images::{StoredImage, data_url_image, is_account_image_url};
 pub use jumbo::{JumboEmoji, MAX_JUMBO_EMOJI, jumbo_emoji};

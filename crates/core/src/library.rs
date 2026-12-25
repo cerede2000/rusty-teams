@@ -1,4 +1,4 @@
-use graph::{DriveEntry, DriveFolder, UploadDestination, UploadedFile};
+use graph::{DriveEntry, DriveFolder, LibraryVersionHistory, UploadDestination, UploadedFile};
 
 use crate::engine::{Conversation, SyncEngine};
 use crate::error::{Error, Result};
@@ -92,6 +92,14 @@ impl<R: Remote> SyncEngine<R> {
             }
         }
         folders
+    }
+
+    pub async fn library_versions(
+        &self,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+    ) -> Result<LibraryVersionHistory> {
+        self.remote.library_versions(parent, entry).await
     }
 
     pub async fn change_library_item(

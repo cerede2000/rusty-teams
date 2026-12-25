@@ -24,9 +24,9 @@ use chatsvc::{
 };
 use chrono::{DateTime, Utc};
 use graph::{
-    Channel, Chat, CloudFile, DriveEntry, DriveFolder, Graph, Member, Message, MessageExtras,
-    MessageTarget, OutgoingMention, Photo, Presence, QuickSite, Recipient, SharedFile, Tag, Team,
-    UploadDestination, UploadedFile, User,
+    Channel, Chat, CloudFile, DriveEntry, DriveFolder, Graph, LibraryVersionHistory, Member,
+    Message, MessageExtras, MessageTarget, OutgoingMention, Photo, Presence, QuickSite, Recipient,
+    SharedFile, Tag, Team, UploadDestination, UploadedFile, User,
 };
 
 use crate::error::{Error, Result};
@@ -268,6 +268,14 @@ pub trait Remote {
 
     async fn drive_entry_by_url(&self, _web_url: &str) -> Result<DriveEntry> {
         Err(Error::Unsupported("a folder by its address"))
+    }
+
+    async fn library_versions(
+        &self,
+        _parent: &DriveFolder,
+        _entry: &DriveEntry,
+    ) -> Result<LibraryVersionHistory> {
+        Err(Error::Unsupported("listing file versions"))
     }
 
     async fn change_library_item(
@@ -1310,6 +1318,14 @@ impl Remote for Graph {
 
     async fn drive_entry_by_url(&self, web_url: &str) -> Result<DriveEntry> {
         Ok(Graph::drive_entry_by_url(self, web_url).await?)
+    }
+
+    async fn library_versions(
+        &self,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+    ) -> Result<LibraryVersionHistory> {
+        Ok(Graph::library_versions(self, parent, entry).await?)
     }
 
     async fn change_library_item(
