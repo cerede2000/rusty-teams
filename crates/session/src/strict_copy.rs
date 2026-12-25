@@ -93,6 +93,7 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
         value
             .to_str()
             .ok()
+            .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
             .and_then(|value| value.parse::<u64>().ok())
             .map_or(Duration::MAX, Duration::from_secs),
     )
@@ -287,6 +288,9 @@ mod tests {
         assert_eq!(retry_after(&headers), None);
         headers.insert(RETRY_AFTER, HeaderValue::from_static("12"));
         assert_eq!(retry_after(&headers), Some(Duration::from_secs(12)));
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("+12"));
+        assert_eq!(retry_after(&headers), Some(Duration::MAX));
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("12"));
         headers.append(RETRY_AFTER, HeaderValue::from_static("1"));
         assert_eq!(retry_after(&headers), Some(Duration::MAX));
         headers.insert(
