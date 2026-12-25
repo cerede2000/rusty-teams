@@ -200,6 +200,11 @@ jobs:
           test "$(cat "$directory/Screenshots.zip")" = "Rusty Teams demo file"
           test "$(find "$directory" -type f -name '*.part' | wc -l)" = 0
           shot screenshots/demo-bulk-saved.png
+          batch_inventory() {
+            (cd "$directory" && find . -maxdepth 1 -type f \( -name 'Roadmap-Q4*.pptx' -o -name 'Screenshots*.zip' \) -print0 | sort -z | xargs -0 sha256sum)
+          }
+          batch_inventory | tee screenshots/BATCH-BEFORE.txt
+          test "$(wc -l < screenshots/BATCH-BEFORE.txt)" = 3 || { echo "::error::Unexpected first batch inventory"; exit 1; }
           # Request the same selected items once again. Saved entries are skipped.
           select_file screenshots/demo-repeat-first.png "Roadmap-Q4.pptx"
           select_file screenshots/demo-repeat-second.png "Screenshots.zip"
@@ -207,7 +212,9 @@ jobs:
           click_label screenshots/demo-repeat-selected.png "Download 2" 350 145 1270 245
           sleep 5
           shot screenshots/demo-bulk-skipped.png
-          test "$(find "$directory" -maxdepth 1 -type f | wc -l)" = 3
+          batch_inventory | tee screenshots/BATCH-AFTER.txt
+          diff -u screenshots/BATCH-BEFORE.txt screenshots/BATCH-AFTER.txt || { echo "::error::Repeat modified batch inventory or content"; exit 1; }
+          test "$(find "$directory" -type f -name '*.part' | wc -l)" = 0
           test "$(cat "$directory/Roadmap-Q4.pptx")" = "preexisting-keep"
           printf '%s\n' "Selected two original files; clicked Download (2); verified real synthetic demo outputs, preexisting file preserved and numbered copy written, no partial files. Repeat selection skipped both saved items; no duplicate copies." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
