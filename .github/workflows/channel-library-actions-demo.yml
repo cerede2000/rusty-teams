@@ -201,8 +201,7 @@ jobs:
           click_label screenshots/demo-filter-cleared.png "Sort Name" 350 145 1270 245
           shot screenshots/demo-sort-menu.png
           locate screenshots/demo-sort-menu.png "Descending" 350 145 1270 780 >/dev/null
-          xdotool key Down Down Down Down Return
-          sleep 1
+          click_label screenshots/demo-sort-menu.png "Size" 1090 260 1270 445
           shot screenshots/demo-sort-size.png
           locate screenshots/demo-sort-size.png "Sort Size" 350 145 1270 245 >/dev/null
           click_label screenshots/demo-sort-size.png "Sort Size" 350 145 1270 245
