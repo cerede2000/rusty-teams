@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 908b12877c8fa61e36364c4e40cd461d88ce5fc2
+  SOURCE_SHA: 6df47a70f1c44bd3d781faae120441184a70ddbe
 jobs:
   demo:
     name: Linux version history core tests
@@ -47,5 +47,6 @@ jobs:
           grep -E 'library_version_history_reads_original_item_and_discards_signed_urls .*ok' "$RUNNER_TEMP/version-history-test.log"
           grep -E 'library_version_history_rejects_foreign_or_other_collection_next_links .*ok' "$RUNNER_TEMP/version-history-test.log"
           grep -E 'library_version_history_reports_truncation_and_invalid_ids .*ok' "$RUNNER_TEMP/version-history-test.log"
+          grep -E 'library_version_history_accepts_equivalent_escaping_only_for_exact_segments .*ok' "$RUNNER_TEMP/version-history-test.log"
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
