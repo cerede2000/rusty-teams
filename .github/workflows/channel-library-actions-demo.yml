@@ -1,17 +1,17 @@
 name: Bulk selected library file deletion validation
 on:
   push:
-    branches: [ci/1127-bulk-delete-ui]
+    branches: [ci/1127-org-cancel-retest]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-bulk-delete-ui
+  group: org-cancel-retest
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 032d456701b9ce187681be505a2949934d053d8d
+  SOURCE_SHA: 146094fd64b2fad4bbac530552287312d4ac0607
 jobs:
   demo:
     name: Linux guarded deletion and UI tests
@@ -58,3 +58,6 @@ jobs:
         run: cargo test -p chatsvc --test internal_endpoints
       - name: Run full Graph and core library tests
         run: cargo test --lib -p graph -p teams-core
+
+      - name: Verify the two upstream Linux agents regressions
+        run: cargo test -p agents --lib
