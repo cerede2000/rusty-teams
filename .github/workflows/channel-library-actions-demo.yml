@@ -1,17 +1,17 @@
-name: Library delete and rename demo evidence
+name: Read-only folder colors demo evidence
 on:
   push:
-    branches: [ci/1127-delete-rename-demo]
+    branches: [ci/1127-color-read-only-demo]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-delete-rename-demo
+  group: library-color-read-only-demo
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: c832dc404cd347d40b1b852c2d932975c31a05f7
+  SOURCE_SHA: d345e5f55479085961aadd178155f311225fbedb
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -172,56 +172,41 @@ jobs:
           fi
           locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Demo folder listing not visible"; exit 1; }
 
-          open_menu() {
-            local png="$1" label="$2" action="$3" point px py
-            shot "$png"
+          # Assert the actual folder swatches around the row icon, not synthetic overlays.
+          # The verified 1280x800 channel layout puts the 26px badges in this crop.
+          assert_swatch() {
+            local png="$1" label="$2" rgb="$3" expectation="$4" point px py
             point="$(locate "$png" "$label" 420 210 850 780)" || { echo "::error::Visible folder row not found: $label"; return 1; }
             read -r px py <<<"$point"
-            echo "Opening visible folder $label at $px,$py"
-            xdotool mousemove "$px" "$py"
-            sleep 0.4
-            xdotool click 3
-            for _ in $(seq 1 5); do
-              sleep 0.5
-              shot "$png"
-              if locate "$png" "$action" 350 100 1270 790 >/dev/null; then return 0; fi
-            done
-            echo "::error::Context menu action not witnessed: $action"
-            return 1
+            convert "$png" -crop "55x32+395+$((py-16))" +repage -depth 8 rgb:- > "$RUNNER_TEMP/swatch.rgb"
+            python3 - "$RUNNER_TEMP/swatch.rgb" "$rgb" "$expectation" "$label" <<'PY'
+          import sys
+          path, color, expectation, label = sys.argv[1:]
+          want = bytes.fromhex(color)
+          data = open(path, "rb").read()
+          assert len(data) == 55*32*3
+          count = sum(all(abs(a-b) <= 3 for a,b in zip(data[i:i+3], want)) for i in range(0,len(data),3))
+          print(f"{label}: #{color}, {count} matching pixels, expected {expectation}")
+          if expectation == "present":
+              assert count >= 50, "folder swatch not visible"
+          else:
+              assert count < 10, "unexpected colored swatch"
+          PY
           }
-          open_menu screenshots/demo-rename-menu.png "Meeting notes" "Rename"
-          click_label screenshots/demo-rename-menu.png "Rename" 350 100 1270 790
-          shot screenshots/demo-rename-input.png
-          xdotool key ctrl+a
-          xdotool type --clearmodifiers "Project notes"
-          xdotool key Return
-          sleep 2
-          shot screenshots/demo-renamed.png
-          require_row screenshots/demo-renamed.png "Project notes"
-          require_row screenshots/demo-renamed.png "Specs"
-          require_absent screenshots/demo-renamed.png "Meeting notes"
-          open_menu screenshots/demo-delete-menu.png "Project notes" "Delete"
-          click_label screenshots/demo-delete-menu.png "Delete" 350 100 1270 790
-          shot screenshots/demo-delete-confirm.png
-          locate screenshots/demo-delete-confirm.png "Cancel" 350 145 1250 370 >/dev/null
-          click_label screenshots/demo-delete-confirm.png "Cancel" 350 145 1250 370
-          shot screenshots/demo-delete-cancelled.png
-          require_row screenshots/demo-delete-cancelled.png "Project notes"
-          open_menu screenshots/demo-delete-menu-again.png "Project notes" "Delete"
-          click_label screenshots/demo-delete-menu-again.png "Delete" 350 100 1270 790
-          shot screenshots/demo-delete-confirm-again.png
-          cancel_point="$(locate screenshots/demo-delete-confirm-again.png "Cancel" 350 145 850 370)" || { echo "::error::Delete confirmation buttons not visible"; exit 1; }
-          read -r cancel_x cancel_y <<<"$cancel_point"
-          click_label screenshots/demo-delete-confirm-again.png "Delete" "$((cancel_x+15))" "$((cancel_y-10))" 850 "$((cancel_y+10))"
-          shot screenshots/demo-deleted.png
-          require_row screenshots/demo-deleted.png "Specs"
-          require_absent screenshots/demo-deleted.png "Project notes"
-          printf '%s\n' "Renamed Meeting notes to Project notes; cancelled first delete; confirmed second delete; Specs remains." > screenshots/UI-CHECKS.txt
+          shot screenshots/demo-channel-colors.png
+          assert_swatch screenshots/demo-channel-colors.png "Meeting notes" ffbf84 present
+          assert_swatch screenshots/demo-channel-colors.png "Specs" 1e84d0 present
+          click_label screenshots/demo-channel-colors.png "Specs" 420 210 850 780
+          shot screenshots/demo-nested-default.png
+          require_row screenshots/demo-nested-default.png "2026"
+          assert_swatch screenshots/demo-nested-default.png "2026" ffbf84 absent
+          assert_swatch screenshots/demo-nested-default.png "2026" 1e84d0 absent
+          printf '%s\n' "Meeting notes orange, Specs blue, nested 2026 retains default folder appearance; actual demo pixels verified." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: library-delete-rename-demo
+          name: library-color-read-only-demo
           path: screenshots/
           if-no-files-found: warn
           retention-days: 7
