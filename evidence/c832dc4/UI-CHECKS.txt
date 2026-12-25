@@ -1,0 +1,1 @@
+Renamed Meeting notes to Project notes; cancelled first delete; confirmed second delete; Specs remains.
