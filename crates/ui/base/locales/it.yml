@@ -2964,6 +2964,10 @@ shared_tab:
   item_locked: "L’elemento è bloccato. Chiudilo o riprova più tardi."
   permission_denied: "Non hai l’autorizzazione per modificare questo elemento."
   name_conflict: "Il nome è già in uso o la modifica è in conflitto con un’altra operazione."
+  upload_conflict_title: "%{name} esiste già"
+  upload_conflict_demo_body: "Questa anteprima consente di caricare una copia separata. Non è possibile sostituire il file esistente."
+  upload_copy: "Carica una copia"
+  upload_unconfirmed: "Non è stato possibile confermare il caricamento. Aggiorna la cartella originale e verifica la presenza del file prima di riprovare."
   copy_links: "Copia collegamenti (%{count})"
   create_hint: "Invio per creare, Esc per annullare"
   empty_library: Ancora nessun file. Carica o trascina i file qui.

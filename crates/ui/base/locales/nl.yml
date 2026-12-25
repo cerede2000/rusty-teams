@@ -987,6 +987,10 @@ shared_tab:
   item_locked: "Het item is vergrendeld. Sluit het of probeer het later opnieuw."
   permission_denied: "Je hebt geen machtiging om dit item te wijzigen."
   name_conflict: "De naam is al in gebruik of de wijziging conflicteert met een andere bewerking."
+  upload_conflict_title: "%{name} bestaat al"
+  upload_conflict_demo_body: "In dit voorbeeld kunt u een afzonderlijke kopie uploaden. Het bestaande bestand kan niet worden vervangen."
+  upload_copy: "Een kopie uploaden"
+  upload_unconfirmed: "De upload kon niet worden bevestigd. Vernieuw de oorspronkelijke map en controleer of het bestand bestaat voordat u het opnieuw probeert."
   copy_links: "Koppelingen kopiëren (%{count})"
 attachments:
   files_external: Bestanden kunnen niet worden verzonden in chats met mensen buiten je organisatie.

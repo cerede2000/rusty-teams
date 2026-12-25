@@ -111,6 +111,23 @@ impl<R: Remote> SyncEngine<R> {
         self.remote.create_folder(parent, name).await
     }
 
+    pub async fn library_name_taken(&self, folder: &DriveFolder, file_name: &str) -> Result<bool> {
+        self.remote.library_name_taken(folder, file_name).await
+    }
+
+    pub async fn upload_library_file(
+        &self,
+        folder: &DriveFolder,
+        file_name: &str,
+        choice: graph::LibraryUploadChoice,
+        bytes: &[u8],
+        progress: impl Fn(u8) + Send + Sync,
+    ) -> Result<UploadedFile> {
+        self.remote
+            .upload_library_file(folder, file_name, choice, bytes, &progress)
+            .await
+    }
+
     pub async fn upload_to_library(
         &self,
         folder: &DriveFolder,

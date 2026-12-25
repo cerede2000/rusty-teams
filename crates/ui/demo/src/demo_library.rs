@@ -96,6 +96,53 @@ impl DemoLibrary {
         entry
     }
 
+    /// Demo-only explicit create/copy flow. Missing folders are never recreated.
+    pub fn upload_name_taken(&self, parent_id: &str, name: &str) -> Option<bool> {
+        let name = name.to_lowercase();
+        Some(
+            self.children
+                .get(parent_id)?
+                .iter()
+                .any(|entry| entry.name.to_lowercase() == name),
+        )
+    }
+
+    pub fn upload_file_explicit(
+        &mut self,
+        parent_id: &str,
+        name: &str,
+        size: u64,
+        copy: bool,
+    ) -> Option<DriveEntry> {
+        if size == 0
+            || name.trim().is_empty()
+            || matches!(name, "." | "..")
+            || name
+                .chars()
+                .any(|c| c == '/' || c == '\\' || c.is_control())
+            || !self.children.contains_key(parent_id)
+        {
+            return None;
+        }
+        let chosen = if copy {
+            let (stem, extension) = match name.rfind('.') {
+                Some(dot) if dot > 0 => name.split_at(dot),
+                _ => (name, ""),
+            };
+            // Same finite candidate range as the Graph strict upload flow.
+            (1..50).find_map(|number| {
+                let candidate = format!("{stem} {number}{extension}");
+                (self.upload_name_taken(parent_id, &candidate) == Some(false)).then_some(candidate)
+            })?
+        } else {
+            if self.upload_name_taken(parent_id, name) != Some(false) {
+                return None;
+            }
+            name.to_owned()
+        };
+        Some(self.add_file(parent_id, &chosen, size))
+    }
+
     pub fn rename_item(&mut self, parent_id: &str, item_id: &str, name: &str) -> bool {
         let Some(entries) = self.children.get_mut(parent_id) else {
             return false;
@@ -254,6 +301,75 @@ mod tests {
                 .iter()
                 .any(|entry| entry.is_folder() && entry.child_count == Some(1))
         );
+    }
+
+    #[test]
+    fn explicit_demo_upload_copies_never_replace_or_reuse_the_original_name() {
+        let mut library = DemoLibrary::default();
+        let root = library.root("channel", "General");
+        let original = library
+            .children(&root.id)
+            .into_iter()
+            .find(|entry| entry.name == "Roadmap-Q4.pptx")
+            .unwrap();
+        assert_eq!(
+            library.upload_name_taken(&root.id, "roadmap-q4.PPTX"),
+            Some(true)
+        );
+        assert!(
+            library
+                .upload_file_explicit(&root.id, &original.name, 3, false)
+                .is_none()
+        );
+        let copy = library
+            .upload_file_explicit(&root.id, &original.name, 3, true)
+            .unwrap();
+        assert_eq!(copy.name, "Roadmap-Q4 1.pptx");
+        assert_ne!(copy.id, original.id);
+        let another = library
+            .upload_file_explicit(&root.id, &original.name, 5, true)
+            .unwrap();
+        assert_eq!(another.name, "Roadmap-Q4 2.pptx");
+        assert_eq!(
+            library
+                .children(&root.id)
+                .into_iter()
+                .find(|entry| entry.id == original.id)
+                .unwrap(),
+            original
+        );
+        assert!(library.delete_item(&root.id, &original.id));
+        let copy = library
+            .upload_file_explicit(&root.id, &original.name, 7, true)
+            .unwrap();
+        assert_eq!(copy.name, "Roadmap-Q4 3.pptx");
+        assert!(
+            library
+                .upload_file_explicit("missing", "new.txt", 1, false)
+                .is_none()
+        );
+        assert!(
+            library
+                .upload_file_explicit("missing", "new.txt", 1, true)
+                .is_none()
+        );
+        assert_eq!(library.upload_name_taken("missing", "new.txt"), None);
+        library.add_file(&root.id, "Été.pdf", 10);
+        library.add_file(&root.id, "Été 1.pdf", 11);
+        assert_eq!(library.upload_name_taken(&root.id, "été.pdf"), Some(true));
+        assert!(
+            library
+                .upload_file_explicit(&root.id, "été.pdf", 3, false)
+                .is_none()
+        );
+        assert_eq!(
+            library
+                .upload_file_explicit(&root.id, "été.pdf", 3, true)
+                .unwrap()
+                .name,
+            "été 2.pdf"
+        );
+        assert_eq!(library.upload_name_taken(&root.id, "ete.pdf"), Some(false));
     }
 
     #[test]
