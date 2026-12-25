@@ -1,17 +1,17 @@
-name: Library delete and rename demo evidence
+name: Shared library filtering and sorting demo evidence
 on:
   push:
-    branches: [ci/1127-delete-rename-demo]
+    branches: [ci/1127-organize-demo]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-delete-rename-demo
+  group: library-organize-demo
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 9be07fc940de3367e23b7de1ac5715c1e4f674fc
+  SOURCE_SHA: 2214a5330f75168c84e9e4a8ee99803a4374f5f1
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -172,101 +172,57 @@ jobs:
           fi
           locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Demo folder listing not visible"; exit 1; }
 
-          open_menu() {
-            local png="$1" label="$2" action="$3" point px py
-            shot "$png"
-            point="$(locate "$png" "$label" 420 210 850 780)" || { echo "::error::Visible folder row not found: $label"; return 1; }
-            read -r px py <<<"$point"
-            echo "Opening visible folder $label at $px,$py"
-            xdotool mousemove "$px" "$py"
-            sleep 0.4
-            xdotool click 3
-            for _ in $(seq 1 5); do
-              sleep 0.5
-              shot "$png"
-              if locate "$png" "$action" 350 100 1270 790 >/dev/null; then return 0; fi
-            done
-            echo "::error::Context menu action not witnessed: $action"
-            return 1
-          }
-          # Focus the real row's More actions trigger using only Tab.
-          # The verified 1280x800 library places the button just left of Modified.
-          # Detect visible focus in that row region before activating any action.
-          xdotool mousemove 10 5
-          sleep 0.4
-          shot screenshots/demo-keyboard-before.png
-          row_point="$(locate screenshots/demo-keyboard-before.png "Meeting notes" 420 210 850 780)" || { echo "::error::Row not found for keyboard test"; exit 1; }
-          read -r row_x row_y <<<"$row_point"
-          cat >"$RUNNER_TEMP/button-focus.py" <<'PY'
-          import subprocess, sys
-          before, after, y = sys.argv[1:]
-          y = int(y)
-          geom = f"100x40+765+{y-20}"
-          def pixels(path):
-              return subprocess.check_output(["convert", path, "-crop", geom, "+repage", "-depth", "8", "rgb:-"])
-          a,b = pixels(before),pixels(after)
-          if len(a) != 100*40*3 or len(a) != len(b):
-              sys.exit(2)
-          marked = [(i//3 % 100,i//3 // 100) for i in range(0,len(a),3)
-                    if sum(abs(u-v) for u,v in zip(a[i:i+3],b[i:i+3])) >= 75]
-          if len(marked) < 20:
-              sys.exit(1)
-          x0,x1 = min(x for x,y in marked),max(x for x,y in marked)
-          y0,y1 = min(y for x,y in marked),max(y for x,y in marked)
-          if not (12 <= x1-x0 <= 45 and 12 <= y1-y0 <= 38):
-              sys.exit(1)
-          print(f"Visible keyboard focus near row action: {len(marked)} changed pixels, bounds {x0},{y0}–{x1},{y1}")
-          PY
-          keyboard_focus=false
-          for _ in $(seq 1 100); do
-            xdotool key Tab
-            sleep 0.25
-            shot screenshots/demo-keyboard-focus.png
-            rc=0
-            python3 "$RUNNER_TEMP/button-focus.py" screenshots/demo-keyboard-before.png screenshots/demo-keyboard-focus.png "$row_y" || rc=$?
-            if [[ "$rc" == 0 ]]; then keyboard_focus=true; break; fi
-            if [[ "$rc" != 1 ]]; then exit "$rc"; fi
-          done
-          test "$keyboard_focus" = true || { echo "::error::Keyboard focus on row More actions not witnessed"; exit 1; }
-          xdotool key Return
+          require_row screenshots/demo-theme-folders.png "Specs"
+          require_row screenshots/demo-theme-folders.png "Roadmap-Q4.pptx"
+          click_label screenshots/demo-theme-folders.png "Filter this folder" 350 145 850 250
+          xdotool type --clearmodifiers "Roadmap"
           sleep 1
-          shot screenshots/demo-rename-menu.png
-          locate screenshots/demo-rename-menu.png "Rename" 350 100 1270 790 >/dev/null || { echo "::error::Keyboard-triggered Rename menu not visible"; exit 1; }
-          locate screenshots/demo-rename-menu.png "Delete" 350 100 1270 790 >/dev/null || { echo "::error::Keyboard-triggered Delete menu not visible"; exit 1; }
-          xdotool key Down Down Down Return
+          shot screenshots/demo-filtered.png
+          require_row screenshots/demo-filtered.png "Roadmap-Q4.pptx"
+          require_absent screenshots/demo-filtered.png "Specs"
+          require_absent screenshots/demo-filtered.png "Postmortem-Draft.docx"
+          # Select the actual visible file using its original row coordinates.
+          point="$(locate screenshots/demo-filtered.png "Roadmap-Q4.pptx" 420 210 850 780)"
+          read -r row_x row_y <<<"$point"
+          xdotool mousemove 400 "$row_y" click 1
           sleep 1
-          shot screenshots/demo-rename-input.png
-          locate screenshots/demo-rename-input.png "Meeting notes" 400 180 730 225 >/dev/null || { echo "::error::Keyboard rename input not visible"; exit 1; }
-          xdotool key ctrl+a
-          xdotool type --clearmodifiers "Project notes"
-          xdotool key Return
-          sleep 2
-          shot screenshots/demo-renamed.png
-          require_row screenshots/demo-renamed.png "Project notes"
-          require_row screenshots/demo-renamed.png "Specs"
-          require_absent screenshots/demo-renamed.png "Meeting notes"
-          open_menu screenshots/demo-delete-menu.png "Project notes" "Delete"
-          click_label screenshots/demo-delete-menu.png "Delete" 350 100 1270 790
-          shot screenshots/demo-delete-confirm.png
-          locate screenshots/demo-delete-confirm.png "Cancel" 350 145 1250 370 >/dev/null
-          click_label screenshots/demo-delete-confirm.png "Cancel" 350 145 1250 370
-          shot screenshots/demo-delete-cancelled.png
-          require_row screenshots/demo-delete-cancelled.png "Project notes"
-          open_menu screenshots/demo-delete-menu-again.png "Project notes" "Delete"
-          click_label screenshots/demo-delete-menu-again.png "Delete" 350 100 1270 790
-          shot screenshots/demo-delete-confirm-again.png
-          cancel_point="$(locate screenshots/demo-delete-confirm-again.png "Cancel" 350 145 850 370)" || { echo "::error::Delete confirmation buttons not visible"; exit 1; }
-          read -r cancel_x cancel_y <<<"$cancel_point"
-          click_label screenshots/demo-delete-confirm-again.png "Delete" "$((cancel_x+15))" "$((cancel_y-10))" 850 "$((cancel_y+10))"
-          shot screenshots/demo-deleted.png
-          require_row screenshots/demo-deleted.png "Specs"
-          require_absent screenshots/demo-deleted.png "Project notes"
-          printf '%s\n' "Keyboard Tab/Return reached More actions; Down/Return invoked Rename. Renamed Meeting notes to Project notes; cancelled first delete; confirmed second delete; Specs remains." > screenshots/UI-CHECKS.txt
+          shot screenshots/demo-filter-selected.png
+          locate screenshots/demo-filter-selected.png "Copy links 1" 350 145 1270 245 >/dev/null
+          # Click the filter field again, then clear the query.
+          point="$(locate screenshots/demo-filter-selected.png "Roadmap" 350 185 900 245)"
+          read -r filter_x filter_y <<<"$point"
+          xdotool mousemove "$filter_x" "$filter_y" click 1
+          xdotool key ctrl+a BackSpace
+          sleep 1
+          shot screenshots/demo-filter-cleared.png
+          require_row screenshots/demo-filter-cleared.png "Specs"
+          require_row screenshots/demo-filter-cleared.png "Postmortem-Draft.docx"
+          # Sorting is a local presentation change; folders still remain first.
+          click_label screenshots/demo-filter-cleared.png "Sort Name" 350 145 1270 245
+          shot screenshots/demo-sort-menu.png
+          locate screenshots/demo-sort-menu.png "Descending" 350 145 1270 780 >/dev/null
+          xdotool key Down Down Down Down Return
+          sleep 1
+          shot screenshots/demo-sort-size.png
+          locate screenshots/demo-sort-size.png "Sort Size" 350 145 1270 245 >/dev/null
+          click_label screenshots/demo-sort-size.png "Sort Size" 350 145 1270 245
+          shot screenshots/demo-sort-direction.png
+          click_label screenshots/demo-sort-direction.png "Descending" 350 145 1270 780
+          shot screenshots/demo-sort-descending.png
+          point_largest="$(locate screenshots/demo-sort-descending.png "Screenshots.zip" 420 210 850 780)"
+          point_smaller="$(locate screenshots/demo-sort-descending.png "Roadmap-Q4.pptx" 420 210 850 780)"
+          point_folder="$(locate screenshots/demo-sort-descending.png "Specs" 420 210 850 780)"
+          read -r x largest_y <<<"$point_largest"
+          read -r x smaller_y <<<"$point_smaller"
+          read -r x folder_y <<<"$point_folder"
+          test "$folder_y" -lt "$largest_y"
+          test "$largest_y" -lt "$smaller_y"
+          printf '%s\n' "Filter Roadmap shows only the intended file; selected links count one; clear restores hidden entries; size descending places Screenshots.zip above Roadmap-Q4.pptx and folders remain first." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: library-delete-rename-demo
+          name: library-organize-demo
           path: screenshots/
           if-no-files-found: warn
           retention-days: 7
