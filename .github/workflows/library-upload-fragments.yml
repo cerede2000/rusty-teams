@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      SOURCE_SHA: 878b26e692407e83aee3d6dc58a56731be24095f
+      SOURCE_SHA: fb2ee3b0ce9ccf7f73b261ea1eed7347c77cdd26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -25,5 +25,5 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           rustfmt --edition 2024 --check crates/graph/src/library.rs crates/graph/src/files.rs
-      - name: Run Graph and session library tests
-        run: cargo test --locked -p graph -p session --lib --no-fail-fast
+      - name: Run Graph, session and core library tests
+        run: cargo test --locked -p graph -p session -p teams-core --lib --no-fail-fast
