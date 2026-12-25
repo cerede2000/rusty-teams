@@ -1,17 +1,17 @@
-name: Windows advanced channel library transfer validation
+name: Windows library delete and rename validation
 on:
   push:
-    branches: [ci/1127-channel-library-actions-windows]
+    branches: [ci/1127-delete-rename-windows]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-actions-windows
+  group: library-delete-rename-windows
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 1ca3f60b75ca37f3c12714bc5aa68eca8550fcc6
+  SOURCE_SHA: 19ac1adc6c85283090f85256fb4f5d11113d0f48
 jobs:
   format:
     name: Rust formatting
@@ -32,7 +32,7 @@ jobs:
         shell: bash
         env:
           CARGO_TERM_COLOR: never
-          BASE_SHA: f06f1cb8f55f38f71f12f070148128b318d6995f
+          BASE_SHA: ad94f93dfe43770f518a8bec4b90a0c137892b0a
         run: |
           head_rc=0
           cargo fmt -- --check > "$RUNNER_TEMP/head-fmt.txt" 2>&1 || head_rc=$?
