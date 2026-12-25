@@ -98,11 +98,12 @@ impl DemoLibrary {
 
     /// Demo-only explicit create/copy flow. Missing folders are never recreated.
     pub fn upload_name_taken(&self, parent_id: &str, name: &str) -> Option<bool> {
+        let name = name.to_lowercase();
         Some(
             self.children
                 .get(parent_id)?
                 .iter()
-                .any(|entry| entry.name.eq_ignore_ascii_case(name)),
+                .any(|entry| entry.name.to_lowercase() == name),
         )
     }
 
@@ -128,7 +129,8 @@ impl DemoLibrary {
                 Some(dot) if dot > 0 => name.split_at(dot),
                 _ => (name, ""),
             };
-            (1..1000).find_map(|number| {
+            // Same finite candidate range as the Graph strict upload flow.
+            (1..50).find_map(|number| {
                 let candidate = format!("{stem} {number}{extension}");
                 (self.upload_name_taken(parent_id, &candidate) == Some(false)).then_some(candidate)
             })?
@@ -352,6 +354,22 @@ mod tests {
                 .is_none()
         );
         assert_eq!(library.upload_name_taken("missing", "new.txt"), None);
+        library.add_file(&root.id, "Été.pdf", 10);
+        library.add_file(&root.id, "Été 1.pdf", 11);
+        assert_eq!(library.upload_name_taken(&root.id, "été.pdf"), Some(true));
+        assert!(
+            library
+                .upload_file_explicit(&root.id, "été.pdf", 3, false)
+                .is_none()
+        );
+        assert_eq!(
+            library
+                .upload_file_explicit(&root.id, "été.pdf", 3, true)
+                .unwrap()
+                .name,
+            "été 2.pdf"
+        );
+        assert_eq!(library.upload_name_taken(&root.id, "ete.pdf"), Some(false));
     }
 
     #[test]

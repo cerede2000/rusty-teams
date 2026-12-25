@@ -1481,6 +1481,7 @@ impl ConversationView {
                     Err(reason) => Some(Err(reason)),
                     Ok(file) => {
                         let size = file.bytes.len() as u64;
+                        drop(file); // Demo only models metadata, not contents.
                         let conflict = this
                             .update(cx, |this, cx| {
                                 if !this.demo_upload_target_is_current(&conversation, &folder, cx) {
