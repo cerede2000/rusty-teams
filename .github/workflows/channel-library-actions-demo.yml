@@ -1,20 +1,20 @@
-name: Bulk library file deletion core validation
+name: Read-only library version history core validation
 on:
   push:
-    branches: [ci/1127-bulk-delete-core]
+    branches: [ci/1127-version-history-core]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-bulk-delete-core
+  group: library-version-history-core
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 4dbdadb41381ae7130d44e1a60f145dcd6912938
+  SOURCE_SHA: 908b12877c8fa61e36364c4e40cd461d88ce5fc2
 jobs:
   demo:
-    name: Linux guarded deletion core tests
+    name: Linux version history core tests
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,12 +39,13 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/error.rs crates/ui/state/src/notice/errors.rs crates/ui/conversation/src/views/conversation/shared.rs
-      - name: Run guarded deletion regressions and core tests
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/lib.rs crates/core/src/library.rs crates/core/src/lib.rs crates/core/src/remote.rs
+      - name: Run read-only version metadata regressions and core tests
         run: |
           set -o pipefail
-          cargo test --lib -p graph -p teams-core 2>&1 | tee "$RUNNER_TEMP/bulk-delete-test.log"
-          grep -E 'bulk_delete_cancellation_after_preflight_sends_no_delete .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
-          grep -E 'bulk_delete_cancellation_after_submission_keeps_actual_result .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
-          grep -E 'bulk_delete_rejects_nonfile_facets_even_if_identity_and_version_match .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
-          grep -E 'bulk_delete_requires_confirmed_204_not_other_success_status .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
+          cargo test --lib -p graph -p teams-core 2>&1 | tee "$RUNNER_TEMP/version-history-test.log"
+          grep -E 'library_version_history_reads_original_item_and_discards_signed_urls .*ok' "$RUNNER_TEMP/version-history-test.log"
+          grep -E 'library_version_history_rejects_foreign_or_other_collection_next_links .*ok' "$RUNNER_TEMP/version-history-test.log"
+          grep -E 'library_version_history_reports_truncation_and_invalid_ids .*ok' "$RUNNER_TEMP/version-history-test.log"
+      - name: Verify Microsoft host registry
+        run: cargo test -p chatsvc --test internal_endpoints
