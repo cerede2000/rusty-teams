@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: ee58a99d99edf1f8419b34cdcdd9f2331b12a380
+  SOURCE_SHA: c832dc404cd347d40b1b852c2d932975c31a05f7
 jobs:
   format:
     name: Rust formatting
