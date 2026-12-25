@@ -1,0 +1,1 @@
+Synthetic demo selected two files, used actual Delete (2) confirmation, cancelled and verified both rows remained, then confirmed and verified both chosen rows absent while unrelated file and folder remained. No live SharePoint data used.
