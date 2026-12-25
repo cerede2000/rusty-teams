@@ -1,0 +1,1 @@
+Synthetic demo chose an existing file name using the actual portal picker; explicit Cancel left the original row, with no copy. Explicit Upload a copy left the original row and added a numbered copy. No Replace option. Data preservation separately verified by GPUI and demo-model regression tests.
