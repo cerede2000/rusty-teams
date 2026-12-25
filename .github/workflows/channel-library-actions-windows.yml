@@ -1,17 +1,17 @@
-name: Windows shared library filtering and sorting validation
+name: Windows selected library files download validation
 on:
   push:
-    branches: [ci/1127-organize-windows]
+    branches: [ci/1127-bulk-download-windows]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-organize-windows
+  group: library-bulk-download-windows
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 2214a5330f75168c84e9e4a8ee99803a4374f5f1
+  SOURCE_SHA: f4c37637aded6a137a949938d45b2796b83ee4e2
 jobs:
   format:
     name: Rust formatting
