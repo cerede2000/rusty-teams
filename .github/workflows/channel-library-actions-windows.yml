@@ -1,17 +1,17 @@
-name: Windows library delete and rename validation
+name: Windows shared library filtering and sorting validation
 on:
   push:
-    branches: [ci/1127-delete-rename-windows]
+    branches: [ci/1127-organize-windows]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-delete-rename-windows
+  group: library-organize-windows
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 9be07fc940de3367e23b7de1ac5715c1e4f674fc
+  SOURCE_SHA: a137640ef14ec077ab5a086ca2dabb02b294ef7e
 jobs:
   format:
     name: Rust formatting
