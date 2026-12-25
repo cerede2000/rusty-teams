@@ -1,20 +1,20 @@
-name: Read-only library copy preflight and monitor core validation
+name: Strict native library copy transport validation
 on:
   push:
-    branches: [ci/1127-copy-read-only]
+    branches: [ci/1127-copy-strict-transport]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-copy-read-only-core
+  group: library-copy-strict-transport
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 2aae1382be99c6ee875068bf45067505fa71ec52
+  SOURCE_SHA: 76693e28f6dbef93a3cd17b791d976648cb53d88
 jobs:
   demo:
-    name: Linux copy preflight and monitor core tests
+    name: Linux one-shot copy HTTP tests
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/copy.rs crates/graph/src/lib.rs crates/session/src/trusted_url.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/copy.rs crates/graph/src/lib.rs crates/session/src/trusted_url.rs crates/session/src/strict_copy.rs crates/session/src/native.rs crates/session/src/session.rs crates/session/src/lib.rs
       - name: Run copy validation regressions and full library tests
         run: |
           set -o pipefail
@@ -49,5 +49,12 @@ jobs:
           grep -E 'library_copy_result_requires_exact_distinct_new_file_at_destination .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'library_copy_preflight_reads_only_exact_items_and_honors_cancel .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'library_copy_monitor_url_refuses_origin_and_path_smuggling .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_uses_actual_location_not_body .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_never_retries_or_redirects_submission .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_rejects_ambiguous_location .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_monitor_rejects_stale_session_before_network .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_monitor_never_follows_redirects .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_monitor_is_anonymous_and_bounded .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_submission_fails_closed_before_token_lookup .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
