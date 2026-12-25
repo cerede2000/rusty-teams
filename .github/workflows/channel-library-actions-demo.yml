@@ -1,17 +1,17 @@
 name: Selected library files deletion demo evidence
 on:
   push:
-    branches: [ci/1127-bulk-delete-screenshots]
+    branches: [ci/1127-org-cancel-retest-demo]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-bulk-delete-demo
+  group: org-cancel-retest-demo
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 032d456701b9ce187681be505a2949934d053d8d
+  SOURCE_SHA: 146094fd64b2fad4bbac530552287312d4ac0607
 jobs:
   demo:
     name: Authentic Linux demo screenshots
