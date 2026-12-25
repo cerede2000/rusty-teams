@@ -1,17 +1,17 @@
-name: Windows library delete and rename validation
+name: Windows read-only folder colors validation
 on:
   push:
-    branches: [ci/1127-delete-rename-windows]
+    branches: [ci/1127-color-read-only-windows]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-delete-rename-windows
+  group: library-color-read-only-windows
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: c832dc404cd347d40b1b852c2d932975c31a05f7
+  SOURCE_SHA: d345e5f55479085961aadd178155f311225fbedb
 jobs:
   format:
     name: Rust formatting
@@ -32,7 +32,7 @@ jobs:
         shell: bash
         env:
           CARGO_TERM_COLOR: never
-          BASE_SHA: ad94f93dfe43770f518a8bec4b90a0c137892b0a
+          BASE_SHA: c832dc404cd347d40b1b852c2d932975c31a05f7
         run: |
           head_rc=0
           cargo fmt -- --check > "$RUNNER_TEMP/head-fmt.txt" 2>&1 || head_rc=$?
