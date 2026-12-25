@@ -13,6 +13,7 @@ mod request;
 mod request_count;
 mod scope;
 mod session;
+mod strict_copy;
 #[cfg(test)]
 mod test_tab;
 pub mod token_plane;
@@ -45,6 +46,7 @@ pub use session::{
     ASKS_FOR_SIGN_IN_SCRIPT, DEFAULT_ENDPOINT, PERSONAL_SESSION_WITHDRAWN, Session, SessionConfig,
     SessionLifetime, TabHold, UNSEAL_SCRIPT,
 };
+pub use strict_copy::{CopyMonitor, CopyMonitorReport, CopySubmission};
 pub use token_plane::{CONSUMER_TENANT_ID, CONSUMERS_AUTHORITY, TokenPlane, TokenTransport};
 pub use trace::{RequestTrace, TraceSink};
 pub use transport::{BoxFuture, CdpTransport, Diagnosis, ExpectedUser, OpenedTab, Transport};
