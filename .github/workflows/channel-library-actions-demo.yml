@@ -1,20 +1,20 @@
-name: Strict native library copy transport validation
+name: Bounded copy observation and verification
 on:
   push:
-    branches: [ci/1127-copy-strict-transport]
+    branches: [ci/1127-copy-bounded-observation]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-copy-strict-transport
+  group: library-copy-bounded-observation
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 9d3610fdae61481ef0b7d9da9a62005b97ea706e
+  SOURCE_SHA: cff21ed3d4181d780d96000b1d6170c15d18699d
 jobs:
   demo:
-    name: Linux one-shot copy HTTP tests
+    name: Linux bounded Copy state machine tests
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -59,5 +59,11 @@ jobs:
           grep -E 'strict_copy_request_pins_name_and_fail_on_conflict .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'strict_copy_lost_response_is_not_replayed .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'strict_copy_cancelled_while_queued_never_looks_up_token .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_ambiguous_retry_after_cannot_trigger_early_poll .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'library_copy_observation_requires_independent_verified_item .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'library_copy_observation_bounds_polls_deadline_and_retry_after .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'library_copy_observation_does_not_verify_unknown_or_stopped_reports .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'library_copy_preflight_stale_session_stops_before_destination .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'library_copy_observation_verifies_exact_graph_id_not_resource_location .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
