@@ -1,20 +1,20 @@
-name: Shared message row actions validation
+name: Bulk library file deletion core validation
 on:
   push:
-    branches: [ci/1127-shared-message-actions]
+    branches: [ci/1127-bulk-delete-core]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-message-actions
+  group: library-bulk-delete-core
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 14c75d425b237cd0ed56c4e757a591fe4e038a7e
+  SOURCE_SHA: ebc57ae07c523cfd23b65b7e54774dd9636d234f
 jobs:
   demo:
-    name: Linux shared message action tests
+    name: Linux guarded deletion core tests
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,11 +39,10 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/conversation/src/views/recap_tab.rs
-      - name: Run message action regressions
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs
+      - name: Run guarded deletion regressions and core tests
         run: |
           set -o pipefail
-          cargo test --workspace shared_message_ -- --nocapture 2>&1 | tee "$RUNNER_TEMP/shared-message-test.log"
-          grep -E 'shared_message_copy_uses_original_safe_reference_only .*ok' "$RUNNER_TEMP/shared-message-test.log"
-          grep -E 'shared_message_actions_reject_stale_hidden_and_replaced_rows .*ok' "$RUNNER_TEMP/shared-message-test.log"
-          grep -E 'shared_message_more_actions_copy_link_is_keyboard_reachable .*ok' "$RUNNER_TEMP/shared-message-test.log"
+          cargo test --lib -p graph -p teams-core 2>&1 | tee "$RUNNER_TEMP/bulk-delete-test.log"
+          grep -E 'bulk_delete_cancellation_after_preflight_sends_no_delete .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
+          grep -E 'bulk_delete_cancellation_after_submission_keeps_actual_result .*ok' "$RUNNER_TEMP/bulk-delete-test.log"
