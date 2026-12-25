@@ -1,20 +1,20 @@
-name: Read-only library version history core validation
+name: Read-only library copy preflight and monitor core validation
 on:
   push:
-    branches: [ci/1127-version-history-core]
+    branches: [ci/1127-copy-read-only]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-version-history-core
+  group: library-copy-read-only-core
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 6df47a70f1c44bd3d781faae120441184a70ddbe
+  SOURCE_SHA: 2aae1382be99c6ee875068bf45067505fa71ec52
 jobs:
   demo:
-    name: Linux version history core tests
+    name: Linux copy preflight and monitor core tests
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,14 +39,15 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/lib.rs crates/core/src/library.rs crates/core/src/lib.rs crates/core/src/remote.rs
-      - name: Run read-only version metadata regressions and core tests
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/copy.rs crates/graph/src/lib.rs crates/session/src/trusted_url.rs
+      - name: Run copy validation regressions and full library tests
         run: |
           set -o pipefail
-          cargo test --lib -p graph -p teams-core 2>&1 | tee "$RUNNER_TEMP/version-history-test.log"
-          grep -E 'library_version_history_reads_original_item_and_discards_signed_urls .*ok' "$RUNNER_TEMP/version-history-test.log"
-          grep -E 'library_version_history_rejects_foreign_or_other_collection_next_links .*ok' "$RUNNER_TEMP/version-history-test.log"
-          grep -E 'library_version_history_reports_truncation_and_invalid_ids .*ok' "$RUNNER_TEMP/version-history-test.log"
-          grep -E 'library_version_history_accepts_equivalent_escaping_only_for_exact_segments .*ok' "$RUNNER_TEMP/version-history-test.log"
+          cargo test --lib -p graph -p session -p teams-core 2>&1 | tee "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'library_copy_requires_fresh_ordinary_direct_children .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'library_copy_monitor_never_treats_acceptance_or_progress_as_success .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'library_copy_result_requires_exact_distinct_new_file_at_destination .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'library_copy_preflight_reads_only_exact_items_and_honors_cancel .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'library_copy_monitor_url_refuses_origin_and_path_smuggling .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
