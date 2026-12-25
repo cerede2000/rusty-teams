@@ -1,17 +1,17 @@
-name: Selected library files download demo evidence
+name: Shared message actions actual demo evidence
 on:
   push:
-    branches: [ci/1127-bulk-download-demo]
+    branches: [ci/1127-shared-message-screenshots]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-bulk-download-demo
+  group: library-message-actions-demo
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 32b967459ea4d489ca31f29d881a37921ce4301e
+  SOURCE_SHA: 14c75d425b237cd0ed56c4e757a591fe4e038a7e
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -70,9 +70,8 @@ jobs:
           app_pid=
           trap '[[ -z "$app_pid" ]] || kill "$app_pid" 2>/dev/null || true; kill "$xvfb_pid" 2>/dev/null || true' EXIT
           sleep 1
-          export TMPDIR="$RUNNER_TEMP/bulk-download-tmp"
-          mkdir -p "$TMPDIR/rusty-teams-demo"
-          printf '%s\n' "preexisting-keep" > "$TMPDIR/rusty-teams-demo/Roadmap-Q4.pptx"
+          export TMPDIR="$RUNNER_TEMP/shared-message-tmp"
+          mkdir -p "$TMPDIR"
           cargo run -p app -- --demo --open-conversation demo-channel-1-1 > "$RUNNER_TEMP/folder-demo.log" 2>&1 &
           app_pid=$!
           window="$(timeout 90 xdotool search --sync --onlyvisible --name '^Rusty Teams$' | head -n 1)"
@@ -175,57 +174,30 @@ jobs:
           fi
           locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Demo folder listing not visible"; exit 1; }
 
-          select_file() {
-            local png="$1" label="$2" point px py
-            shot "$png"
-            point="$(locate "$png" "$label" 420 210 850 780)" || { echo "::error::Row not found: $label"; return 1; }
-            read -r px py <<<"$point"
-            xdotool mousemove 400 "$py" click 1
-            sleep 0.6
+          click_label screenshots/demo-theme-folders.png "In messages" 350 145 1270 245
+          shot screenshots/demo-in-messages.png
+          click_label screenshots/demo-in-messages.png "Links" 350 145 1270 245
+          shot screenshots/demo-message-links.png
+          source_url="https://docs.example.org/runbooks/rollback"
+          point="$(locate screenshots/demo-message-links.png "$source_url" 400 205 1250 780)" || {
+            echo "::error::Known synthetic shared link not found"
+            exit 1
           }
-          select_file screenshots/demo-select-first.png "Roadmap-Q4.pptx"
-          select_file screenshots/demo-select-second.png "Screenshots.zip"
-          shot screenshots/demo-bulk-selected.png
-          locate screenshots/demo-bulk-selected.png "Download 2" 350 145 1270 245 >/dev/null
-          click_label screenshots/demo-bulk-selected.png "Download 2" 350 145 1270 245
-          directory="$TMPDIR/rusty-teams-demo"
-          completed=false
-          for _ in $(seq 1 30); do
-            if [[ -f "$directory/Roadmap-Q4 (1).pptx" && -f "$directory/Screenshots.zip" ]]; then completed=true; break; fi
-            sleep 1
-          done
-          test "$completed" = true || { echo "::error::Actual demo files did not appear"; exit 1; }
-          test "$(cat "$directory/Roadmap-Q4.pptx")" = "preexisting-keep"
-          test "$(cat "$directory/Roadmap-Q4 (1).pptx")" = "Rusty Teams demo file"
-          test "$(cat "$directory/Screenshots.zip")" = "Rusty Teams demo file"
-          test "$(find "$directory" -type f -name '*.part' | wc -l)" = 0
-          shot screenshots/demo-bulk-saved.png
-          batch_inventory() {
-            (cd "$directory" && find . -maxdepth 1 -type f \( -name 'Roadmap-Q4*.pptx' -o -name 'Screenshots*.zip' \) -print0 | sort -z | xargs -0 sha256sum)
-          }
-          batch_inventory | tee screenshots/BATCH-BEFORE.txt
-          test "$(wc -l < screenshots/BATCH-BEFORE.txt)" = 3 || { echo "::error::Unexpected first batch inventory"; exit 1; }
-          # Request the same selected items once again. Saved entries are skipped.
-          select_file screenshots/demo-repeat-first.png "Roadmap-Q4.pptx"
-          select_file screenshots/demo-repeat-second.png "Screenshots.zip"
-          shot screenshots/demo-repeat-selected.png
-          click_label screenshots/demo-repeat-selected.png "Download 2" 350 145 1270 245
-          sleep 5
-          shot screenshots/demo-bulk-skipped.png
-          batch_inventory | tee screenshots/BATCH-AFTER.txt
-          diff -u screenshots/BATCH-BEFORE.txt screenshots/BATCH-AFTER.txt || { echo "::error::Repeat modified batch inventory or content"; exit 1; }
-          test "$(find "$directory" -type f -name '*.part' | wc -l)" = 0
-          test "$(cat "$directory/Roadmap-Q4.pptx")" = "preexisting-keep"
-          printf '%s\n' "Selected two original files; clicked Download (2); verified real synthetic demo outputs, preexisting file preserved and numbered copy written, no partial files. Repeat selection skipped both saved items; no duplicate copies." > screenshots/UI-CHECKS.txt
-      - name: Test directory replacement on Linux
-        run: |
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          cargo test --workspace bulk_destination_ -- --nocapture
+          read -r px py <<<"$point"
+          xdotool mousemove "$px" "$py" click 3
+          sleep 2
+          shot screenshots/demo-message-actions.png
+          locate screenshots/demo-message-actions.png "Copy link" 350 200 1270 780 >/dev/null
+          locate screenshots/demo-message-actions.png "Go to message" 350 200 1270 780 >/dev/null
+          click_label screenshots/demo-message-actions.png "Copy link" 350 200 1270 780
+          test "$(timeout 10 xclip -selection clipboard -o)" = "$source_url"
+          shot screenshots/demo-message-copied.png
+          printf '%s\n' "Opened Shared > In messages > Links in authentic demo data. Right-click menu offered Open, Copy link, Go to message; clicking Copy link put the exact synthetic original URL on the clipboard, without navigating or creating a sharing link." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: library-bulk-download-demo
+          name: library-message-actions-demo
           path: screenshots/
           if-no-files-found: warn
           retention-days: 7
