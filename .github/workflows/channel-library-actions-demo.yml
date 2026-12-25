@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 72d1ca04ff2d89b61261304ef94cfe6d020b4b0a
+  SOURCE_SHA: 4038dfe5a9bc9a2ddde3eec751eae545ad0a3e7d
 jobs:
   demo:
     name: Linux demo conflict tests
