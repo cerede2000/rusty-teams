@@ -76,18 +76,64 @@ fn version_target_in(parent: &DriveFolder, entry: &DriveEntry) -> bool {
         && entry.parent_item_id.as_deref() == Some(parent.item_id.as_str())
 }
 
+fn decoded_version_segment(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'%'
+            && !bytes
+                .get(index + 1..index + 3)
+                .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+        {
+            return None;
+        }
+    }
+    let decoded = percent_encoding::percent_decode_str(segment)
+        .decode_utf8()
+        .ok()?;
+    if decoded.is_empty()
+        || matches!(decoded.as_ref(), "." | "..")
+        || decoded.contains(['/', '\\'])
+        || decoded
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    Some(decoded.into_owned())
+}
+
 fn same_version_endpoint(base: &str, link: &str) -> bool {
-    // Preserve the original method, drive, item and collection path. Treat
-    // Graph's query string as opaque, but never follow another endpoint.
-    link.strip_prefix(base)
-        .and_then(|suffix| suffix.strip_prefix('?'))
-        .is_some_and(|query| {
-            !query.is_empty()
-                && !query.contains(['#', '\\'])
-                && !query
-                    .chars()
-                    .any(|ch| ch.is_control() || ch.is_whitespace())
-        })
+    // base is constructed by urls::drive_item, not from a server response.
+    // Keep its HTTPS origin and exact decoded path segments; Graph may
+    // return the same ID with equivalent percent escaping (e.g. b! vs b%21).
+    let Some((origin, base_path)) = base.split_once("/v1.0/") else {
+        return false;
+    };
+    let Some((path, query)) = link
+        .strip_prefix(origin)
+        .and_then(|suffix| suffix.split_once('?'))
+    else {
+        return false;
+    };
+    let Some(path) = path.strip_prefix("/v1.0/") else {
+        return false;
+    };
+    if query.is_empty()
+        || query.contains(['#', '\\'])
+        || link.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        || path.contains('#')
+    {
+        return false;
+    }
+    let decoded = |path: &str| {
+        path.split('/')
+            .map(decoded_version_segment)
+            .collect::<Option<Vec<_>>>()
+    };
+    match (decoded(base_path), decoded(path)) {
+        (Some(expected), Some(actual)) => expected == actual && expected.len() == 5,
+        _ => false,
+    }
 }
 
 impl DriveEntry {
@@ -721,6 +767,30 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].folder_color, None);
         assert_eq!(entries[0].drive_id, "drive");
+    }
+
+    #[test]
+    fn library_version_history_accepts_equivalent_escaping_only_for_exact_segments() {
+        let base = format!("{}/versions", urls::drive_item("b!drive-id", "item.id"));
+        let origin = base.split_once("/v1.0/").unwrap().0;
+        assert!(same_version_endpoint(
+            &base,
+            &format!("{origin}/v1.0/drives/b!drive-id/items/item.id/versions?$skiptoken=x")
+        ));
+        assert!(same_version_endpoint(
+            &base,
+            &format!("{origin}/v1.0/drives/b%21drive%2did/items/item%2eid/versions?$skiptoken=x")
+        ));
+        for link in [
+            format!("{origin}.evil.example/v1.0/drives/b!drive-id/items/item.id/versions?x"),
+            format!("{origin}/v1.0/drives/b!drive-id/items/other/versions?x"),
+            format!("{origin}/v1.0/drives/b!drive-id/items/item.id%2Fversions/versions?x"),
+            format!("{origin}/v1.0/drives/b!drive-id/items/item.id/../versions?x"),
+            format!("{origin}/v1.0/drives/b!drive-id/items/item.id/versions?x#fragment"),
+            format!("{base}?x y"),
+        ] {
+            assert!(!same_version_endpoint(&base, &link), "{link}");
+        }
     }
 
     async fn version_history_fixture(
