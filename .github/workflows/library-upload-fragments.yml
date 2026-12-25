@@ -1,0 +1,29 @@
+name: Strict library upload fragment validation
+on:
+  push:
+    branches: [ci/1127-upload-fragments]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  graph:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SOURCE_SHA: 2796c871c6b809ce32ba0cdf096ef13d5c623502
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.1
+          components: rustfmt
+      - uses: ./.github/actions/setup-linux
+      - name: Verify source and formatting
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          rustfmt --edition 2024 --check crates/graph/src/library.rs crates/graph/src/files.rs
+      - name: Run Graph and session library tests
+        run: cargo test --locked -p graph -p session --lib --no-fail-fast
