@@ -1,20 +1,20 @@
-name: Selected library files download demo evidence
+name: Prototype explicit upload conflict demo validation
 on:
   push:
-    branches: [ci/1127-bulk-download-demo]
+    branches: [ci/1127-upload-demo]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-bulk-download-demo
+  group: library-upload-conflicts-demo
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 32b967459ea4d489ca31f29d881a37921ce4301e
+  SOURCE_SHA: 72d1ca04ff2d89b61261304ef94cfe6d020b4b0a
 jobs:
   demo:
-    name: Authentic Linux demo screenshots
+    name: Linux demo conflict tests
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -34,198 +34,14 @@ jobs:
         with:
           key: library-actions-demo
           cache-on-failure: true
-      - name: Install headless screenshot dependencies
-        run: |
-          sudo apt-get install -y xvfb xdotool xclip imagemagick mesa-vulkan-drivers locales tesseract-ocr tesseract-ocr-eng
-          sudo locale-gen en_US.UTF-8
-      - name: Verify the exact Cargo lockfile
+      - name: Verify source and format
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/library-cargo-metadata.json"
-          git diff --exit-code HEAD -- Cargo.lock
-
-      - name: Build exact PR code
+          rustfmt --edition 2024 --config skip_children=true --check crates/ui/conversation/src/views/conversation.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/demo/src/demo_library.rs crates/ui/state/src/notice/errors.rs
+      - name: Run explicit demo workflow regressions
         run: |
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          cargo build -p app
-      - name: Capture the actual demo window
-        env:
-          LANG: en_US.UTF-8
-          LC_ALL: en_US.UTF-8
-        run: |
-          set -euo pipefail
-          mkdir -p screenshots
-          git rev-parse HEAD > screenshots/SOURCE-COMMIT.txt
-          export XDG_DATA_HOME="$RUNNER_TEMP/folder-demo-data"
-          export XDG_CONFIG_HOME="$RUNNER_TEMP/folder-demo-config"
-          export XDG_CACHE_HOME="$RUNNER_TEMP/folder-demo-cache"
-          mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
-          export DISPLAY=:79
-          unset WAYLAND_DISPLAY
-          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1)"
-          test -f "$VK_ICD_FILENAMES"
-          Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp > "$RUNNER_TEMP/xvfb.log" 2>&1 &
-          xvfb_pid=$!
-          app_pid=
-          trap '[[ -z "$app_pid" ]] || kill "$app_pid" 2>/dev/null || true; kill "$xvfb_pid" 2>/dev/null || true' EXIT
-          sleep 1
-          export TMPDIR="$RUNNER_TEMP/bulk-download-tmp"
-          mkdir -p "$TMPDIR/rusty-teams-demo"
-          printf '%s\n' "preexisting-keep" > "$TMPDIR/rusty-teams-demo/Roadmap-Q4.pptx"
-          cargo run -p app -- --demo --open-conversation demo-channel-1-1 > "$RUNNER_TEMP/folder-demo.log" 2>&1 &
-          app_pid=$!
-          window="$(timeout 90 xdotool search --sync --onlyvisible --name '^Rusty Teams$' | head -n 1)"
-          for _ in 1 2 3 4 5; do
-            xdotool windowmove "$window" 0 0
-            xdotool windowsize "$window" 1280 800
-            sleep 1
-            eval "$(xdotool getwindowgeometry --shell "$window")"
-            if [[ "$WIDTH" == 1280 && "$HEIGHT" == 800 ]]; then break; fi
-          done
-          test "$WIDTH" = 1280 && test "$HEIGHT" = 800
-          xdotool windowfocus --sync "$window"
-          sleep 5
-          shot() {
-            import -window root -crop '1280x800+0+0' +repage "$1"
-          }
-          # OCR is used only to locate visible UI elements on authentic captures.
-          cat >"$RUNNER_TEMP/find-label.py" <<'PY'
-          import collections, csv, re, sys
-          path, phrase, xmin, ymin, xmax, ymax = sys.argv[1:]
-          xmin, ymin, xmax, ymax = map(int, (xmin, ymin, xmax, ymax))
-          normalize = lambda text: re.sub(r"[^a-z0-9]", "", text.lower())
-          needle = normalize(phrase)
-          groups = collections.defaultdict(list)
-          with open(path, newline="") as stream:
-              for row in csv.DictReader(stream, delimiter="\t"):
-                  if row["level"] != "5" or not row["text"].strip():
-                      continue
-                  left, top, width, height = (int(row[k]) for k in ("left", "top", "width", "height"))
-                  if not (xmin <= left + width / 2 <= xmax and ymin <= top + height / 2 <= ymax):
-                      continue
-                  group = tuple(row[k] for k in ("page_num", "block_num", "par_num", "line_num"))
-                  groups[group].append((left, top, width, height, normalize(row["text"])))
-          for words in groups.values():
-              words.sort()
-              for start in range(len(words)):
-                  value = ""
-                  for end in range(start, min(len(words), start + 8)):
-                      value += words[end][4]
-                      if value == needle:
-                          selected = words[start:end + 1]
-                          left = min(w[0] for w in selected)
-                          right = max(w[0] + w[2] for w in selected)
-                          top = min(w[1] for w in selected)
-                          bottom = max(w[1] + w[3] for w in selected)
-                          print((left + right) // 2, (top + bottom) // 2)
-                          sys.exit(0)
-                      if not needle.startswith(value):
-                          break
-          sys.exit(1)
-          PY
-          locate() {
-            local png="$1" label="$2" xmin="$3" ymin="$4" xmax="$5" ymax="$6"
-            local scale image tsv psm point px py
-            tsv="$RUNNER_TEMP/folder-demo-ocr.tsv"
-            for scale in 1 2; do
-              image="$png"
-              if [[ "$scale" == 2 ]]; then
-                image="$RUNNER_TEMP/folder-demo-ocr-2x.png"
-                convert "$png" -resize 200% "$image" || return 2
-              fi
-              for psm in 11 6; do
-                tesseract "$image" stdout --psm "$psm" tsv > "$tsv" 2>/dev/null || return 2
-                if point="$(python3 "$RUNNER_TEMP/find-label.py" "$tsv" "$label" "$((xmin*scale))" "$((ymin*scale))" "$((xmax*scale))" "$((ymax*scale))")"; then
-                  read -r px py <<<"$point"
-                  printf '%s %s\n' "$((px/scale))" "$((py/scale))"
-                  return 0
-                fi
-              done
-            done
-            return 1
-          }
-          require_row() {
-            locate "$1" "$2" 420 210 850 780 >/dev/null || { echo "::error::Visible library row not found: $2 in $1"; return 1; }
-          }
-          require_absent() {
-            local rc=0
-            locate "$1" "$2" 420 210 850 780 >/dev/null || rc=$?
-            if [[ "$rc" != 1 ]]; then echo "::error::Could not establish row absence: $2 in $1"; return 1; fi
-          }
-          click_label() {
-            local point
-            point="$(locate "$@")" || { echo "::error::Demo UI label not found: $2"; return 1; }
-            read -r px py <<<"$point"
-            echo "Clicking visible label $2 at $px,$py"
-            xdotool mousemove "$px" "$py" click 1
-            sleep 2
-          }
-          shot screenshots/demo-channel.png
-          # The exact prior head's capture shows the English channel tab is Shared, not Files.
-          if locate screenshots/demo-channel.png "Shared" 360 70 1280 145; then
-            click_label screenshots/demo-channel.png "Shared" 360 70 1280 145
-          else
-            click_label screenshots/demo-channel.png "Files" 360 35 1280 145
-          fi
-          shot screenshots/demo-theme-folders.png
-          if ! locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null; then
-            click_label screenshots/demo-theme-folders.png "In library" 350 125 1250 240
-            shot screenshots/demo-theme-folders.png
-          fi
-          locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Demo folder listing not visible"; exit 1; }
-
-          select_file() {
-            local png="$1" label="$2" point px py
-            shot "$png"
-            point="$(locate "$png" "$label" 420 210 850 780)" || { echo "::error::Row not found: $label"; return 1; }
-            read -r px py <<<"$point"
-            xdotool mousemove 400 "$py" click 1
-            sleep 0.6
-          }
-          select_file screenshots/demo-select-first.png "Roadmap-Q4.pptx"
-          select_file screenshots/demo-select-second.png "Screenshots.zip"
-          shot screenshots/demo-bulk-selected.png
-          locate screenshots/demo-bulk-selected.png "Download 2" 350 145 1270 245 >/dev/null
-          click_label screenshots/demo-bulk-selected.png "Download 2" 350 145 1270 245
-          directory="$TMPDIR/rusty-teams-demo"
-          completed=false
-          for _ in $(seq 1 30); do
-            if [[ -f "$directory/Roadmap-Q4 (1).pptx" && -f "$directory/Screenshots.zip" ]]; then completed=true; break; fi
-            sleep 1
-          done
-          test "$completed" = true || { echo "::error::Actual demo files did not appear"; exit 1; }
-          test "$(cat "$directory/Roadmap-Q4.pptx")" = "preexisting-keep"
-          test "$(cat "$directory/Roadmap-Q4 (1).pptx")" = "Rusty Teams demo file"
-          test "$(cat "$directory/Screenshots.zip")" = "Rusty Teams demo file"
-          test "$(find "$directory" -type f -name '*.part' | wc -l)" = 0
-          shot screenshots/demo-bulk-saved.png
-          batch_inventory() {
-            (cd "$directory" && find . -maxdepth 1 -type f \( -name 'Roadmap-Q4*.pptx' -o -name 'Screenshots*.zip' \) -print0 | sort -z | xargs -0 sha256sum)
-          }
-          batch_inventory | tee screenshots/BATCH-BEFORE.txt
-          test "$(wc -l < screenshots/BATCH-BEFORE.txt)" = 3 || { echo "::error::Unexpected first batch inventory"; exit 1; }
-          # Request the same selected items once again. Saved entries are skipped.
-          select_file screenshots/demo-repeat-first.png "Roadmap-Q4.pptx"
-          select_file screenshots/demo-repeat-second.png "Screenshots.zip"
-          shot screenshots/demo-repeat-selected.png
-          click_label screenshots/demo-repeat-selected.png "Download 2" 350 145 1270 245
-          sleep 5
-          shot screenshots/demo-bulk-skipped.png
-          batch_inventory | tee screenshots/BATCH-AFTER.txt
-          diff -u screenshots/BATCH-BEFORE.txt screenshots/BATCH-AFTER.txt || { echo "::error::Repeat modified batch inventory or content"; exit 1; }
-          test "$(find "$directory" -type f -name '*.part' | wc -l)" = 0
-          test "$(cat "$directory/Roadmap-Q4.pptx")" = "preexisting-keep"
-          printf '%s\n' "Selected two original files; clicked Download (2); verified real synthetic demo outputs, preexisting file preserved and numbered copy written, no partial files. Repeat selection skipped both saved items; no duplicate copies." > screenshots/UI-CHECKS.txt
-      - name: Test directory replacement on Linux
-        run: |
-          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          cargo test --workspace bulk_destination_ -- --nocapture
-      - name: Save original demo screenshots
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: library-bulk-download-demo
-          path: screenshots/
-          if-no-files-found: warn
-          retention-days: 7
+          set -o pipefail
+          cargo test --workspace demo_upload -- --nocapture 2>&1 | tee "$RUNNER_TEMP/demo-upload-test.log"
+          grep -E 'demo_upload_conflicts_cancel_or_copy_without_replacing_original .*ok' "$RUNNER_TEMP/demo-upload-test.log"
+          grep -E 'explicit_demo_upload_copies_never_replace_or_reuse_the_original_name .*ok' "$RUNNER_TEMP/demo-upload-test.log"
