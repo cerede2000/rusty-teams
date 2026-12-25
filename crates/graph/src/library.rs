@@ -324,9 +324,9 @@ mod tests {
                     .expect("expected library upload request");
                 assert_eq!(command.method, "Runtime.evaluate");
                 let expression = command.params["expression"].as_str().unwrap();
-                let offset = expression.rfind(")({").unwrap() + 2;
+                let payload_offset = expression.rfind(")({").unwrap() + 2;
                 let payload: serde_json::Value =
-                    serde_json::from_str(&expression[offset..expression.len() - 1]).unwrap();
+                    serde_json::from_str(&expression[payload_offset..expression.len() - 1]).unwrap();
                 let requests = payload["requests"].as_array().unwrap();
                 assert_eq!(requests.len(), 1);
                 let request = &requests[0];
