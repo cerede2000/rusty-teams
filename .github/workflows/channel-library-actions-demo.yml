@@ -1,20 +1,20 @@
-name: Prototype explicit upload conflict demo validation
+name: Shared message row actions validation
 on:
   push:
-    branches: [ci/1127-upload-demo]
+    branches: [ci/1127-shared-message-actions]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-upload-conflicts-demo
+  group: library-message-actions
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: e1ae73cd4c9dbed8b8d66fe6f0edf8b38a38dedf
+  SOURCE_SHA: 0b42a6a00735d33c82023cf04a6dc9a52c719d76
 jobs:
   demo:
-    name: Linux demo conflict tests
+    name: Linux shared message action tests
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,12 +39,11 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/ui/conversation/src/views/conversation.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/demo/src/demo_library.rs crates/ui/state/src/notice/errors.rs
-      - name: Run explicit demo workflow regressions
+          rustfmt --edition 2024 --config skip_children=true --check crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/conversation/src/views/recap_tab.rs
+      - name: Run message action regressions
         run: |
           set -o pipefail
-          cargo test --workspace demo_upload -- --nocapture 2>&1 | tee "$RUNNER_TEMP/demo-upload-test.log"
-          grep -E 'demo_upload_conflicts_cancel_or_copy_without_replacing_original .*ok' "$RUNNER_TEMP/demo-upload-test.log"
-          grep -E 'explicit_demo_upload_copies_never_replace_or_reuse_the_original_name .*ok' "$RUNNER_TEMP/demo-upload-test.log"
-      - name: Run core, Graph and session regressions
-        run: cargo test --lib -p graph -p session -p teams-core
+          cargo test --workspace shared_message_ -- --nocapture 2>&1 | tee "$RUNNER_TEMP/shared-message-test.log"
+          grep -E 'shared_message_copy_uses_original_safe_reference_only .*ok' "$RUNNER_TEMP/shared-message-test.log"
+          grep -E 'shared_message_actions_reject_stale_hidden_and_replaced_rows .*ok' "$RUNNER_TEMP/shared-message-test.log"
+          grep -E 'shared_message_more_actions_copy_link_is_keyboard_reachable .*ok' "$RUNNER_TEMP/shared-message-test.log"
