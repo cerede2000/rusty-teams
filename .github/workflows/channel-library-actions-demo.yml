@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: eaec8689e96f7fb4a837c5b08272db77b745b384
+  SOURCE_SHA: 60345c98c04be30dbad498c3481d65a5491a3f55
 jobs:
   demo:
     name: Linux guarded deletion and UI tests
