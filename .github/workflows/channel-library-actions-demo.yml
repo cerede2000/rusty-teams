@@ -144,13 +144,24 @@ jobs:
             done
             return 1
           }
-          require_row() {
-            locate "$1" "$2" 420 210 850 780 >/dev/null || { echo "::error::Visible library row not found: $2 in $1"; return 1; }
-          }
-          require_absent() {
-            local rc=0
-            locate "$1" "$2" 420 210 850 780 >/dev/null || rc=$?
-            if [[ "$rc" != 1 ]]; then echo "::error::Could not establish row absence: $2 in $1"; return 1; fi
+          # Read the complete name column instead of loosely searching a full-window
+          # OCR result. Thresholding preserves text on the selected orange rows.
+          check_rows() {
+            local png="$1"
+            shift
+            convert "$png" -crop 380x420+449+220 +repage -resize 400% -colorspace gray -threshold 50% -negate "$RUNNER_TEMP/library-name-column.png"
+            tesseract "$RUNNER_TEMP/library-name-column.png" stdout --psm 6 > "$RUNNER_TEMP/library-name-column.txt" 2>/dev/null
+            cat "$RUNNER_TEMP/library-name-column.txt"
+            python3 - "$RUNNER_TEMP/library-name-column.txt" "$@" <<'PY'
+          import re, sys
+          norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
+          observed = [norm(s) for s in open(sys.argv[1]) if norm(s)]
+          if observed and observed[0] == "name":
+              observed.pop(0)
+          expected = [norm(s) for s in sys.argv[2:]]
+          if observed != expected:
+              raise SystemExit(f"Unexpected visible rows: {observed}; expected: {expected}")
+          PY
           }
           click_label() {
             local point
@@ -192,25 +203,28 @@ jobs:
           # OCR the actual modal separately (small light/danger buttons).
           click_dialog() {
             local png="$1" label="$2" point px py
-            convert "$png" -crop 450x140+415+125 +repage -resize 400% "$RUNNER_TEMP/delete-dialog.png"
-            point="$(locate "$RUNNER_TEMP/delete-dialog.png" "$label" 0 120 1800 560)" || { echo "::error::Dialog button not found: $label"; return 1; }
-            read -r px py <<<"$point"
-            xdotool mousemove "$((415+px/4))" "$((125+py/4))" click 1
+            local x
+            case "$label" in
+              Cancel) x=717 ;;
+              Delete) x=786 ;;
+              *) return 2 ;;
+            esac
+            convert "$png" -crop "64x34+${x}+169" +repage -resize 800% -colorspace gray -auto-level -negate "$RUNNER_TEMP/delete-dialog.png"
+            local recognized
+            recognized="$(tesseract "$RUNNER_TEMP/delete-dialog.png" stdout --psm 7 2>/dev/null | tr -d '[:space:]')"
+            test "$recognized" = "$label" || { echo "::error::Dialog button mismatch: $recognized versus $label"; return 1; }
+            xdotool mousemove "$((x+32))" 186 click 1
             sleep 2
           }
           click_dialog screenshots/demo-bulk-delete-confirm.png "Cancel"
           shot screenshots/demo-bulk-delete-cancelled.png
-          require_row screenshots/demo-bulk-delete-cancelled.png "Roadmap-Q4.pptx"
-          require_row screenshots/demo-bulk-delete-cancelled.png "Screenshots.zip"
+          check_rows screenshots/demo-bulk-delete-cancelled.png "Meeting notes" "Specs" "Postmortem-Draft.docx" "Release-Checklist-Q4.xlsx" "Roadmap-Q4.pptx" "Rollout-Plan.pdf" "Screenshots.zip" "Staging-dashboard.png"
           click_label screenshots/demo-bulk-delete-cancelled.png "Delete 2" 350 145 1270 245
           shot screenshots/demo-bulk-delete-again.png
           locate screenshots/demo-bulk-delete-again.png "Delete 2" 400 70 875 155 >/dev/null
           click_dialog screenshots/demo-bulk-delete-again.png "Delete"
           shot screenshots/demo-bulk-delete-result.png
-          require_absent screenshots/demo-bulk-delete-result.png "Roadmap-Q4.pptx"
-          require_absent screenshots/demo-bulk-delete-result.png "Screenshots.zip"
-          require_row screenshots/demo-bulk-delete-result.png "Release-Checklist-Q4.xlsx"
-          require_row screenshots/demo-bulk-delete-result.png "Specs"
+          check_rows screenshots/demo-bulk-delete-result.png "Meeting notes" "Specs" "Postmortem-Draft.docx" "Release-Checklist-Q4.xlsx" "Rollout-Plan.pdf" "Staging-dashboard.png"
           printf '%s\n' "Synthetic demo selected two files, used actual Delete (2) confirmation, cancelled and verified both rows remained, then confirmed and verified both chosen rows absent while unrelated file and folder remained. No live SharePoint data used." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
