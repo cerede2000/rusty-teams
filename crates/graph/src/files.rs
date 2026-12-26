@@ -860,6 +860,44 @@ async fn resume_offset(session: &Session, upload_url: &str, scope: &Scope) -> Op
 
 #[cfg(test)]
 mod tests {
+    struct NoExplicitUploadNetwork;
+    impl session::Transport for NoExplicitUploadNetwork {
+        fn check(&self) -> session::BoxFuture<'_, session::Result<()>> { Box::pin(async { Ok(()) }) }
+        fn open(&self, _: session::App, _: bool) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> { panic!("no actual network") }
+        fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> { panic!("no actual network") }
+        fn diagnose(&self, _: &'static [session::App]) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> { panic!("no actual network") }
+    }
+
+    #[tokio::test]
+    async fn explicit_library_upload_guard_stops_delayed_probe_and_refuses_stale_write() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        let session = session::Session::with_transport(Arc::new(NoExplicitUploadNetwork), Default::default()).await.unwrap();
+        let key = session.cache_key();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let other = cancelled.clone();
+        let reached = AtomicBool::new(false);
+        let change = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            other.store(true, Ordering::Release);
+        });
+        let result = super::library_upload_wait(&session, Some((&cancelled, key)), false, async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            reached.store(true, Ordering::Release);
+        }).await;
+        change.await.unwrap();
+        assert!(matches!(result, Err(crate::error::Error::LibraryItemChanged)));
+        assert!(!reached.load(Ordering::Acquire));
+        cancelled.store(false, Ordering::Release);
+        session.end_token_cooldowns();
+        let write = super::library_upload_wait(&session, Some((&cancelled, key)), true, async {
+            reached.store(true, Ordering::Release);
+        }).await;
+        assert!(matches!(write, Err(crate::error::Error::LibraryUploadUnconfirmed)));
+        assert!(!reached.load(Ordering::Acquire));
+    }
+
     #[test]
     fn numbered_name_goes_before_the_extension() {
         assert_eq!(super::numbered_name("plan.pdf", 0), "plan.pdf");
