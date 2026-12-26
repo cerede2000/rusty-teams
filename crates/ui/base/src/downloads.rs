@@ -7,6 +7,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::ui_locale::{tr, tr_with};
 
+pub mod folder_zip;
+
 const FALLBACK_FILE_NAME: &str = "file";
 const PART_SUFFIX: &str = ".part";
 // Unix counts bytes; Windows counts UTF-16 code units.
