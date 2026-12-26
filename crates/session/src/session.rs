@@ -1694,7 +1694,7 @@ mod tests {
             ..Request::get("https://graph.microsoft.com/v1.0/drives/drive/items/item/children")
         };
         let anonymous = Request::anonymous_bytes(Method::Put,
-            "https://contoso.sharepoint.com/upload".into(), vec![], "AA==".into());
+            "https://contoso.sharepoint.com/upload", vec![], "AA==".into());
         for (request, scope) in [(drive.clone(), file_scope.clone()), (anonymous, file_scope.clone()), (drive, Scope::graph("Other"))] {
             assert!(matches!(session.send(request, &scope).await, Err(Error::FileMutationBusy)));
         }
@@ -1721,7 +1721,7 @@ mod tests {
         assert!(!file_mutation_batch(&[chat.clone()], &Scope::graph("Chat.ReadWrite")));
         assert!(file_mutation_batch(&[chat], &Scope::graph("Sites.Selected")));
         let upload = Request::anonymous_bytes(Method::Put,
-            "https://contoso.sharepoint.com/upload".into(), vec![], "AA==".into());
+            "https://contoso.sharepoint.com/upload", vec![], "AA==".into());
         assert!(file_mutation_batch(&[upload], &Scope::graph("https://graph.microsoft.com/Files.ReadWrite")));
     }
 
