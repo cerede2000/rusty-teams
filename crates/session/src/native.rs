@@ -263,6 +263,18 @@ impl NativeHttp {
         Some(credential)
     }
 
+    /// One initial, non-forced lookup for a read-only folder preflight. It
+    /// shares the isolated-failure policy but never consumes, sets or clears
+    /// the access-overview-specific refresh marker.
+    pub(crate) async fn folder_preflight_token(
+        &self,
+        session: &Session,
+        scope: &Scope,
+    ) -> Option<(App, String)> {
+        self.token_with_policy(session, scope, RefreshPolicy::AccessOverviewInitial)
+            .await
+    }
+
     /// The held token, if still usable. With `fresh_since`, only one a forced lookup got after
     /// that moment: a 401 asks for a new token, and the app cache may still hold the old one.
     fn held(&self, scope: &Scope, fresh_since: Option<Instant>) -> Option<(App, String)> {
@@ -1566,6 +1578,31 @@ mod tests {
             fresh,
         );
         assert_eq!(tab.expressions().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn folder_preflight_token_preserves_access_refresh_marker() {
+        use crate::session::SessionConfig;
+        use crate::test_tab::ScriptedTab;
+        let native = NativeHttp::new(Duration::from_secs(5), 1).unwrap();
+        let scope = Scope::graph("Files.ReadWrite");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let refused = token_expiring_at(now + 3600);
+        let fresh = token_expiring_at(now + 7200);
+        let tab = ScriptedTab::answering(vec![json!(fresh)]);
+        let session = Session::with_transport(
+            tab.clone(),
+            SessionConfig { native_http: true, ..SessionConfig::default() },
+        ).await.unwrap();
+        native.keep(&scope, App::Teams, &refused, Duration::ZERO, false);
+        native.reject_access_overview_token(&scope, &refused);
+        let marker = native.access_refresh.lock().unwrap().get(&TokenKey::of(&scope)).cloned().unwrap();
+        assert_eq!(native.folder_preflight_token(&session, &scope).await.unwrap().1, fresh);
+        let calls = tab.expressions();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].contains("\"forceRefresh\":false"));
+        assert!(Arc::ptr_eq(native.access_refresh.lock().unwrap().get(&TokenKey::of(&scope)).unwrap(), &marker));
+        assert_eq!(native.held(&scope, None).unwrap().1, fresh);
     }
 
     #[test]
