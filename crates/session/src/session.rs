@@ -168,6 +168,31 @@ pub struct Session {
     holds: Arc<AtomicUsize>,
 }
 
+/// Private authority for exactly one folder create step. Only the Session
+/// constructs this after owning its ordinary write lane and obtaining the
+/// original Work-native Files.ReadWrite token. The native step cannot be
+/// invoked by another crate module with a caller-provided token or deadline.
+pub(crate) struct FolderCreateWritePermit<'a> {
+    session: &'a Session,
+    key: (u64, u64),
+    _lane: tokio::sync::MutexGuard<'a, ()>,
+    token: String,
+    deadline: Instant,
+}
+impl FolderCreateWritePermit<'_> {
+    pub(crate) fn original_credentials(
+        &self,
+        session: &Session,
+        key: (u64, u64),
+    ) -> Option<(&str, Instant)> {
+        (std::ptr::eq(self.session, session)
+            && self.key == key
+            && session.cache_key() == key
+            && !session.is_revoked())
+            .then_some((self.token.as_str(), self.deadline))
+    }
+}
+
 impl Session {
     pub async fn connect(endpoint: &str) -> Result<Self> {
         Self::connect_with(endpoint, SessionConfig::default()).await
@@ -494,7 +519,7 @@ impl Session {
             }
             // Same lane as ordinary Session writes; never obtain a token
             // ahead of a queued earlier write or after cancellation.
-            let _lane = folder::bounded(self, key, cancelled, deadline, async {
+            let lane = folder::bounded(self, key, cancelled, deadline, async {
                 Ok(self.writes.lock().await)
             }).await?;
             if native.is_down(crate::scope::GRAPH) {
@@ -510,8 +535,11 @@ impl Session {
             // No downgrade to the page transport, forced refresh, retry,
             // or caller-directed origin. The exact deadline includes queue,
             // token, all metadata and write/receipt.
+            let permit = FolderCreateWritePermit {
+                session: self, key, _lane: lane, token, deadline,
+            };
             folder::create_folder_step(
-                self, lifecycle.operation(), cancelled, &token, deadline,
+                self, lifecycle.operation(), cancelled, &permit,
             ).await
         }.await;
         let result = match result {
@@ -1599,6 +1627,28 @@ mod tests {
         let mut revoked = synthetic_prepared_folder_operation(key);
         assert!(matches!(native.strict_folder_create_step_once(&mut revoked, &cancelled).await, Err(E::Stopped)));
         assert!(tab.expressions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn private_folder_create_write_permit_is_bound_to_exact_session_and_epoch() {
+        let tab = ScriptedTab::answering(vec![]);
+        let session = native_session(tab.clone()).await;
+        let other = native_session(tab.clone()).await;
+        let key = session.cache_key();
+        let permit = FolderCreateWritePermit {
+            session: &session, key,
+            _lane: session.writes.lock().await,
+            token: "synthetic-token".into(),
+            deadline: Instant::now() + Duration::from_secs(30),
+        };
+        assert!(permit.original_credentials(&session, key).is_some());
+        assert!(permit.original_credentials(&other, key).is_none());
+        assert!(permit.original_credentials(&session, (key.0, key.1 + 1)).is_none());
+        session.end_token_cooldowns();
+        assert!(permit.original_credentials(&session, key).is_none());
+        assert!(tab.expressions().is_empty());
+        drop(permit);
+        assert!(session.writes.try_lock().is_ok());
     }
 
     #[tokio::test]
