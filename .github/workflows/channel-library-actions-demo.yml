@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 4ca05d635a1aa803df0d7eb46107b9dfcec60f27
+  SOURCE_SHA: a074f4adaa4f99fb823052df988616af0f7ce0f2
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -38,12 +38,7 @@ jobs:
       - name: Verify source and formatting
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          rustfmt --edition 2024 --config skip_children=true crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/native.rs crates/session/src/lib.rs
           rustfmt --edition 2024 --config skip_children=true --check crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/native.rs crates/session/src/lib.rs
-          echo FORMATTED_DIFF_BEGIN
-          git diff --no-color -- crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/native.rs crates/session/src/lib.rs
-          echo FORMATTED_DIFF_END
-          git hash-object crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/native.rs crates/session/src/lib.rs
           git diff --exit-code HEAD -- Cargo.lock
       - name: Validate strict native folder creation and existing session
         run: |
