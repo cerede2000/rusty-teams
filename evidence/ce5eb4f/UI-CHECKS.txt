@@ -1,0 +1,1 @@
+Synthetic demo actual folder row menu Download folder (ZIP) used. Real application wrote Specs (1).zip with two nested folders, three expected files and exact sizes, CRC verified; existing Specs.zip preserved, no staging file left. No live SharePoint data used.
