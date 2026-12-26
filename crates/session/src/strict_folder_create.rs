@@ -993,42 +993,49 @@ impl FolderCreateOperation {
             return Err(self.stop());
         };
         self.phase = FolderCreatePhase::Terminal;
-        let mut ancestors = Vec::new();
-        if ancestor_ids.len() >= MAX_ANCESTORS || self.receipts.len() >= MAX_USED_IDS {
-            return Err(StrictFolderCreateError::Limit);
-        }
-        // A selected local root is created once. Every subsequent folder
-        // must descend from that exact verified root, never its sibling.
-        match self.receipts.first() {
-            Some(root) if ancestor_ids.first() != Some(&root.item) => {
-                return Err(StrictFolderCreateError::InvalidInput);
+        let prepared = (|| {
+            let mut ancestors = Vec::new();
+            if ancestor_ids.len() >= MAX_ANCESTORS || self.receipts.len() >= MAX_USED_IDS {
+                return Err(StrictFolderCreateError::Limit);
             }
-            None if !ancestor_ids.is_empty() => {
-                return Err(StrictFolderCreateError::InvalidInput);
+            // A selected local root is created once. Every subsequent folder
+            // must descend from that exact verified root, never its sibling.
+            match self.receipts.first() {
+                Some(root) if ancestor_ids.first() != Some(&root.item) => {
+                    return Err(StrictFolderCreateError::InvalidInput);
+                }
+                None if !ancestor_ids.is_empty() => {
+                    return Err(StrictFolderCreateError::InvalidInput);
+                }
+                _ => {}
             }
-            _ => {}
-        }
-        for id in ancestor_ids {
-            let receipt = self
+            for id in ancestor_ids {
+                let receipt = self
+                    .receipts
+                    .iter()
+                    .find(|receipt| &receipt.item == id)
+                    .ok_or(StrictFolderCreateError::InvalidInput)?;
+                ancestors.push(receipt.clone());
+            }
+            let used: Vec<_> = self
                 .receipts
                 .iter()
-                .find(|receipt| &receipt.item == id)
-                .ok_or(StrictFolderCreateError::InvalidInput)?;
-            ancestors.push(receipt.clone());
-        }
-        let used: Vec<_> = self
-            .receipts
-            .iter()
-            .map(|receipt| receipt.item.clone())
-            .collect();
-        let target = StrictFolderCreateTarget::new(&self.anchor, &ancestors, &used, name)?;
-        let name_key: String = name.nfkc().flat_map(char::to_uppercase).nfkc().collect();
-        if !self
-            .admitted_names
-            .insert((target.current_parent().into(), name_key))
-        {
-            return Err(StrictFolderCreateError::Conflict);
-        }
+                .map(|receipt| receipt.item.clone())
+                .collect();
+            let target = StrictFolderCreateTarget::new(&self.anchor, &ancestors, &used, name)?;
+            let name_key: String = name.nfkc().flat_map(char::to_uppercase).nfkc().collect();
+            if !self
+                .admitted_names
+                .insert((target.current_parent().into(), name_key))
+            {
+                return Err(StrictFolderCreateError::Conflict);
+            }
+            Ok(target)
+        })();
+        let target = match prepared {
+            Ok(target) => target,
+            Err(error) => return Err(self.fail_before_dispatch(error)),
+        };
         self.pending = Some(target);
         self.phase = FolderCreatePhase::Prepared(revision);
         self.terminal_error = None;
@@ -1058,17 +1065,18 @@ impl FolderCreateOperation {
             return Err(self.stop());
         };
         self.phase = FolderCreatePhase::Terminal;
-        let target = self
-            .pending
-            .as_ref()
-            .ok_or(StrictFolderCreateError::Stopped)?;
-        verify_ancestry(target, channel_root, original_fixed, ancestors, revision)?;
-        admit_absent_name(named_status)?;
+        let admission = self.pending.as_ref()
+            .ok_or(StrictFolderCreateError::Stopped)
+            .and_then(|target| verify_ancestry(target, channel_root, original_fixed, ancestors, revision))
+            .and_then(|_| admit_absent_name(named_status));
+        if let Err(error) = admission {
+            return Err(self.fail_before_dispatch(error));
+        }
         self.phase = FolderCreatePhase::Dispatched;
         // Once dispatch may occur, preserve uncertainty until a recognized
         // conflict or exact independently verified receipt replaces it.
         self.terminal_error = Some(StrictFolderCreateError::Unconfirmed);
-        Ok(target)
+        self.pending.as_ref().ok_or(StrictFolderCreateError::Unconfirmed)
     }
 
     /// Record only a recognized server conflict or a complete verified
@@ -1113,6 +1121,18 @@ impl FolderCreateOperation {
         self.phase = FolderCreatePhase::Ready(OriginalRevision::Later);
         self.terminal_error = None;
         Ok(receipt)
+    }
+
+    fn fail_before_dispatch(&mut self, error: StrictFolderCreateError) -> StrictFolderCreateError {
+        // Never replace a previously recorded terminal reason, especially
+        // uncertainty after dispatch, with a later preflight error.
+        if self.phase == FolderCreatePhase::Dispatched || self.terminal_error.is_some() {
+            return self.stop();
+        }
+        self.phase = FolderCreatePhase::Terminal;
+        self.terminal_error = Some(error);
+        self.pending = None;
+        error
     }
 
     fn stop(&mut self) -> StrictFolderCreateError {
@@ -1240,7 +1260,7 @@ async fn create_folder_step(
     token: &str,
     deadline: Instant,
 ) -> Result<StrictCreatedFolder> {
-    let client = strict_content::client().ok_or_else(|| operation.stop())?;
+    let client = strict_content::client().ok_or_else(|| operation.fail_before_dispatch(StrictFolderCreateError::Unavailable))?;
     create_folder_step_from(&client, session, operation, cancelled, token, deadline, GRAPH).await
 }
 
@@ -1303,14 +1323,10 @@ async fn create_folder_step_inner(
     };
     let before = match before {
         Ok(before) => before,
-        Err(error) => {
-            operation.stop();
-            return Err(error);
-        }
+        Err(error) => return Err(operation.fail_before_dispatch(error)),
     };
     if let Err(error) = check(session, key, cancelled, deadline) {
-        operation.stop();
-        return Err(error);
+        return Err(operation.fail_before_dispatch(error));
     }
 
     // From here even a lost response or cancellation is unconfirmed.
@@ -1496,7 +1512,8 @@ mod tests {
             Err(StrictFolderCreateError::Conflict)
         );
         assert_eq!(operation.phase, FolderCreatePhase::Terminal);
-        assert!(operation.prepare(&[], "Unrelated").is_err());
+        assert_eq!(operation.stop(), StrictFolderCreateError::Conflict);
+        assert_eq!(operation.prepare(&[], "Unrelated"), Err(StrictFolderCreateError::Conflict));
     }
 
     #[test]
@@ -1563,7 +1580,8 @@ mod tests {
             occupied.begin_dispatch(&root, std::slice::from_ref(&root), &[], 200),
             Err(StrictFolderCreateError::Conflict)
         ));
-        assert!(occupied.prepare(&[], "Upload").is_err());
+        assert_eq!(occupied.stop(), StrictFolderCreateError::Conflict);
+        assert_eq!(occupied.prepare(&[], "Upload"), Err(StrictFolderCreateError::Conflict));
 
         let mut duplicate = FolderCreateOperation::new(anchor()).unwrap();
         duplicate.prepare(&[], "Upload").unwrap();
@@ -2156,11 +2174,12 @@ mod tests {
             (status_json("404 Not Found", &json!({"error":{"code":"accessDenied"}})), StrictFolderCreateError::Changed),
             (status_json("401 Unauthorized", &json!({})), StrictFolderCreateError::Unauthorized),
         ] {
-            let (result, operation, requests) = run_step_fixture(vec![
+            let (result, mut operation, requests) = run_step_fixture(vec![
                 json_response(&root), json_response(&root), name,
             ]).await;
             assert!(matches!(result, Err(actual) if actual == error));
             assert_eq!(operation.phase, FolderCreatePhase::Terminal);
+            assert_eq!(operation.stop(), error);
             assert!(requests.iter().all(|request| request.starts_with("GET ")));
         }
         let mut changed = step_before(&root);
@@ -2189,7 +2208,8 @@ mod tests {
             assert!(matches!(result, Err(error) if error == expected), "{expected}");
             assert_eq!(operation.phase, FolderCreatePhase::Terminal);
             assert!(operation.receipts.is_empty());
-            assert!(operation.prepare(&[], "Upload").is_err());
+            assert_eq!(operation.stop(), expected);
+            assert_eq!(operation.prepare(&[], "Upload"), Err(expected));
             assert_eq!(requests.len(), 6);
             assert_eq!(requests.iter().filter(|request| request.starts_with("POST ")).count(), 1);
         }
