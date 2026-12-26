@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 1ba411c2af266d735a4299ebdff0704178634f34
+  SOURCE_SHA: 9f0470dcbd5f211d77c60701ce131cae7ad67356
 jobs:
   demo:
     name: Linux verified ZIP bridge validation
@@ -79,6 +79,7 @@ jobs:
           grep -E 'folder_zip_bridge_verified_empty_folder_and_zero_file .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_bridge_rejects_exact_bytes_without_verified_eof_or_final_gate .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_bridge_deadline_and_cancellation_wake_blocking_reader .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_bridge_late_publication_timeout_is_typed .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_bridge_channel_close_is_not_eof .*ok' "$RUNNER_TEMP/folder-zip.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
