@@ -120,6 +120,8 @@ pub fn describe_session(error: &session::Error) -> String {
         ),
         Error::Cdp(detail) => with_error("errors.session.cdp", detail),
         Error::WriteInterrupted(detail) => with_error("errors.session.write_interrupted", detail),
+        Error::FileMutationBusy => tr("shared_tab.change_running"),
+        Error::FileMutationUnavailable => tr("shared_tab.change_failed"),
         Error::Api { .. } => error.to_string(),
     }
 }
@@ -163,6 +165,12 @@ pub fn with_error(key: &str, error: &dyn std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_file_admission_notices_use_existing_localized_file_messages() {
+        assert_eq!(describe_session(&session::Error::FileMutationBusy), tr("shared_tab.change_running"));
+        assert_eq!(describe_session(&session::Error::FileMutationUnavailable), tr("shared_tab.change_failed"));
+    }
 
     #[test]
     fn english_text_is_the_display_text() {
