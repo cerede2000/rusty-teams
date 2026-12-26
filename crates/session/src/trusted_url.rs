@@ -112,6 +112,26 @@ fn is_websocket_to(raw: &str, rules: &[HostRule]) -> bool {
     })
 }
 
+/// The anonymous upload URL is a sensitive capability returned by Graph.
+/// Keep the fixed file service host rules here, never in the Graph caller.
+pub fn library_upload_session_url(raw: &str) -> Option<String> {
+    const HOSTS: [HostRule; 4] = [
+        HostRule::Domain("sharepoint.com"),
+        HostRule::Domain("sharepoint.us"),
+        HostRule::Domain("1drv.com"),
+        HostRule::Domain("onedrive.com"),
+    ];
+    if raw.len() > 16 * 1024 || raw.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+        return None;
+    }
+    let url = trusted_https_url(raw, &HOSTS)?;
+    let authority = raw.strip_prefix("https://")?.split(['/', '?', '#']).next()?;
+    if !authority.eq_ignore_ascii_case(url.host_str()?) || url.fragment().is_some() {
+        return None;
+    }
+    Some(url.to_string())
+}
+
 fn library_sharepoint_url(raw: &str) -> Option<Url> {
     if raw.len() > 16 * 1024
         || raw
