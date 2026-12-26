@@ -152,6 +152,11 @@ pub struct Session {
     /// Held by a write until it left, also while it waits for the tab to load: a later one must
     /// not overtake it.
     writes: Arc<Mutex<()>>,
+    /// Local future file-mutation admission; shared by Session clones,
+    /// guest tenants and independent page queues originating from this
+    /// Session. Not global across independently constructed sessions and
+    /// not wired into product writes yet.
+    file_mutation_admission: crate::file_mutation_admission::FileMutationAdmission,
     /// How many batches currently retry a 401 and need a forced token refresh.
     force_refresh: Arc<AtomicUsize>,
     /// Scope -> end of the cooldown after a token wait that found nothing.
@@ -226,6 +231,7 @@ impl Session {
             transport,
             tabs: Self::page_connections(&config),
             writes: Arc::default(),
+            file_mutation_admission: Default::default(),
             config,
             force_refresh: Arc::new(AtomicUsize::new(0)),
             no_token_until: Arc::default(),
@@ -272,6 +278,10 @@ impl Session {
             writes: Arc::default(),
             ..self.clone()
         }
+    }
+
+    pub(crate) fn file_mutation_admission(&self) -> &crate::file_mutation_admission::FileMutationAdmission {
+        &self.file_mutation_admission
     }
 
     /// The same browser session with tokens for `tenant_id`, e.g. a tenant the account is a guest in.
@@ -1626,6 +1636,34 @@ mod tests {
         let guard = independent.epoch_guard(independent.cache_key()).unwrap();
         drop(independent);
         assert!(!guard.is_current());
+    }
+
+    #[tokio::test]
+    async fn private_file_mutation_admission_is_shared_across_session_family_and_queue_not_new_session() {
+        use crate::file_mutation_admission::FileAdmissionError as E;
+        let tab = ScriptedTab::answering(vec![]);
+        let session = native_session(tab.clone()).await;
+        let clone = session.clone();
+        let independent = session.with_independent_page_queue();
+        let guest = session.in_tenant("01234567-89ab-cdef-0123-456789abcdef");
+        let new_session = native_session(tab.clone()).await;
+        let gate = session.file_mutation_admission();
+        let ordinary = guest.file_mutation_admission().try_ordinary().unwrap();
+        assert!(matches!(gate.try_import(), Err(E::Busy)));
+        drop(ordinary);
+        let import = gate.try_import().unwrap();
+        for related in [&clone, &independent, &guest] {
+            assert!(import.is_current(related.file_mutation_admission()));
+            assert!(matches!(related.file_mutation_admission().try_ordinary(), Err(E::Busy)));
+            assert!(matches!(related.file_mutation_admission().try_import(), Err(E::Busy)));
+        }
+        assert!(!import.is_current(new_session.file_mutation_admission()));
+        assert!(new_session.file_mutation_admission().try_ordinary().is_ok());
+        import.cancellation().store(true, Ordering::Release);
+        assert!(matches!(clone.file_mutation_admission().try_ordinary(), Err(E::Busy)));
+        drop(import);
+        assert!(independent.file_mutation_admission().try_ordinary().is_ok());
+        assert!(tab.expressions().is_empty());
     }
 
     #[tokio::test]
