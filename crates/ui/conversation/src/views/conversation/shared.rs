@@ -3388,6 +3388,7 @@ mod tests {
         use crate::app_state::Selection;
         use gpui_kit::{AppContext as _, WindowOptions};
         use store::{ChannelRecord, TeamRecord};
+        use std::sync::{Arc, atomic::AtomicBool};
 
         const TEAM: &str = "01234567-89ab-cdef-0123-456789abcdef";
         const CHANNEL: &str = "19:abc_def-123@thread.tacv2";
@@ -3462,6 +3463,13 @@ mod tests {
                 let input = view.capture_folder_upload_input(cx).unwrap();
                 assert_eq!(input.strict_chain.len(), 1);
                 assert!(view.folder_upload_input_current(&input, cx));
+                view.shared.pending_library_origin = Some(PendingLibraryOrigin {
+                    origin: LibraryOrigin::capture(view.app.read(cx), CHANNEL).unwrap(),
+                    generation: view.shared.generation,
+                    folder: Some(root.folder()),
+                });
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.pending_library_origin = None;
 
                 // Every current known competitor is independently rejected.
                 view.shared.uploads_running = 1;
