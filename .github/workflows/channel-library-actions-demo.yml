@@ -1,17 +1,17 @@
-name: Bounded copy observation and verification
+name: Bounded copy validation on current strict library base
 on:
   push:
-    branches: [ci/1127-copy-bounded-observation]
+    branches: [ci/1127-copy-current-base]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-copy-bounded-observation
+  group: library-copy-current-base
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 32ccddb788ce320f580fc067ff4ae9305d2249b3
+  SOURCE_SHA: 29c639a6c93d1e3cdbce8a15e0a07c6d32c65c59
 jobs:
   demo:
     name: Linux bounded Copy state machine tests
