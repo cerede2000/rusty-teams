@@ -182,15 +182,31 @@ impl SharedState {
     /// Complete the batch even if the Shared pane is not currently visible.
     /// A matching cached folder (including a different channel alias) needs a
     /// reload; an unresolved root load may contain pre-deletion data.
-    fn finish_bulk_delete(&mut self, operation: u64, parent: &DriveFolder) -> bool {
+    fn finish_bulk_delete(
+        &mut self,
+        operation: u64,
+        parent: &DriveFolder,
+        changed_folders: &[DriveFolder],
+    ) -> bool {
         if self.mutation_running != Some(operation) {
             return false;
         }
         self.cancel_bulk_delete();
         self.mutation_running = None;
-        self.path
-            .as_ref()
-            .is_none_or(|path| path.current() == parent)
+        // A submitted folder DELETE may finish after the user enters that
+        // folder (or a descendant). An unconfirmed result also invalidates it.
+        // Leave the affected subtree before refreshing, just as single Delete.
+        let inside_changed_folder = changed_folders
+            .iter()
+            .any(|folder| self.return_from_changed_folder(folder));
+        if inside_changed_folder && self.scope == SharedScope::Library {
+            self.close_search();
+        }
+        inside_changed_folder
+            || self
+                .path
+                .as_ref()
+                .is_none_or(|path| path.current() == parent)
     }
 
     fn visible_indices(&self) -> Vec<usize> {
@@ -1652,6 +1668,7 @@ impl ConversationView {
         cx.spawn(async move |this, cx| {
             let mut confirmed = 0;
             let mut stopped = None;
+            let mut changed_folders = Vec::new();
             for entry in &plan.items {
                 let active = this
                     .update(cx, |this, cx| {
@@ -1662,9 +1679,14 @@ impl ConversationView {
                     })
                     .unwrap_or(false);
                 if !active {
-                    stopped = Some(tr("shared_tab.bulk_delete_cancelled"));
+                    stopped = Some(tr(if mixed {
+                        "shared_tab.mixed_delete_cancelled"
+                    } else {
+                        "shared_tab.bulk_delete_cancelled"
+                    }));
                     break;
                 }
+                let changed_folder = entry.is_folder().then(|| entry.folder());
                 let (engine, folder, entry, cancelled) = (
                     engine.clone(),
                     plan.folder.clone(),
@@ -1686,6 +1708,9 @@ impl ConversationView {
                 match receiver.await {
                     Ok(Ok(true)) => {
                         confirmed += 1;
+                        if let Some(folder) = changed_folder {
+                            changed_folders.push(folder);
+                        }
                         this.update(cx, |this, cx| {
                             if this.shared.mutation_running == Some(operation)
                                 && this.shared.bulk_delete_cancel.is_some()
@@ -1698,14 +1723,26 @@ impl ConversationView {
                         .ok();
                     }
                     Ok(Ok(false)) => {
-                        stopped = Some(tr("shared_tab.bulk_delete_cancelled"));
+                        stopped = Some(tr(if mixed {
+                            "shared_tab.mixed_delete_cancelled"
+                        } else {
+                            "shared_tab.bulk_delete_cancelled"
+                        }));
                         break;
                     }
                     Ok(Err(error)) => {
+                        if library_mutation_error_key(&error) == "shared_tab.change_unconfirmed" {
+                            if let Some(folder) = changed_folder {
+                                changed_folders.push(folder);
+                            }
+                        }
                         stopped = Some(library_mutation_error(&error));
                         break;
                     }
                     Err(_) => {
+                        if let Some(folder) = changed_folder {
+                            changed_folders.push(folder);
+                        }
                         stopped = Some(tr("shared_tab.change_unconfirmed"));
                         break;
                     }
@@ -1715,18 +1752,33 @@ impl ConversationView {
                 if this.shared.mutation_running != Some(operation) {
                     return;
                 }
-                let refresh = this.shared.finish_bulk_delete(operation, &plan.folder);
-                // Don't deliver an old account's result into a different session.
-                let same_session = this.app.read(cx).engine.as_ref().is_some_and(|current| {
-                    Arc::ptr_eq(current, &engine)
+                // Don't deliver an old account's result into a different
+                // session. If the same engine merely refreshed its epoch
+                // while a dispatched DELETE settled, its cached folder still
+                // requires invalidation even when the old result is suppressed.
+                let (same_engine, same_session) = {
+                    let state = this.app.read(cx);
+                    let same_engine = state
+                        .engine
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &engine));
+                    let same_session = same_engine
                         && plan.mixed_context.is_none_or(|context| {
-                            current.mixed_library_delete_context_current(context)
-                        })
-                });
+                            state.engine.as_ref().is_some_and(|current| {
+                                current.mixed_library_delete_context_current(context)
+                            })
+                        });
+                    (same_engine, same_session)
+                };
+                let refresh = this.shared.finish_bulk_delete(
+                    operation,
+                    &plan.folder,
+                    if same_engine { &changed_folders } else { &[] },
+                );
                 if same_session {
                     this.bulk_delete_report(confirmed, total, mixed, stopped, cx);
                 }
-                if same_session && refresh && this.channel_id().is_some() {
+                if same_engine && refresh && this.channel_id().is_some() {
                     // The user may be in Messages (or another pane) while a
                     // submitted DELETE settles. Refresh the cached library
                     // without changing the current pane or Messages filter.
@@ -2214,10 +2266,10 @@ mod tests {
             mutation_running: Some(42),
             ..Default::default()
         };
-        assert!(!state.finish_bulk_delete(41, &parent));
+        assert!(!state.finish_bulk_delete(41, &parent, &[]));
         assert_eq!(state.mutation_running, Some(42));
         assert!(
-            state.finish_bulk_delete(42, &parent),
+            state.finish_bulk_delete(42, &parent, &[]),
             "matching cached folder must refresh off-pane"
         );
         assert_eq!(state.scope, super::SharedScope::Messages);
@@ -2226,7 +2278,7 @@ mod tests {
         state.mutation_running = Some(43);
         state.path = None;
         assert!(
-            state.finish_bulk_delete(43, &parent),
+            state.finish_bulk_delete(43, &parent, &[]),
             "pending root load must be invalidated"
         );
         state.mutation_running = Some(44);
@@ -2236,7 +2288,32 @@ mod tests {
             folder: other.folder(),
             web_url: other.web_url.clone(),
         }));
-        assert!(!state.finish_bulk_delete(44, &parent));
+        assert!(!state.finish_bulk_delete(44, &parent, &[]));
+        assert_eq!(state.query, "message filter");
+    }
+
+    #[test]
+    fn mixed_delete_completion_leaves_removed_folder_without_clearing_messages_filter() {
+        let mut demo = DemoLibrary::default();
+        let root = demo.root("channel", "General");
+        let parent = root.folder();
+        let folder = demo.create_folder(&root.id, "Empty folder");
+        let mut path = super::LibraryPath::new(super::Crumb {
+            name: root.name,
+            folder: parent.clone(),
+            web_url: root.web_url,
+        });
+        path.enter(&folder);
+        let mut state = SharedState {
+            scope: super::SharedScope::Messages,
+            query: "message filter".into(),
+            path: Some(path),
+            mutation_running: Some(7),
+            ..Default::default()
+        };
+        assert!(state.finish_bulk_delete(7, &parent, &[folder.folder()]));
+        assert_eq!(state.path.as_ref().unwrap().current(), &parent);
+        assert_eq!(state.scope, super::SharedScope::Messages);
         assert_eq!(state.query, "message filter");
     }
 

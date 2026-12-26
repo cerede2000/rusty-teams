@@ -1318,13 +1318,13 @@ mod tests {
 
     use gpui_kit::{
         Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-        TestAppContext, Window, div,
+        TestAppContext, Window, div, px,
     };
     use teams_core::DriveEntry;
 
     use super::{
-        FOLDER_COLORS, SharedCommand, SharedRun, entry_row, folder_badge_ink, relative_luminance,
-        sharepoint_folder_color,
+        FOLDER_COLORS, ROW_HEIGHT, SIDE_PADDING, SharedCommand, SharedRun, entry_row,
+        folder_badge_ink, relative_luminance, sharepoint_folder_color,
     };
     use crate::theme::Shade;
 
@@ -1453,7 +1453,27 @@ mod tests {
             &*commands.borrow(),
             &[SharedCommand::SelectEmptyFolder(0, true, 42)]
         );
-        commands.borrow_mut().clear();
+    }
+
+    #[gpui_kit::test]
+    fn library_empty_folder_checkbox_is_keyboard_reachable(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let commands = commands.clone();
+            move |_, _| RowHarness {
+                entry: serde_json::from_value(serde_json::json!({
+                    "id": "empty-folder", "name": "Empty folder", "folder": {"childCount":0},
+                    "parentReference": { "driveId": "demo-drive", "id": "demo-parent" }, "eTag": "demo-version"
+                })).unwrap(),
+                commands,
+                selectable_folder: true,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, cx| {
             window.focus_next(cx);
             assert!(window.focused(cx).is_some());

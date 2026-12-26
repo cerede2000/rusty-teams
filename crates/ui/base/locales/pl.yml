@@ -2979,6 +2979,7 @@ shared_tab:
   mixed_delete_hint: "Usuń zaznaczone pliki i foldery, które przy sprawdzeniu były puste."
   mixed_delete_body: "Przenieść %{files} zaznaczonych plików i %{folders} folderów, które przy sprawdzeniu były puste, do kosza? Usunięcie folderu obejmuje całą jego zawartość w chwili usuwania, również elementy ukryte lub nowo dodane. Operacja zatrzymuje się przy pierwszym błędzie. Odzyskiwanie zależy od zasad SharePoint.\nFoldery: %{names}"
   mixed_delete_result: "Usunięto %{count} z %{total} zaznaczonych elementów."
+  mixed_delete_cancelled: "Zatrzymano przed wysłaniem żądania usunięcia kolejnego elementu."
   bulk_delete_result: "Usunięto %{count} z %{total} wybranych plików."
   bulk_delete_cancelled: "Zatrzymano przed wysłaniem kolejnego żądania usunięcia."
   bulk_retry_session: "Sesja pobierania lub folder docelowy uległy zmianie. Wybierz plik ponownie w bibliotece."

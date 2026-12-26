@@ -2979,6 +2979,7 @@ shared_tab:
   mixed_delete_hint: "刪除所選檔案及檢查時為空的資料夾。"
   mixed_delete_body: "將 %{files} 個所選檔案和 %{folders} 個檢查時為空的資料夾移至資源回收筒？刪除資料夾會包含刪除時的所有內容，包括隱藏或新加入的項目。批次處理遇到第一個錯誤時停止。復原取決於 SharePoint 原則。\n資料夾: %{names}"
   mixed_delete_result: "已刪除 %{total} 個所選項目中的 %{count} 個。"
+  mixed_delete_cancelled: "已在送出下一個項目的刪除要求前停止。"
   bulk_delete_result: "已刪除 %{total} 個選取檔案中的 %{count} 個。"
   bulk_delete_cancelled: "已在送出下一項刪除要求之前停止。"
   bulk_retry_session: "下載工作階段或目的地資料夾已變更。請在文件庫中重新選取檔案。"

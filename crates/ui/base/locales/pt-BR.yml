@@ -2979,6 +2979,7 @@ shared_tab:
   mixed_delete_hint: "Excluir os arquivos selecionados e as pastas verificadas como vazias."
   mixed_delete_body: "Mover %{files} arquivos selecionados e %{folders} pastas verificadas como vazias para a lixeira? A exclusão de uma pasta inclui todo o conteúdo existente no momento da exclusão, inclusive itens ocultos ou adicionados recentemente. O lote para no primeiro erro. A recuperação depende da política do SharePoint.\nPastas: %{names}"
   mixed_delete_result: "%{count} de %{total} itens selecionados excluídos."
+  mixed_delete_cancelled: "Interrompido antes de enviar a exclusão de outro item."
   bulk_delete_result: "%{count} de %{total} arquivos selecionados foram excluídos."
   bulk_delete_cancelled: "Interrompido antes de enviar outra solicitação de exclusão."
   bulk_retry_session: "A sessão de download ou a pasta de destino mudou. Selecione o arquivo novamente na biblioteca."

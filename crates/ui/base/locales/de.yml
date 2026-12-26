@@ -2979,6 +2979,7 @@ shared_tab:
   mixed_delete_hint: "Ausgewählte Dateien und als leer geprüfte Ordner löschen."
   mixed_delete_body: "%{files} ausgewählte Dateien und %{folders} als leer geprüfte Ordner in den Papierkorb verschieben? Beim Löschen eines Ordners werden alle zu diesem Zeitpunkt vorhandenen Inhalte erfasst, auch ausgeblendete oder neu hinzugefügte Elemente. Der Vorgang stoppt beim ersten Fehler. Die Wiederherstellung hängt von der SharePoint-Richtlinie ab.\nOrdner: %{names}"
   mixed_delete_result: "%{count} von %{total} ausgewählten Elementen gelöscht."
+  mixed_delete_cancelled: "Vor dem Senden der nächsten Elementlöschung gestoppt."
   bulk_delete_result: "%{count} von %{total} ausgewählten Dateien gelöscht."
   bulk_delete_cancelled: "Vor dem Senden einer weiteren Löschanfrage angehalten."
   bulk_retry_session: "Die Download-Sitzung oder der Zielordner hat sich geändert. Wählen Sie die Datei erneut in der Bibliothek aus."

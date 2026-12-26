@@ -993,6 +993,7 @@ shared_tab:
   mixed_delete_hint: "Eliminar los archivos seleccionados y las carpetas observadas como vacías."
   mixed_delete_body: "¿Mover %{files} archivos seleccionados y %{folders} carpetas observadas como vacías a la papelera de reciclaje? Al eliminar una carpeta se incluyen todos los contenidos presentes en ese momento, incluso elementos ocultos o añadidos recientemente. El lote se detiene ante el primer error. La recuperación depende de la directiva de SharePoint.\nCarpetas: %{names}"
   mixed_delete_result: "Se eliminaron %{count} de %{total} elementos seleccionados."
+  mixed_delete_cancelled: "Se detuvo antes de enviar la eliminación de otro elemento."
   bulk_delete_result: "Se eliminaron %{count} de %{total} archivos seleccionados."
   bulk_delete_cancelled: "Se detuvo antes de enviar otra solicitud de eliminación."
   bulk_retry_session: "La sesión de descarga o la carpeta de destino ha cambiado. Selecciona de nuevo el archivo en la biblioteca."

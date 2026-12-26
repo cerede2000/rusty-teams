@@ -2979,6 +2979,7 @@ shared_tab:
   mixed_delete_hint: "Odstrániť vybrané súbory a priečinky, ktoré boli pri kontrole prázdne."
   mixed_delete_body: "Presunúť %{files} vybraných súborov a %{folders} priečinkov, ktoré boli pri kontrole prázdne, do koša? Odstránenie priečinka zahŕňa celý obsah v čase odstránenia vrátane skrytých alebo novo pridaných položiek. Operácia sa zastaví pri prvej chybe. Obnovenie závisí od pravidiel SharePointu.\nPriečinky: %{names}"
   mixed_delete_result: "Odstránených %{count} z %{total} vybraných položiek."
+  mixed_delete_cancelled: "Zastavené pred odoslaním odstránenia ďalšej položky."
   bulk_delete_result: "Odstránených %{count} z %{total} vybraných súborov."
   bulk_delete_cancelled: "Zastavené pred odoslaním ďalšej požiadavky na odstránenie."
   bulk_retry_session: "Relácia sťahovania alebo cieľový priečinok sa zmenili. Vyberte súbor v knižnici znova."

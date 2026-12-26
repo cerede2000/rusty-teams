@@ -2979,6 +2979,7 @@ shared_tab:
   mixed_delete_hint: "Delete selected files and folders observed empty."
   mixed_delete_body: "Move %{files} selected files and %{folders} folders observed empty to the recycle bin? Folder removal includes all contents present at deletion time, including hidden or newly added items. The batch stops at the first error. Recovery depends on SharePoint policy.\nFolders: %{names}"
   mixed_delete_result: "Deleted %{count} of %{total} selected items."
+  mixed_delete_cancelled: "Stopped before submitting another item."
   bulk_delete_result: "Deleted %{count} of %{total} selected files."
   bulk_delete_cancelled: "Stopped before submitting another file."
   bulk_retry_session: "The download session or destination folder changed. Select the file again in the library."

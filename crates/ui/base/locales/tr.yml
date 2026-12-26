@@ -2979,6 +2979,7 @@ shared_tab:
   mixed_delete_hint: "Seçili dosyaları ve boş olduğu gözlemlenen klasörleri silin."
   mixed_delete_body: "Seçili %{files} dosya ve boş olduğu gözlemlenen %{folders} klasör Geri Dönüşüm Kutusu’na taşınsın mı? Bir klasör silindiğinde gizli veya yeni eklenmiş öğeler dahil, silme anındaki tüm içerik kapsanır. İşlem ilk hatada durur. Kurtarma SharePoint ilkesine bağlıdır.\nKlasörler: %{names}"
   mixed_delete_result: "Seçili %{total} öğeden %{count} tanesi silindi."
+  mixed_delete_cancelled: "Başka bir öğenin silme isteği gönderilmeden önce durduruldu."
   bulk_delete_result: "Seçilen %{total} dosyanın %{count} kadarı silindi."
   bulk_delete_cancelled: "Sonraki silme isteği gönderilmeden durduruldu."
   bulk_retry_session: "İndirme oturumu veya hedef klasör değişti. Dosyayı kitaplıktan yeniden seçin."

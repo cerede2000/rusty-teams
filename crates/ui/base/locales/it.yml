@@ -2979,6 +2979,7 @@ shared_tab:
   mixed_delete_hint: "Elimina i file selezionati e le cartelle risultate vuote."
   mixed_delete_body: "Spostare %{files} file selezionati e %{folders} cartelle risultate vuote nel cestino? La rimozione di una cartella include tutti i contenuti presenti al momento dell’eliminazione, anche quelli nascosti o aggiunti di recente. L’operazione si interrompe al primo errore. Il ripristino dipende dai criteri di SharePoint.\nCartelle: %{names}"
   mixed_delete_result: "Eliminati %{count} di %{total} elementi selezionati."
+  mixed_delete_cancelled: "Operazione arrestata prima di inviare l’eliminazione di un altro elemento."
   bulk_delete_result: "Eliminati %{count} di %{total} file selezionati."
   bulk_delete_cancelled: "Interrotto prima di inviare un’altra richiesta di eliminazione."
   bulk_retry_session: "La sessione di download o la cartella di destinazione è cambiata. Seleziona nuovamente il file nella raccolta."

@@ -2979,6 +2979,7 @@ shared_tab:
   mixed_delete_hint: "Supprimer les fichiers sélectionnés et les dossiers observés comme vides."
   mixed_delete_body: "Déplacer %{files} fichiers sélectionnés et %{folders} dossiers observés comme vides vers la corbeille ? La suppression d’un dossier inclut tous les contenus présents au moment de la suppression, y compris les éléments masqués ou ajoutés entre-temps. Le lot s’arrête à la première erreur. La récupération dépend de la politique SharePoint.\nDossiers: %{names}"
   mixed_delete_result: "%{count} éléments supprimés sur %{total} sélectionnés."
+  mixed_delete_cancelled: "Arrêt avant l’envoi de la suppression d’un autre élément."
   bulk_delete_result: "%{count} fichiers supprimés sur %{total} sélectionnés."
   bulk_delete_cancelled: "Arrêt avant l’envoi d’une nouvelle demande de suppression."
   bulk_retry_session: "La session de téléchargement ou le dossier de destination a changé. Sélectionnez de nouveau le fichier dans la bibliothèque."
