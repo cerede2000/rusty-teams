@@ -1,17 +1,17 @@
-name: Strict library version history Graph and core validation
+name: Strict library version history UI validation
 on:
   push:
-    branches: [ci/1127-version-history-strict-core]
+    branches: [ci/1127-version-history-strict-ui]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-version-history-strict-core
+  group: library-version-history-strict-ui
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: afbce43f719b24dfcc1d7ec564c36a79a87ea77a
+  SOURCE_SHA: 31af8d68d789034a3bf97d10cf9b3a0e53dca0e9
 jobs:
   demo:
     name: Linux access overview cold token isolation validation
@@ -90,6 +90,14 @@ jobs:
           grep -E 'access_overview_redacted_debug_and_meaningful_inheritance .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_empty_and_postread_change .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_cancel_during_inflight_read_stops_followups .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Validate read-only version pane and existing access UI
+        run: |
+          set -o pipefail
+          cargo test --locked --lib -p app-conversation version_history_demo_is_read_only_scoped_and_closes_on_org_switch 2>&1 | tee "$RUNNER_TEMP/version-ui.log"
+          grep -E 'version_history_demo_is_read_only_scoped_and_closes_on_org_switch .*ok' "$RUNNER_TEMP/version-ui.log"
+          cargo test --locked --lib -p app-conversation access_overview
+          cargo test --locked --lib -p app-base locale_files_share_placeholders_and_complete_languages_stay_complete
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
