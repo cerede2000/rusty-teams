@@ -242,6 +242,63 @@ impl Session {
         self.native.is_some()
     }
 
+    /// Send at most one conditional DELETE to the fixed Graph drive-item
+    /// endpoint. Intended only for a separately confirmed, freshly checked
+    /// library selection; the caller owns the original engine/visibility guard.
+    /// No browser fallback, redirect, token refresh retry, or body replay.
+    pub async fn delete_library_item_once(
+        &self,
+        expected_key: (u64, u64),
+        drive: &str,
+        item: &str,
+        etag: &str,
+        stopped: &AtomicBool,
+    ) -> crate::StrictDeleteOutcome {
+        use crate::strict_delete::{self, StrictDeleteOutcome};
+        let current = || {
+            !stopped.load(Ordering::Acquire)
+                && !self.is_revoked()
+                && self.cache_key() == expected_key
+        };
+        if !current()
+            || !strict_delete::path_id(drive)
+            || !strict_delete::path_id(item)
+            || !strict_delete::valid_etag(etag)
+        {
+            return StrictDeleteOutcome::NotSubmitted;
+        }
+        let Some(native) = &self.native else {
+            return StrictDeleteOutcome::NotSubmitted;
+        };
+        if native.is_down(crate::scope::GRAPH) {
+            return StrictDeleteOutcome::NotSubmitted;
+        }
+        let Some(client) = strict_delete::client() else {
+            return StrictDeleteOutcome::NotSubmitted;
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        // Share the strict/page write queue; normal native writes do not
+        // take this lock. The caller must also serialize library changes.
+        let Ok(_write) = tokio::time::timeout_at(deadline, self.writes.lock()).await else {
+            return StrictDeleteOutcome::NotSubmitted;
+        };
+        if !current() {
+            return StrictDeleteOutcome::NotSubmitted;
+        }
+        let scope = Scope::graph("Files.ReadWrite");
+        let Ok(Some((_, token))) =
+            tokio::time::timeout_at(deadline, native.token(self, &scope, false)).await
+        else {
+            return StrictDeleteOutcome::NotSubmitted;
+        };
+        if !current() || Instant::now() >= deadline {
+            return StrictDeleteOutcome::NotSubmitted;
+        }
+        // Once dispatch begins, observe the actual result even if the user
+        // stops waiting for the rest of the batch. Never replay this DELETE.
+        strict_delete::submit(&client, drive, item, etag, &token).await
+    }
+
     /// Key shared by clones of the same session/tenant, distinct across [`Session::with_transport`]
     /// and [`Session::in_tenant`], and bumped on [`Session::end_token_cooldowns`] / [`Session::close`].
     pub fn cache_key(&self) -> (u64, u64) {
@@ -1264,6 +1321,80 @@ mod tests {
             .unwrap();
         assert_eq!(answers[0].status, 0);
         assert_eq!(answers[1].status, 0);
+    }
+
+    #[tokio::test]
+    async fn strict_delete_refuses_invalid_or_stale_session_before_token_lookup() {
+        use crate::StrictDeleteOutcome;
+        let tab = ScriptedTab::answering(vec![]);
+        let page_only = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let native = native_session(tab.clone()).await;
+        let key = native.cache_key();
+        let stopped = AtomicBool::new(false);
+        for (drive, item, etag) in [
+            ("../drive", "item", "\"tag\""),
+            ("drive", "item?query", "\"tag\""),
+            ("drive", "item", "*"),
+            ("drive", "item", "\"one\", \"two\""),
+        ] {
+            assert_eq!(
+                native
+                    .delete_library_item_once(key, drive, item, etag, &stopped)
+                    .await,
+                StrictDeleteOutcome::NotSubmitted
+            );
+        }
+        assert_eq!(
+            page_only
+                .delete_library_item_once(
+                    page_only.cache_key(),
+                    "drive",
+                    "item",
+                    "\"tag\"",
+                    &stopped
+                )
+                .await,
+            StrictDeleteOutcome::NotSubmitted
+        );
+        stopped.store(true, Ordering::Release);
+        assert_eq!(
+            native
+                .delete_library_item_once(key, "drive", "item", "\"tag\"", &stopped)
+                .await,
+            StrictDeleteOutcome::NotSubmitted
+        );
+        stopped.store(false, Ordering::Release);
+        native.end_token_cooldowns();
+        assert_eq!(
+            native
+                .delete_library_item_once(key, "drive", "item", "\"tag\"", &stopped)
+                .await,
+            StrictDeleteOutcome::NotSubmitted
+        );
+        assert!(tab.expressions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn strict_delete_cancelled_while_queued_never_looks_up_token() {
+        let tab = ScriptedTab::answering(vec![]);
+        let session = native_session(tab.clone()).await;
+        let held = session.writes.lock().await;
+        let stopped = AtomicBool::new(false);
+        let pending = session.delete_library_item_once(
+            session.cache_key(),
+            "drive",
+            "item",
+            "\"tag\"",
+            &stopped,
+        );
+        tokio::pin!(pending);
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        stopped.store(true, Ordering::Release);
+        drop(held);
+        assert_eq!(pending.await, crate::StrictDeleteOutcome::NotSubmitted);
+        assert!(tab.expressions().is_empty());
     }
 
     #[tokio::test]
