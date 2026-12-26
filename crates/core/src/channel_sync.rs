@@ -225,6 +225,7 @@ impl<R: Remote> SyncEngine<R> {
 
     pub(crate) async fn load_older_channel(
         &self,
+        team_id: &str,
         channel_id: &str,
         state: SyncState,
     ) -> Result<Vec<MessageRecord>> {
@@ -236,7 +237,10 @@ impl<R: Remote> SyncEngine<R> {
             })?;
             return Ok(Vec::new());
         };
-        let page = self.remote.channel_messages_at(cursor).await?;
+        let page = self
+            .remote
+            .channel_messages_at(team_id, channel_id, cursor)
+            .await?;
         let mut records = thread_records(channel_id, &page.items);
         self.apply_chat_emotions(channel_id, &mut records).await;
         self.ingest_with(channel_id, records.clone(), true, false)?;

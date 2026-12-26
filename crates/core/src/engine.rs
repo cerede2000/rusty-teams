@@ -477,8 +477,8 @@ impl<R: Remote> SyncEngine<R> {
                     self.load_older_chat(conversation_id, state.clone(), seen_links, &mut dropped)
                         .await?
                 }
-                Conversation::Channel { .. } => {
-                    self.load_older_channel(conversation_id, state.clone())
+                Conversation::Channel { team_id } => {
+                    self.load_older_channel(team_id, conversation_id, state.clone())
                         .await?
                 }
             };

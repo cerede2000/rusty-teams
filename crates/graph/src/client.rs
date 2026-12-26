@@ -227,13 +227,32 @@ impl Graph {
         top: usize,
     ) -> Result<Page<Message>> {
         let url = urls::channel_messages(team_id, channel_id, top.clamp(1, MESSAGE_PAGE_SIZE));
-        self.get_page(&url, Scope::graph("ChannelMessage.Read.All"))
+        self.channel_message_page(team_id, channel_id, &url).await
+    }
+
+    pub async fn channel_messages_at(
+        &self,
+        team_id: &str,
+        channel_id: &str,
+        next_link: &str,
+    ) -> Result<Page<Message>> {
+        if !same_channel_message_collection(team_id, channel_id, next_link) {
+            return Err(Error::ForeignNextLink);
+        }
+        self.channel_message_page(team_id, channel_id, next_link)
             .await
     }
 
-    pub async fn channel_messages_at(&self, next_link: &str) -> Result<Page<Message>> {
-        self.get_page(next_link, Scope::graph("ChannelMessage.Read.All"))
-            .await
+    async fn channel_message_page(
+        &self,
+        team_id: &str,
+        channel_id: &str,
+        url: &str,
+    ) -> Result<Page<Message>> {
+        let scope = Scope::graph("ChannelMessage.Read.All");
+        let body = self.get(url, &scope).await?;
+        validate_channel_message_page(team_id, channel_id, &body)?;
+        Page::parse(body, scope)
     }
 
     pub async fn channel_delta_at(&self, link: &str) -> Result<Page<Message>> {
@@ -295,6 +314,173 @@ impl Graph {
     }
 }
 
+const MAX_CHANNEL_HISTORY_LINK_BYTES: usize = 16 * 1024;
+
+fn valid_percent_escapes(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    !bytes.iter().enumerate().any(|(i, b)| {
+        *b == b'%'
+            && !bytes
+                .get(i + 1..i + 3)
+                .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+    })
+}
+
+fn decoded_segment(raw: &str) -> Option<String> {
+    if !valid_percent_escapes(raw) {
+        return None;
+    }
+    let decoded = percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .ok()?;
+    if decoded.is_empty()
+        || matches!(decoded.as_ref(), "." | "..")
+        || decoded.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '%' | '?' | '#')
+        })
+    {
+        return None;
+    }
+    Some(decoded.into_owned())
+}
+
+/// The Graph channel message continuation is an opaque service cursor, not
+/// authority to access another collection. Compare decoded team/channel
+/// identities, preserving exactly the original URL/token when accepted.
+fn same_channel_message_collection(team: &str, channel: &str, link: &str) -> bool {
+    if link.len() > MAX_CHANNEL_HISTORY_LINK_BYTES
+        || link.contains(['#', '\\'])
+        || link.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let Some((path, query)) = link
+        .strip_prefix(GRAPH)
+        .and_then(|s| s.strip_prefix("/v1.0/"))
+        .and_then(|s| s.split_once('?'))
+    else {
+        return false;
+    };
+    let parts: Vec<_> = path.split('/').collect();
+    if !matches!(parts.as_slice(), ["teams", t, "channels", c, "messages"] if decoded_segment(t).as_deref()==Some(team) && decoded_segment(c).as_deref()==Some(channel))
+    {
+        return false;
+    }
+    let mut keys = std::collections::HashSet::new();
+    let mut continuation = false;
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return false;
+        };
+        let Some(key) = decoded_segment(key) else {
+            return false;
+        };
+        let key = key.strip_prefix('$').unwrap_or(&key).to_ascii_lowercase();
+        if key.is_empty()
+            || !keys.insert(key.clone())
+            || value.is_empty()
+            || !valid_percent_escapes(value)
+        {
+            return false;
+        }
+        match key.as_str() {
+            "skiptoken" => {
+                if continuation {
+                    return false;
+                }
+                continuation = true;
+            }
+            // Some service builds preserve a numeric cursor. It still cannot
+            // change the already checked channel or request another expansion.
+            "skip" => {
+                if continuation
+                    || !value.bytes().all(|b| b.is_ascii_digit())
+                    || value.parse::<u64>().is_err()
+                {
+                    return false;
+                }
+                continuation = true;
+            }
+            "top" => {
+                if !value.bytes().all(|b| b.is_ascii_digit())
+                    || !value
+                        .parse::<usize>()
+                        .ok()
+                        .is_some_and(|n| (1..=MESSAGE_PAGE_SIZE).contains(&n))
+                {
+                    return false;
+                }
+            }
+            "expand" => {
+                if decoded_segment(value).as_deref() != Some("replies") {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    continuation
+}
+
+fn valid_channel_message_identity(team: &str, channel: &str, raw: &Value) -> bool {
+    if !raw.is_object() || raw.get("chatId").is_some_and(|value| !value.is_null()) {
+        return false;
+    }
+    match raw.get("channelIdentity") {
+        None | Some(Value::Null) => true, // Some service payloads omit it; the requested URL is still pinned.
+        Some(identity) => {
+            identity.get("teamId").and_then(Value::as_str) == Some(team)
+                && identity.get("channelId").and_then(Value::as_str) == Some(channel)
+        }
+    }
+}
+
+fn validate_channel_message_page(team: &str, channel: &str, body: &Value) -> Result<()> {
+    let invalid =
+        || Error::Decode("channel history response did not match the selected channel".into());
+    let roots = body
+        .get("value")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid)?;
+    if roots.len() > MESSAGE_PAGE_SIZE {
+        return Err(invalid());
+    }
+    for raw in roots {
+        if !valid_channel_message_identity(team, channel, raw)
+            || raw.get("replyToId").is_some_and(|value| !value.is_null())
+        {
+            return Err(invalid());
+        }
+        let root_id = raw
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(invalid)?;
+        match raw.get("replies") {
+            None => {}
+            Some(Value::Array(replies)) if replies.len() <= 1000 => {
+                for reply in replies {
+                    if !valid_channel_message_identity(team, channel, reply)
+                        || reply.get("replyToId").and_then(Value::as_str) != Some(root_id)
+                        || reply.get("replies").is_some_and(|v| {
+                            !v.is_null() && !v.as_array().is_some_and(Vec::is_empty)
+                        })
+                    {
+                        return Err(invalid());
+                    }
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    match body.get("@odata.nextLink") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(link)) if same_channel_message_collection(team, channel, link) => {}
+        _ => return Err(Error::ForeignNextLink),
+    }
+    Ok(())
+}
+
 pub(crate) fn ensure_graph_url(url: &str) -> Result<()> {
     match url.strip_prefix(GRAPH) {
         Some(rest) if rest.starts_with('/') => Ok(()),
@@ -311,5 +497,118 @@ mod tests {
         assert!(ensure_graph_url("https://graph.microsoft.com/v1.0/me/chats?$skiptoken=x").is_ok());
         assert!(ensure_graph_url("https://graph.microsoft.com.evil.example/v1.0/me").is_err());
         assert!(ensure_graph_url("https://example.com/v1.0/me").is_err());
+    }
+    const TEAM: &str = "team-123";
+    const CHANNEL: &str = "19:abc@thread.tacv2";
+    const ROOT: &str =
+        "https://graph.microsoft.com/v1.0/teams/team-123/channels/19%3Aabc%40thread.tacv2/messages";
+
+    #[test]
+    fn channel_history_cursor_stays_in_exact_collection() {
+        for suffix in [
+            "?$skiptoken=opaque%2B%2F%3D",
+            "?%24top=50&%24expand=replies&%24skiptoken=a",
+            "?$skip=50&$top=20",
+        ] {
+            assert!(same_channel_message_collection(
+                TEAM,
+                CHANNEL,
+                &format!("{ROOT}{suffix}")
+            ));
+        }
+        assert!(same_channel_message_collection(
+            TEAM,
+            CHANNEL,
+            "https://graph.microsoft.com/v1.0/teams/team-123/channels/19:abc@thread.tacv2/messages?$skiptoken=a"
+        ));
+        for link in [
+            ROOT.replace("team-123", "team-456"),
+            ROOT.replace("19%3Aabc", "19%3Aother"),
+            ROOT.replace("https://", "http://"),
+            ROOT.replace("graph.microsoft.com", "graph.microsoft.com:443"),
+            ROOT.replace("graph.microsoft.com", "graph.microsoft.com.evil.test"),
+            ROOT.replace("graph.microsoft.com", "graph.microsoft.com@evil.test"),
+            ROOT.replace("/v1.0/", "/beta/"),
+            ROOT.replace("/teams/", "/teams/../teams/"),
+            ROOT.replace("19%3Aabc", "19%3Aabc%2F"),
+            format!("{ROOT}/123/replies"),
+        ] {
+            assert!(!same_channel_message_collection(
+                TEAM,
+                CHANNEL,
+                &format!("{link}?$skiptoken=a")
+            ));
+        }
+        for suffix in [
+            "?$skiptoken=a#fragment",
+            "?$skiptoken=a&$skiptoken=b",
+            "?$skiptoken=a&skip=1",
+            "?$skiptoken=%ZZ",
+            "?$skiptoken=",
+            "?$$skiptoken=x",
+            "?$top=50",
+            "?$skiptoken=a&$top=51",
+            "?$skiptoken=a&$expand=attachments",
+            "?$skiptoken=a&$filter=x",
+            "?$skiptoken=a b",
+            "?$skiptoken=a&",
+        ] {
+            assert!(!same_channel_message_collection(
+                TEAM,
+                CHANNEL,
+                &format!("{ROOT}{suffix}")
+            ));
+        }
+    }
+
+    #[test]
+    fn channel_history_rejects_mismatched_page_before_ingest() {
+        use serde_json::json;
+        let root = json!({
+            "id": "root",
+            "chatId": null,
+            "replyToId": null,
+            "channelIdentity": {"teamId": TEAM, "channelId": CHANNEL},
+            "replies": [
+                {"id": "reply", "replyToId": "root",
+                 "channelIdentity": {"teamId": TEAM, "channelId": CHANNEL}}
+            ]
+        });
+        let page = json!({"value": [root.clone()], "@odata.nextLink": format!("{ROOT}?$skiptoken=opaque")});
+        assert!(validate_channel_message_page(TEAM, CHANNEL, &page).is_ok());
+        assert!(
+            validate_channel_message_page(TEAM, CHANNEL, &json!({"value":[{"id":"old"}]})).is_ok()
+        );
+        for (pointer, value) in [
+            ("/value/0/channelIdentity/teamId", json!("other-team")),
+            ("/value/0/channelIdentity/channelId", json!("other-channel")),
+            ("/value/0/chatId", json!("other-chat")),
+            ("/value/0/replyToId", json!("other-root")),
+            ("/value/0/replies/0/replyToId", json!("other-root")),
+            (
+                "/value/0/replies/0/channelIdentity/channelId",
+                json!("other-channel"),
+            ),
+            (
+                "/@odata.nextLink",
+                json!(format!(
+                    "{}?$skiptoken=a",
+                    ROOT.replace("team-123", "other-team")
+                )),
+            ),
+        ] {
+            let mut bad = page.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            assert!(validate_channel_message_page(TEAM, CHANNEL, &bad).is_err());
+        }
+        assert!(validate_channel_message_page(TEAM, CHANNEL, &json!({})).is_err());
+        assert!(
+            validate_channel_message_page(
+                TEAM,
+                CHANNEL,
+                &json!({"value":vec![root; MESSAGE_PAGE_SIZE + 1]})
+            )
+            .is_err()
+        );
     }
 }
