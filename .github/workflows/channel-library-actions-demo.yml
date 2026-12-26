@@ -1,7 +1,7 @@
 name: Private folder creation Session write lane and authority
 on:
   push:
-    branches: [ci/1127-strict-folder-import-plan-binding]
+    branches: [ci/1127-strict-folder-file-protocol]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: cb8f83e01f072e5d27f1a108dede997257802e87
+  SOURCE_SHA: 9a8010d5b4f994fc23089207f66d17aff743ab87
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -38,6 +38,10 @@ jobs:
       - name: Verify source and formatting
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          rustfmt --edition 2024 --config skip_children=true crates/session/src/strict_folder_create.rs
+          echo FORMATTED_DIFF_BEGIN
+          git diff --no-color -- crates/session/src/strict_folder_create.rs
+          echo FORMATTED_DIFF_END
           rustfmt --edition 2024 --config skip_children=true --check crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/lib.rs crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
           git hash-object crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/lib.rs crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
           git diff --exit-code HEAD -- Cargo.lock
@@ -74,5 +78,9 @@ jobs:
           grep -E 'strict_folder_bound_plan_rejects_invalid_hierarchy_aliases_and_limits .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_bound_plan_refuses_mixed_tree_before_claim_or_root_write .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_bound_operation_accepts_only_exact_planned_next_directory_and_parent .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_file_create_protocol_fixes_create_only_path_body_and_whole_range .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_file_create_protocol_signed_url_is_exact_same_origin_and_ephemeral .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_file_create_protocol_one_shot_accepts_only_exact_201_and_fresh_receipt .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_file_create_protocol_never_replays_or_puts_changed_target_or_wrong_size .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
