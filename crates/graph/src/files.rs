@@ -206,6 +206,7 @@ struct SessionGuard {
     session: Session,
     url: String,
     armed: bool,
+    ordinary_lease: Option<session::OrdinaryFileLease>,
 }
 
 impl SessionGuard {
@@ -228,7 +229,11 @@ impl Drop for SessionGuard {
             anonymous: true,
             ..Request::get(std::mem::take(&mut self.url))
         };
+        // Keep the entire logical upload reserved through its eventual
+        // cleanup, even after the original upload future has returned.
+        let lease = self.ordinary_lease.take();
         runtime.spawn(async move {
+            let _lease = lease;
             let _ = session.send(request, &Scope::graph(FILES_SCOPE)).await;
         });
     }
@@ -321,6 +326,7 @@ impl Graph {
         let home_drive =
             matches!(destination, UploadDestination::ChatFiles) && self.has_home_drive();
         let session = self.drive_session(home_drive)?;
+        let ordinary_lease = session.begin_ordinary_file_mutation()?;
         let shown_name = file_name;
         let file_name = self.free_name(session, destination, file_name).await?;
         let file_name = file_name.as_str();
@@ -348,6 +354,7 @@ impl Graph {
             session: session.clone(),
             url: upload_url.clone(),
             armed: true,
+            ordinary_lease: Some(ordinary_lease),
         };
         let total = bytes.len() as u64;
         progress(0);
@@ -466,6 +473,7 @@ impl Graph {
     }
 
     pub async fn delete_uploaded(&self, drive_id: &str, item_id: &str, etag: &str) -> Result<()> {
+        let _ordinary_lease = self.session().begin_ordinary_file_mutation()?;
         self.session()
             .send(
                 delete_request(drive_id, item_id, etag),
@@ -486,8 +494,9 @@ impl Graph {
             return Ok(None);
         }
         let (url, body) = share_request(file, recipients);
-        let answer = self
-            .drive_session(file.home_drive)?
+        let session = self.drive_session(file.home_drive)?;
+        let _ordinary_lease = session.begin_ordinary_file_mutation()?;
+        let answer = session
             .request(Method::Post, &url, &Scope::graph(FILES_SCOPE), Some(body))
             .await
             .map_err(share_error)?;
