@@ -6,6 +6,14 @@ use crate::engine::{Conversation, SyncEngine};
 use crate::error::{Error, Result};
 use crate::remote::Remote;
 
+/// Original native session/tenant epoch captured before a mixed delete
+/// confirmation. The caller must additionally freeze and guard its selection,
+/// engine identity and organization visibility; this carries no credential.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct MixedLibraryDeleteContext {
+    key: (u64, u64),
+}
+
 impl<R: Remote> SyncEngine<R> {
     pub async fn channel_library_root(&self, channel_id: &str) -> Result<DriveEntry> {
         let Conversation::Channel { team_id } = self.resolve(channel_id).await? else {
@@ -113,6 +121,38 @@ impl<R: Remote> SyncEngine<R> {
     ) -> Result<bool> {
         self.remote
             .delete_library_file_guarded(parent, entry, cancelled)
+            .await
+    }
+
+    /// A page-only transport cannot offer the strict mixed folder/file path.
+    /// Capture this context before asking for confirmation, never afterwards.
+    pub fn mixed_library_delete_context(&self) -> Option<MixedLibraryDeleteContext> {
+        self.remote
+            .mixed_library_delete_key()
+            .map(|key| MixedLibraryDeleteContext { key })
+    }
+
+    pub fn mixed_library_delete_context_current(&self, context: MixedLibraryDeleteContext) -> bool {
+        self.remote.mixed_library_delete_key() == Some(context.key)
+    }
+
+    /// One explicitly confirmed selected item in the original native
+    /// session. The caller stops the batch on the first failure/uncertainty
+    /// and preserves the documented result after actual dispatch.
+    pub async fn delete_mixed_library_item_guarded(
+        &self,
+        context: MixedLibraryDeleteContext,
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+        cancelled: &AtomicBool,
+    ) -> Result<bool> {
+        if cancelled.load(std::sync::atomic::Ordering::Acquire)
+            || !self.mixed_library_delete_context_current(context)
+        {
+            return Ok(false);
+        }
+        self.remote
+            .delete_mixed_library_item_guarded(context.key, parent, entry, cancelled)
             .await
     }
 

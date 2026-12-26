@@ -289,6 +289,20 @@ pub trait Remote {
         Err(Error::Unsupported("deleting library files"))
     }
 
+    fn mixed_library_delete_key(&self) -> Option<(u64, u64)> {
+        None
+    }
+
+    async fn delete_mixed_library_item_guarded(
+        &self,
+        _expected_key: (u64, u64),
+        _parent: &DriveFolder,
+        _entry: &DriveEntry,
+        _cancelled: &AtomicBool,
+    ) -> Result<bool> {
+        Err(Error::Unsupported("conditional mixed library deletion"))
+    }
+
     async fn create_folder(&self, _parent: &DriveFolder, _name: &str) -> Result<DriveEntry> {
         Err(Error::Unsupported("creating a folder"))
     }
@@ -1344,6 +1358,29 @@ impl Remote for Graph {
         Ok(Graph::delete_library_file_guarded(self, parent, entry, cancelled).await?)
     }
 
+    fn mixed_library_delete_key(&self) -> Option<(u64, u64)> {
+        let session = self.session();
+        (session.is_native() && !session.is_revoked()).then(|| session.cache_key())
+    }
+
+    async fn delete_mixed_library_item_guarded(
+        &self,
+        expected_key: (u64, u64),
+        parent: &DriveFolder,
+        entry: &DriveEntry,
+        cancelled: &AtomicBool,
+    ) -> Result<bool> {
+        if self.mixed_library_delete_key() != Some(expected_key)
+            || cancelled.load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Ok(false);
+        }
+        Ok(
+            Graph::delete_library_item_guarded_once(self, expected_key, parent, entry, cancelled)
+                .await?,
+        )
+    }
+
     async fn create_folder(&self, parent: &DriveFolder, name: &str) -> Result<DriveEntry> {
         Ok(Graph::create_folder(self, parent, name).await?)
     }
@@ -2089,6 +2126,94 @@ fn directory_address_unknown(error: &graph::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mixed_delete_context_rejects_page_transport_other_tenant_and_stale_epoch() {
+        struct NoReads;
+        impl session::Transport for NoReads {
+            fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn open(
+                &self,
+                _: session::App,
+                _: bool,
+            ) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
+                panic!("no remote read")
+            }
+            fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> {
+                panic!("no wake")
+            }
+            fn diagnose(
+                &self,
+                _: &'static [session::App],
+            ) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+                panic!("no diagnosis")
+            }
+        }
+        let transport = std::sync::Arc::new(NoReads);
+        let page =
+            session::Session::with_transport(transport.clone(), session::SessionConfig::default())
+                .await
+                .unwrap();
+        let native = session::Session::with_transport(
+            transport,
+            session::SessionConfig {
+                native_http: true,
+                ..session::SessionConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let engine = |session| {
+            crate::SyncEngine::new(
+                Graph::new(session),
+                std::sync::Arc::new(store::Store::open_in_memory().unwrap()),
+            )
+        };
+        let graph_engine = engine(native.clone());
+        let page_engine = engine(page);
+        let other_engine = engine(native.in_tenant("another-tenant"));
+        let context = graph_engine.mixed_library_delete_context().unwrap();
+        assert!(graph_engine.mixed_library_delete_context_current(context));
+        assert!(page_engine.mixed_library_delete_context().is_none());
+        assert!(!other_engine.mixed_library_delete_context_current(context));
+        let parent = DriveFolder {
+            drive_id: "b!drive".into(),
+            item_id: "parent".into(),
+        };
+        let entry: DriveEntry = serde_json::from_value(serde_json::json!({
+            "id": "folder", "name": "Archive", "folder": {"childCount":0}, "eTag": "\"v1\"",
+            "parentReference": { "driveId": "b!drive", "id": "parent" }
+        }))
+        .unwrap();
+        let cancelled = AtomicBool::new(false);
+        for mismatched in [&page_engine, &other_engine] {
+            assert!(
+                !mismatched
+                    .delete_mixed_library_item_guarded(context, &parent, &entry, &cancelled)
+                    .await
+                    .unwrap()
+            );
+        }
+        cancelled.store(true, std::sync::atomic::Ordering::Release);
+        assert!(
+            !graph_engine
+                .delete_mixed_library_item_guarded(context, &parent, &entry, &cancelled)
+                .await
+                .unwrap()
+        );
+        cancelled.store(false, std::sync::atomic::Ordering::Release);
+        native.end_token_cooldowns();
+        assert!(!graph_engine.mixed_library_delete_context_current(context));
+        assert!(
+            !graph_engine
+                .delete_mixed_library_item_guarded(context, &parent, &entry, &cancelled)
+                .await
+                .unwrap()
+        );
+        assert!(graph_engine.mixed_library_delete_context().is_some());
+    }
 
     #[test]
     fn only_a_missing_address_is_an_unknown_directory() {

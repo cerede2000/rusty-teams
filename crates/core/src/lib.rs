@@ -192,6 +192,7 @@ pub use graph::{
 };
 pub use images::{StoredImage, data_url_image, is_account_image_url};
 pub use jumbo::{JumboEmoji, MAX_JUMBO_EMOJI, jumbo_emoji};
+pub use library::MixedLibraryDeleteContext;
 pub use links::{
     LinkPreview, first_public_link, is_cloud_file_link, is_public_link, link_preview,
     link_preview_with_attachments, public_links,
