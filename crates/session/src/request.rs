@@ -71,6 +71,10 @@ pub struct Request {
     pub body: Option<Value>,
     pub binary: bool,
     pub anonymous: bool,
+    /// Opt-in for a sensitive, preauthorized operation that must not follow redirects.
+    pub no_redirects: bool,
+    /// Do not replay a possibly sensitive operation through another transport or on throttling.
+    pub no_retry: bool,
     pub body_base64: Option<String>,
     pub body_tokens: Vec<BodyToken>,
     pub signalr: Option<SignalrExchange>,
@@ -108,6 +112,8 @@ impl Request {
             body: None,
             binary: false,
             anonymous: false,
+            no_redirects: false,
+            no_retry: false,
             body_base64: None,
             body_tokens: Vec::new(),
             signalr: None,
@@ -199,6 +205,8 @@ impl Request {
             body: Some(body),
             binary: false,
             anonymous: false,
+            no_redirects: false,
+            no_retry: false,
             body_base64: None,
             body_tokens: Vec::new(),
             signalr: None,
@@ -230,6 +238,8 @@ pub(crate) struct WireRequest<'a> {
     pub body_base64: Option<&'a str>,
     pub binary: bool,
     pub anonymous: bool,
+    #[serde(rename = "noRedirects")]
+    pub no_redirects: bool,
     #[serde(rename = "bodyTokens")]
     pub body_tokens: &'a [BodyToken],
     pub signalr: Option<&'a SignalrExchange>,
@@ -258,6 +268,7 @@ impl<'a> From<&'a Request> for WireRequest<'a> {
             body_base64: request.body_base64.as_deref(),
             binary: request.binary,
             anonymous: request.anonymous,
+            no_redirects: request.no_redirects,
             body_tokens: &request.body_tokens,
             signalr: request.signalr.as_ref(),
             augloop: request.augloop.as_ref(),
