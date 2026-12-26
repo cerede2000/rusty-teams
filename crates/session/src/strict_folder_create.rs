@@ -22,7 +22,10 @@ use std::{
     fmt,
     fmt::Write as _,
     future::Future,
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::time::{Instant, sleep, sleep_until};
@@ -944,7 +947,11 @@ struct FolderCreateOperation {
 
 impl FolderCreateOperation {
     fn new(anchor: FolderCreateAnchor) -> Result<Self> {
-        if anchor.claimed.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        if anchor
+            .claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
             return Err(StrictFolderCreateError::Stopped);
         }
         Ok(Self {
@@ -980,14 +987,24 @@ impl FolderCreateOperation {
             _ => {}
         }
         for id in ancestor_ids {
-            let receipt = self.receipts.iter().find(|receipt| &receipt.item == id)
+            let receipt = self
+                .receipts
+                .iter()
+                .find(|receipt| &receipt.item == id)
                 .ok_or(StrictFolderCreateError::InvalidInput)?;
             ancestors.push(receipt.clone());
         }
-        let used: Vec<_> = self.receipts.iter().map(|receipt| receipt.item.clone()).collect();
+        let used: Vec<_> = self
+            .receipts
+            .iter()
+            .map(|receipt| receipt.item.clone())
+            .collect();
         let target = StrictFolderCreateTarget::new(&self.anchor, &ancestors, &used, name)?;
         let name_key: String = name.nfkc().flat_map(char::to_uppercase).nfkc().collect();
-        if !self.admitted_names.insert((target.current_parent().into(), name_key)) {
+        if !self
+            .admitted_names
+            .insert((target.current_parent().into(), name_key))
+        {
             return Err(StrictFolderCreateError::Conflict);
         }
         self.pending = Some(target);
@@ -1018,7 +1035,10 @@ impl FolderCreateOperation {
             return Err(self.stop());
         };
         self.phase = FolderCreatePhase::Terminal;
-        let target = self.pending.as_ref().ok_or(StrictFolderCreateError::Stopped)?;
+        let target = self
+            .pending
+            .as_ref()
+            .ok_or(StrictFolderCreateError::Stopped)?;
         verify_ancestry(target, channel_root, original_fixed, ancestors, revision)?;
         admit_absent_name(named_status)?;
         self.phase = FolderCreatePhase::Dispatched;
@@ -1041,7 +1061,10 @@ impl FolderCreateOperation {
             return Err(self.stop());
         }
         self.phase = FolderCreatePhase::Terminal;
-        let target = self.pending.take().ok_or(StrictFolderCreateError::Unconfirmed)?;
+        let target = self
+            .pending
+            .take()
+            .ok_or(StrictFolderCreateError::Unconfirmed)?;
         post_status(status, post)?;
         let unknown = || StrictFolderCreateError::Unconfirmed;
         verify_ancestry(
@@ -1050,7 +1073,8 @@ impl FolderCreateOperation {
             original_fixed,
             ancestors,
             OriginalRevision::Later,
-        ).map_err(|_| unknown())?;
+        )
+        .map_err(|_| unknown())?;
         let receipt = verify_creation(
             &target,
             post.ok_or_else(unknown)?,
@@ -1137,40 +1161,74 @@ mod tests {
     fn strict_folder_create_operation_claims_anchor_and_advances_only_verified_steps() {
         let anchor = anchor();
         let mut operation = FolderCreateOperation::new(anchor.clone()).unwrap();
-        assert!(matches!(FolderCreateOperation::new(anchor), Err(StrictFolderCreateError::Stopped)));
-        assert_eq!(operation.phase, FolderCreatePhase::Ready(OriginalRevision::Initial));
+        assert!(matches!(
+            FolderCreateOperation::new(anchor),
+            Err(StrictFolderCreateError::Stopped)
+        ));
+        assert_eq!(
+            operation.phase,
+            FolderCreatePhase::Ready(OriginalRevision::Initial)
+        );
         let root = folder("original", "channel-parent", "Documents", "v1");
         operation.prepare(&[], "Upload").unwrap();
         let (target, revision) = operation.prepared().unwrap();
         assert_eq!(revision, OriginalRevision::Initial);
         assert!(target.create_path().contains("/items/original/children"));
-        operation.begin_dispatch(&root, std::slice::from_ref(&root), &[], 404).unwrap();
+        operation
+            .begin_dispatch(&root, std::slice::from_ref(&root), &[], 404)
+            .unwrap();
         assert!(operation.prepared().is_none());
 
         let created = folder("created", "original", "Upload", "new1");
         let later_root = folder("original", "channel-parent", "Documents", "v2");
-        let receipt = operation.finish(
-            201, Some(&created), Some(&created), Some(&later_root),
-            std::slice::from_ref(&later_root), &[],
-        ).unwrap();
+        let receipt = operation
+            .finish(
+                201,
+                Some(&created),
+                Some(&created),
+                Some(&later_root),
+                std::slice::from_ref(&later_root),
+                &[],
+            )
+            .unwrap();
         assert_eq!(receipt.item_id(), "created");
-        assert_eq!(operation.phase, FolderCreatePhase::Ready(OriginalRevision::Later));
+        assert_eq!(
+            operation.phase,
+            FolderCreatePhase::Ready(OriginalRevision::Later)
+        );
         let ancestors = ["created".into()];
         operation.prepare(&ancestors, "Child").unwrap();
         let (target, revision) = operation.prepared().unwrap();
         assert_eq!(revision, OriginalRevision::Later);
         assert!(target.create_path().contains("/items/created/children"));
         let changed_parent = folder("created", "original", "Upload", "new2");
-        operation.begin_dispatch(&later_root, std::slice::from_ref(&later_root),
-            std::slice::from_ref(&changed_parent), 404).unwrap();
+        operation
+            .begin_dispatch(
+                &later_root,
+                std::slice::from_ref(&later_root),
+                std::slice::from_ref(&changed_parent),
+                404,
+            )
+            .unwrap();
         let child = folder("child", "created", "Child", "child1");
-        operation.finish(201, Some(&child), Some(&child), Some(&later_root),
-            std::slice::from_ref(&later_root), std::slice::from_ref(&changed_parent)).unwrap();
+        operation
+            .finish(
+                201,
+                Some(&child),
+                Some(&child),
+                Some(&later_root),
+                std::slice::from_ref(&later_root),
+                std::slice::from_ref(&changed_parent),
+            )
+            .unwrap();
         assert_eq!(operation.receipts.len(), 2);
 
         // A compatibility/case alias in the same parent cannot be admitted
         // again even when a caller asks for a fresh step after success.
-        assert_eq!(operation.prepare(&ancestors, "ＣＨＩＬＤ"), Err(StrictFolderCreateError::Conflict));
+        assert_eq!(
+            operation.prepare(&ancestors, "ＣＨＩＬＤ"),
+            Err(StrictFolderCreateError::Conflict)
+        );
         assert_eq!(operation.phase, FolderCreatePhase::Terminal);
         assert!(operation.prepare(&[], "Unrelated").is_err());
     }
@@ -1181,44 +1239,75 @@ mod tests {
         let start = || {
             let mut operation = FolderCreateOperation::new(anchor()).unwrap();
             operation.prepare(&[], "Upload").unwrap();
-            operation.begin_dispatch(&root, std::slice::from_ref(&root), &[], 404).unwrap();
+            operation
+                .begin_dispatch(&root, std::slice::from_ref(&root), &[], 404)
+                .unwrap();
             let created = folder("created", "original", "Upload", "new1");
-            operation.finish(201, Some(&created), Some(&created), Some(&root),
-                std::slice::from_ref(&root), &[]).unwrap();
+            operation
+                .finish(
+                    201,
+                    Some(&created),
+                    Some(&created),
+                    Some(&root),
+                    std::slice::from_ref(&root),
+                    &[],
+                )
+                .unwrap();
             operation
         };
         let mut sibling = start();
-        assert_eq!(sibling.prepare(&[], "Sibling"), Err(StrictFolderCreateError::InvalidInput));
+        assert_eq!(
+            sibling.prepare(&[], "Sibling"),
+            Err(StrictFolderCreateError::InvalidInput)
+        );
         assert_eq!(sibling.phase, FolderCreatePhase::Terminal);
         assert!(sibling.prepare(&["created".into()], "Child").is_err());
         let mut outside = start();
-        assert_eq!(outside.prepare(&["original".into()], "Sibling"), Err(StrictFolderCreateError::InvalidInput));
+        assert_eq!(
+            outside.prepare(&["original".into()], "Sibling"),
+            Err(StrictFolderCreateError::InvalidInput)
+        );
         assert_eq!(outside.phase, FolderCreatePhase::Terminal);
     }
 
     #[test]
-    fn strict_folder_create_operation_refuses_unverified_parent_initial_change_and_duplicate_dispatch() {
+    fn strict_folder_create_operation_refuses_unverified_parent_initial_change_and_duplicate_dispatch()
+     {
         let mut unknown = FolderCreateOperation::new(anchor()).unwrap();
-        assert_eq!(unknown.prepare(&["unverified".into()], "Child"), Err(StrictFolderCreateError::InvalidInput));
+        assert_eq!(
+            unknown.prepare(&["unverified".into()], "Child"),
+            Err(StrictFolderCreateError::InvalidInput)
+        );
         assert_eq!(unknown.phase, FolderCreatePhase::Terminal);
 
         let mut changed = FolderCreateOperation::new(anchor()).unwrap();
         changed.prepare(&[], "Upload").unwrap();
         let root = folder("original", "channel-parent", "Documents", "changed");
-        assert!(matches!(changed.begin_dispatch(&root, std::slice::from_ref(&root), &[], 404), Err(StrictFolderCreateError::Changed)));
+        assert!(matches!(
+            changed.begin_dispatch(&root, std::slice::from_ref(&root), &[], 404),
+            Err(StrictFolderCreateError::Changed)
+        ));
         assert_eq!(changed.phase, FolderCreatePhase::Terminal);
         assert!(changed.prepared().is_none());
 
         let root = folder("original", "channel-parent", "Documents", "v1");
         let mut occupied = FolderCreateOperation::new(anchor()).unwrap();
         occupied.prepare(&[], "Upload").unwrap();
-        assert!(matches!(occupied.begin_dispatch(&root, std::slice::from_ref(&root), &[], 200), Err(StrictFolderCreateError::Conflict)));
+        assert!(matches!(
+            occupied.begin_dispatch(&root, std::slice::from_ref(&root), &[], 200),
+            Err(StrictFolderCreateError::Conflict)
+        ));
         assert!(occupied.prepare(&[], "Upload").is_err());
 
         let mut duplicate = FolderCreateOperation::new(anchor()).unwrap();
         duplicate.prepare(&[], "Upload").unwrap();
-        duplicate.begin_dispatch(&root, std::slice::from_ref(&root), &[], 404).unwrap();
-        assert!(matches!(duplicate.begin_dispatch(&root, std::slice::from_ref(&root), &[], 404), Err(StrictFolderCreateError::Unconfirmed)));
+        duplicate
+            .begin_dispatch(&root, std::slice::from_ref(&root), &[], 404)
+            .unwrap();
+        assert!(matches!(
+            duplicate.begin_dispatch(&root, std::slice::from_ref(&root), &[], 404),
+            Err(StrictFolderCreateError::Unconfirmed)
+        ));
         assert_eq!(duplicate.phase, FolderCreatePhase::Terminal);
         assert!(duplicate.pending.is_none());
         assert!(duplicate.receipts.is_empty());
@@ -1235,7 +1324,9 @@ mod tests {
         let start = || {
             let mut operation = FolderCreateOperation::new(anchor()).unwrap();
             operation.prepare(&[], "Upload").unwrap();
-            operation.begin_dispatch(&root, std::slice::from_ref(&root), &[], 404).unwrap();
+            operation
+                .begin_dispatch(&root, std::slice::from_ref(&root), &[], 404)
+                .unwrap();
             operation
         };
         let mut cancelled = start();
@@ -1244,21 +1335,44 @@ mod tests {
 
         let mut conflict = start();
         let body = json!({"error":{"code":"nameAlreadyExists"}});
-        assert!(matches!(conflict.finish(409, Some(&body), None, None, &[], &[]), Err(StrictFolderCreateError::Conflict)));
+        assert!(matches!(
+            conflict.finish(409, Some(&body), None, None, &[], &[]),
+            Err(StrictFolderCreateError::Conflict)
+        ));
         assert_eq!(conflict.phase, FolderCreatePhase::Terminal);
         assert!(conflict.receipts.is_empty());
 
         let created = folder("created", "original", "Upload", "new1");
         let wrong = folder("created", "another-parent", "Upload", "new1");
         let mut uncertain = start();
-        assert!(matches!(uncertain.finish(201, Some(&created), Some(&wrong), Some(&root), std::slice::from_ref(&root), &[]), Err(StrictFolderCreateError::Unconfirmed)));
+        assert!(matches!(
+            uncertain.finish(
+                201,
+                Some(&created),
+                Some(&wrong),
+                Some(&root),
+                std::slice::from_ref(&root),
+                &[]
+            ),
+            Err(StrictFolderCreateError::Unconfirmed)
+        ));
         assert_eq!(uncertain.phase, FolderCreatePhase::Terminal);
         assert!(uncertain.receipts.is_empty());
         assert!(uncertain.prepare(&[], "Upload").is_err());
 
         let moved_root = folder("original", "wrong-parent", "Documents", "v2");
         let mut moved = start();
-        assert!(matches!(moved.finish(201, Some(&created), Some(&created), Some(&moved_root), std::slice::from_ref(&moved_root), &[]), Err(StrictFolderCreateError::Unconfirmed)));
+        assert!(matches!(
+            moved.finish(
+                201,
+                Some(&created),
+                Some(&created),
+                Some(&moved_root),
+                std::slice::from_ref(&moved_root),
+                &[]
+            ),
+            Err(StrictFolderCreateError::Unconfirmed)
+        ));
         assert!(moved.receipts.is_empty());
     }
 
