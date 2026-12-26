@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 16ecb7bff72f5d1454b19aa619b6c91778dc8478
+  SOURCE_SHA: a07a2fa106ce77bf67e631e35ac70f5b761e8473
 jobs:
   demo:
     name: Linux shared history insert CAS validation
