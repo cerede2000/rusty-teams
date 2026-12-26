@@ -206,7 +206,7 @@ fn valid_origin_host(host: &str) -> bool {
 /// navigation). The eventual native caller must bind them to its original
 /// account, engine and epoch, in addition to the fresh Graph observations.
 #[derive(Clone)]
-pub(crate) struct OriginalFolderIdentity {
+pub struct OriginalFolderIdentity {
     drive: String,
     item: String,
     parent: String,
@@ -214,7 +214,7 @@ pub(crate) struct OriginalFolderIdentity {
     e_tag: String,
 }
 impl OriginalFolderIdentity {
-    pub(crate) fn new(
+    pub fn new(
         drive: &str,
         item: &str,
         parent: &str,
@@ -283,7 +283,7 @@ fn channel_id_ok(channel: &str) -> bool {
 /// the channel root. A linked alias can never be made safe by fresh metadata
 /// alone: the caller must additionally prove its original UI provenance.
 #[derive(Clone)]
-pub(crate) struct OriginalFolderRequest {
+pub struct OriginalFolderRequest {
     team: String,
     channel: String,
     folders: Vec<OriginalFolderIdentity>,
@@ -291,7 +291,7 @@ pub(crate) struct OriginalFolderRequest {
     excluded: HashSet<String>,
 }
 impl OriginalFolderRequest {
-    pub(crate) fn new(
+    pub fn new(
         team: &str,
         channel: &str,
         expected: &[OriginalFolderIdentity],
