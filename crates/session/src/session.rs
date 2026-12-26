@@ -462,6 +462,66 @@ impl Session {
         folder::read_original_chain(self, key, request, cancelled, &token, deadline).await
     }
 
+    /// Dormant native create step: retain the existing session write lane
+    /// during the bounded original token acquisition, fresh verification,
+    /// single dispatch and independent receipt. No caller can construct a
+    /// production operation yet; the selected local plan and UI admission
+    /// must be bound before feature activation or any real tenant write.
+    pub(crate) async fn strict_folder_create_step_once(
+        &self,
+        operation: &mut crate::strict_folder_create::FolderCreateOperation,
+        cancelled: &AtomicBool,
+    ) -> std::result::Result<crate::StrictCreatedFolder, crate::StrictFolderCreateError> {
+        use crate::{StrictFolderCreateError as E, strict_content, strict_folder_create as folder};
+        // Also cover dropping the outer future while it waits on the write
+        // lane/token, before the inner native step's own guard exists.
+        let mut lifecycle = folder::FolderStepDropGuard::new(operation);
+        let result = async {
+            let key = lifecycle.operation().expected_key();
+            let deadline = folder::preflight_deadline();
+            if !lifecycle.operation().is_prepared() {
+                return Err(lifecycle.operation().stop());
+            }
+            if !strict_content::current(self, key, cancelled) {
+                return Err(E::Stopped);
+            }
+            if self.config.apps != &App::ALL {
+                return Err(E::Unsupported);
+            }
+            let native = self.native.as_ref().ok_or(E::Unsupported)?;
+            if native.is_down(crate::scope::GRAPH) {
+                return Err(E::Unavailable);
+            }
+            // Same lane as ordinary Session writes; never obtain a token
+            // ahead of a queued earlier write or after cancellation.
+            let _lane = folder::bounded(self, key, cancelled, deadline, async {
+                Ok(self.writes.lock().await)
+            }).await?;
+            if native.is_down(crate::scope::GRAPH) {
+                return Err(E::Unavailable);
+            }
+            let scope = Scope::graph("Files.ReadWrite");
+            let (app, token) = folder::bounded(self, key, cancelled, deadline, async {
+                native.folder_preflight_token(self, &scope).await.ok_or(E::Unavailable)
+            }).await?;
+            if app != App::Teams {
+                return Err(E::Unsupported);
+            }
+            // No downgrade to the page transport, forced refresh, retry,
+            // or caller-directed origin. The exact deadline includes queue,
+            // token, all metadata and write/receipt.
+            folder::create_folder_step(
+                self, lifecycle.operation(), cancelled, &token, deadline,
+            ).await
+        }.await;
+        let result = match result {
+            Ok(receipt) => Ok(receipt),
+            Err(error) => Err(lifecycle.operation().fail_before_dispatch(error)),
+        };
+        lifecycle.complete();
+        result
+    }
+
     /// Key shared by clones of the same session/tenant, distinct across [`Session::with_transport`]
     /// and [`Session::in_tenant`], and bumped on [`Session::end_token_cooldowns`] / [`Session::close`].
     pub fn cache_key(&self) -> (u64, u64) {
@@ -1509,6 +1569,74 @@ mod tests {
         let guard = independent.epoch_guard(independent.cache_key()).unwrap();
         drop(independent);
         assert!(!guard.is_current());
+    }
+
+    #[tokio::test]
+    async fn private_folder_create_session_refuses_unsupported_stale_cancelled_before_token() {
+        use crate::{strict_folder_create::synthetic_prepared_folder_operation, StrictFolderCreateError as E};
+        let tab = ScriptedTab::answering(vec![]);
+        let page = Session::with_transport(tab.clone(), SessionConfig::default()).await.unwrap();
+        let restricted = Session::with_transport(tab.clone(), SessionConfig {
+            native_http: true,
+            apps: &[App::Teams],
+            ..Default::default()
+        }).await.unwrap();
+        let native = native_session(tab.clone()).await;
+        let cancelled = AtomicBool::new(false);
+        for session in [&page, &restricted] {
+            let mut operation = synthetic_prepared_folder_operation(session.cache_key());
+            assert!(matches!(session.strict_folder_create_step_once(&mut operation, &cancelled).await, Err(E::Unsupported)));
+            assert_eq!(operation.stop(), E::Unsupported);
+        }
+        let key = native.cache_key();
+        let mut stale = synthetic_prepared_folder_operation((key.0, key.1 + 1));
+        assert!(matches!(native.strict_folder_create_step_once(&mut stale, &cancelled).await, Err(E::Stopped)));
+        cancelled.store(true, Ordering::Release);
+        let mut stopped = synthetic_prepared_folder_operation(key);
+        assert!(matches!(native.strict_folder_create_step_once(&mut stopped, &cancelled).await, Err(E::Stopped)));
+        cancelled.store(false, Ordering::Release);
+        native.revoke();
+        let mut revoked = synthetic_prepared_folder_operation(key);
+        assert!(matches!(native.strict_folder_create_step_once(&mut revoked, &cancelled).await, Err(E::Stopped)));
+        assert!(tab.expressions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn private_folder_create_session_waits_original_write_lane_and_cancels_without_token() {
+        use crate::{strict_folder_create::synthetic_prepared_folder_operation, StrictFolderCreateError as E};
+        let tab = ScriptedTab::answering(vec![]);
+        let session = native_session(tab.clone()).await;
+        let cancelled = AtomicBool::new(false);
+        let mut operation = synthetic_prepared_folder_operation(session.cache_key());
+        let held = session.writes.lock().await;
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(tab.expressions().is_empty());
+            cancelled.store(true, Ordering::Release);
+        };
+        let (result, ()) = tokio::join!(
+            session.strict_folder_create_step_once(&mut operation, &cancelled),
+            stop,
+        );
+        assert!(matches!(result, Err(E::Stopped)));
+        assert_eq!(operation.stop(), E::Stopped);
+        assert!(tab.expressions().is_empty());
+        // An actual dropped outer future waiting on the same lane must also
+        // stop the operation, without even acquiring a token.
+        cancelled.store(false, Ordering::Release);
+        let mut dropped = synthetic_prepared_folder_operation(session.cache_key());
+        {
+            let mut future = Box::pin(session.strict_folder_create_step_once(&mut dropped, &cancelled));
+            tokio::select! {
+                _ = &mut future => panic!("write ran ahead of the held lane"),
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+        assert_eq!(dropped.stop(), E::Stopped);
+        assert!(!dropped.is_prepared());
+        assert!(tab.expressions().is_empty());
+        drop(held);
+        assert!(session.writes.try_lock().is_ok());
     }
 
     #[tokio::test]
