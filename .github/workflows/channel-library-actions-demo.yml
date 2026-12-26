@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: e442db449e810b06a52cd863ff5d26f778ba16a2
+  SOURCE_SHA: bcac3dbd65fb7e6af471af3ae4b6c298e4990878
 jobs:
   demo:
     name: Linux read-only access validation
@@ -73,6 +73,9 @@ jobs:
           grep -E 'access_overview_native_changed_item_or_foreign_continuation_fails .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_duplicate_ids_and_limit_fail_closed .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_refuses_before_native_token_lookup .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_redacted_debug_and_meaningful_inheritance .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_empty_and_postread_change .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_cancel_during_inflight_read_stops_followups .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
