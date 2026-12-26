@@ -13,13 +13,13 @@ use std::{
     time::Duration,
 };
 
+use app_base::downloads::BulkDestination;
 use app_base::downloads::folder_zip::bridge::{
     FolderZipBridgeError, FolderZipSource, download_folder_zip,
 };
 use app_base::downloads::folder_zip::{
     FolderZipEntry, FolderZipKind, FolderZipPlan, ZipPublicationCheck,
 };
-use app_base::downloads::{BulkDestination, safe_file_name};
 use app_demo::demo_library::DemoLibrary;
 use teams_core::{
     DriveEntry, DriveFolder, FolderDownloadApiError, FolderDownloadError, FolderDownloadOperation,
@@ -56,7 +56,6 @@ enum Backend {
 pub struct PreparedFolderArchive {
     backend: Backend,
     plan: FolderZipPlan,
-    name: String,
     files: usize,
     bytes: u64,
 }
@@ -69,7 +68,7 @@ impl PreparedFolderArchive {
         self.bytes
     }
     pub fn suggested_name(&self) -> String {
-        safe_file_name(&format!("{}.zip", self.name))
+        self.plan.suggested_archive_name()
     }
     pub fn matches(&self, demo: bool, engine: Option<&Arc<Engine>>) -> bool {
         match &self.backend {
@@ -117,7 +116,6 @@ impl PreparedFolderArchive {
                 engine: Arc::downgrade(engine),
                 manifest,
             },
-            listed.name.clone(),
             entries,
         )
     }
@@ -178,12 +176,11 @@ impl PreparedFolderArchive {
                 kind,
             });
         }
-        Self::from_entries(Backend::Demo, listed.name.clone(), entries)
+        Self::from_entries(Backend::Demo, entries)
     }
 
     fn from_entries(
         backend: Backend,
-        name: String,
         entries: Vec<FolderZipEntry>,
     ) -> Result<Self, FolderArchiveError> {
         let files = entries
@@ -195,7 +192,6 @@ impl PreparedFolderArchive {
         Ok(Self {
             backend,
             plan,
-            name,
             files,
             bytes,
         })

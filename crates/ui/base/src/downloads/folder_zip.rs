@@ -162,6 +162,22 @@ impl FolderZipPlan {
         Ok(Self { entries, total })
     }
 
+    /// Preserve the root name and extension where possible, but respect the
+    /// same byte and normalized-name constraints the publisher enforces on
+    /// all platforms. Do not propose a default that the writer will reject.
+    pub fn suggested_archive_name(&self) -> String {
+        let mut stem = self.entries[0].components[0].clone();
+        loop {
+            let candidate = format!("{}.zip", stem.trim_end_matches([' ', '.']));
+            if !stem.is_empty() && collision_key(&candidate).is_ok() {
+                return candidate;
+            }
+            if stem.pop().is_none() {
+                return "Archive.zip".into();
+            }
+        }
+    }
+
     pub fn total_file_bytes(&self) -> u64 {
         self.total
     }
@@ -535,6 +551,17 @@ mod tests {
         assert!(!verified.load(Ordering::Acquire));
         assert!(!target.exists());
         no_parts(directory.path());
+    }
+
+    #[test]
+    fn folder_zip_suggested_name_preserves_extension_and_byte_limit() {
+        for root in ["a".repeat(255), "é".repeat(127), "ß".repeat(127)] {
+            let plan =
+                FolderZipPlan::new(vec![entry("r", &[&root], FolderZipKind::Folder)]).unwrap();
+            let suggested = plan.suggested_archive_name();
+            assert!(suggested.ends_with(".zip") && suggested.len() <= 255);
+            assert!(collision_key(&suggested).is_ok());
+        }
     }
 
     #[test]
