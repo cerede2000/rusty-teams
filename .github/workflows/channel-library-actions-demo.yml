@@ -1,17 +1,17 @@
-name: Private Session-family file mutation admission
+name: Ordinary file workflows and bound import UI regression
 on:
   push:
-    branches: [ci/1127-file-mutation-admission]
+    branches: [ci/1127-file-workflows-bound-ui]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-file-mutation-admission
+  group: library-file-workflows-bound-ui
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 4737a4088e2c913f00bf2812f3b3e12ee8255214
+  SOURCE_SHA: b34376efef1222571a91b4381f752fc135607400
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -38,8 +38,12 @@ jobs:
       - name: Verify source and formatting
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          rustfmt --edition 2024 --config skip_children=true --check crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs
-          git hash-object crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs
+          rustfmt --edition 2024 --config skip_children=true crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs
+          echo FORMATTED_DIFF_BEGIN
+          git diff --no-color -- crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs
+          echo FORMATTED_DIFF_END
+          git hash-object crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs
           git diff --exit-code HEAD -- Cargo.lock
       - name: Validate strict native folder creation and existing session
         run: |
@@ -79,5 +83,7 @@ jobs:
           grep -E 'private_file_mutation_requests_refuse_before_native_or_page_token_while_reserved .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'file_mutation_batch_classifies_file_scopes_routes_and_anonymous_chunks_without_blocking_reads .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           cargo test --locked --lib -p app-base -p app-state -p app-conversation 2>&1 | tee "$RUNNER_TEMP/ordinary-ui-regression.log"
+          grep -E 'folder_upload_input_is_bound_to_exact_ready_origin_and_idle_mutation_context .*ok' "$RUNNER_TEMP/ordinary-ui-regression.log"
+          grep -E 'ordinary_library_picker_rejects_stale_generation_cover_and_org_reentry .*ok' "$RUNNER_TEMP/ordinary-ui-regression.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
