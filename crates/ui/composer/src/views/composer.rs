@@ -128,7 +128,7 @@ enum UploadEvent {
 /// own exit; cleanup can inherit it without re-resolving a changed account.
 struct UploadWorkflow {
     engine: Arc<crate::backend::Engine>,
-    ordinary: Arc<Vec<session::OrdinaryFileLease>>,
+    ordinary: Arc<Vec<teams_core::OrdinaryFileLease>>,
 }
 
 enum UploadHandle {
