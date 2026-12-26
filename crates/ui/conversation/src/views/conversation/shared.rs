@@ -220,14 +220,19 @@ struct FolderUploadInput {
     strict_chain: Vec<session::OriginalFolderIdentity>,
 }
 
-/// Freeze an ordinary file picker's original view before the native dialog.
-struct LibraryUploadPickerContext {
+/// Freeze ordinary write consent/picker against the exact original view,
+/// account, store, engine, session epoch and visible library generation.
+#[derive(Clone)]
+struct LibraryWriteContext {
     folder: DriveFolder,
     generation: u64,
     channel: String,
     org_epoch: usize,
     demo: bool,
+    account: Option<String>,
+    store: Weak<Store>,
     engine: Option<Weak<Engine>>,
+    session: Option<teams_core::SessionEpochGuard>,
 }
 
 struct PendingLibraryOrigin {
@@ -258,6 +263,7 @@ pub(super) struct SharedState {
     new_folder_open: bool,
     rename_entry: Option<DriveEntry>,
     ordinary_editor_workflow: Option<Vec<session::OrdinaryFileLease>>,
+    ordinary_editor_context: Option<LibraryWriteContext>,
     mutation_running: Option<u64>,
     bulk_delete_cancel: Option<BulkDeleteCancellation>,
     pending_folder_archive: Option<PendingFolderArchive>,
@@ -288,6 +294,7 @@ impl Default for SharedState {
             new_folder_open: false,
             rename_entry: None,
             ordinary_editor_workflow: None,
+            ordinary_editor_context: None,
             mutation_running: None,
             bulk_delete_cancel: None,
             pending_folder_archive: None,
@@ -424,6 +431,7 @@ impl SharedState {
     pub(super) fn cover_bulk_delete_context(&mut self) {
         self.cancel_bulk_delete();
         self.clear_original_library_origin();
+        self.clear_edit();
         // An open confirmation may predate the cover even if no batch is
         // running yet. Invalidate its generation without stranding a load.
         if matches!(&self.listing, Listing::Ready(_)) {
@@ -435,6 +443,7 @@ impl SharedState {
         self.new_folder_open = false;
         self.rename_entry = None;
         self.ordinary_editor_workflow = None;
+        self.ordinary_editor_context = None;
     }
 
     fn return_from_changed_folder(&mut self, changed: &DriveFolder) -> bool {
@@ -1265,8 +1274,11 @@ impl ConversationView {
                             return;
                         }
                     };
+                    let Some(context) = self.library_write_context(cx) else {
+                        return;
+                    };
                     self.close_new_folder(cx);
-                    confirm_delete(cx.entity(), entry, workflow, window, cx);
+                    confirm_delete(cx.entity(), entry, context, workflow, window, cx);
                 }
             }
             SharedCommand::Retry => self.load_library(cx),
@@ -2029,6 +2041,7 @@ impl ConversationView {
             && !self.shared.new_folder_open
             && self.shared.rename_entry.is_none()
             && self.shared.ordinary_editor_workflow.is_none()
+            && self.shared.ordinary_editor_context.is_none()
             && self.shared.selected.is_empty()
     }
 
@@ -2267,8 +2280,12 @@ impl ConversationView {
                 return;
             }
         };
+        let Some(context) = self.library_write_context(cx) else {
+            return;
+        };
         self.shared.clear_edit();
         self.shared.ordinary_editor_workflow = Some(workflow);
+        self.shared.ordinary_editor_context = Some(context);
         let name = entry
             .as_ref()
             .map(|entry| split_extension(entry).0.to_owned())
@@ -2321,6 +2338,11 @@ impl ConversationView {
         {
             return;
         }
+        if !self.shared.ordinary_editor_context.as_ref().is_some_and(|context| self.library_write_context_current(context, cx)) {
+            self.shared.clear_edit();
+            self.show_notice(&tr("shared_tab.item_changed"), cx);
+            return;
+        }
         let Some(input) = self.new_folder_input.clone() else {
             return;
         };
@@ -2339,7 +2361,7 @@ impl ConversationView {
             }
         };
         if let Some(entry) = self.shared.rename_entry.clone() {
-            if !self.library_mutation_allowed(cx) {
+            if !self.library_mutation_allowed(cx) || !matches!(&self.shared.listing, Listing::Ready(entries) if entries.contains(&entry)) {
                 return;
             }
             let name = format!("{name}{}", split_extension(&entry).1);
@@ -2773,27 +2795,39 @@ impl ConversationView {
         engine.begin_ordinary_file_workflow().map_err(|error| short_error(&error))
     }
 
-    fn upload_picker_context(&self, cx: &App) -> Option<LibraryUploadPickerContext> {
+    fn library_write_context(&self, cx: &App) -> Option<LibraryWriteContext> {
         let state = self.app.read(cx);
         if !self.shared_active() || self.covered || self.shared.scope != SharedScope::Library
-            || !state.shown || state.mode.read_only || self.shared.mutation_running.is_some()
-            || !matches!(&self.shared.listing, Listing::Ready(_)) || self.access_overview_active(cx)
-            || (!state.mode.demo && state.engine.is_none())
+            || !state.shown || state.mode.read_only
+            || !matches!(&self.shared.listing, Listing::Ready(_))
         {
             return None;
         }
-        Some(LibraryUploadPickerContext {
+        let session = if state.mode.demo {
+            None
+        } else {
+            let engine = state.engine.as_ref()?;
+            if !Arc::ptr_eq(engine.store(), &state.store) {
+                return None;
+            }
+            let session = engine.remote().session();
+            Some(session.epoch_guard(session.cache_key())?)
+        };
+        Some(LibraryWriteContext {
             folder: self.shared.path.as_ref()?.current().clone(),
             generation: self.shared.generation,
             channel: self.channel_id()?,
             org_epoch: state.org_visibility_epoch(),
             demo: state.mode.demo,
+            account: state.account.name().map(str::to_owned),
+            store: Arc::downgrade(&state.store),
             engine: state.engine.as_ref().map(Arc::downgrade),
+            session,
         })
     }
 
-    fn upload_picker_context_current(&self, original: &LibraryUploadPickerContext, cx: &App) -> bool {
-        let Some(current) = self.upload_picker_context(cx) else {
+    fn library_write_context_current(&self, original: &LibraryWriteContext, cx: &App) -> bool {
+        let Some(current) = self.library_write_context(cx) else {
             return false;
         };
         original.folder == current.folder
@@ -2801,12 +2835,49 @@ impl ConversationView {
             && original.channel == current.channel
             && original.org_epoch == current.org_epoch
             && original.demo == current.demo
+            && original.account == current.account
+            && Weak::ptr_eq(&original.store, &current.store)
+            && original.store.strong_count() > 0
             && match (&original.engine, &current.engine) {
                 (None, None) => original.demo,
                 (Some(previous), Some(now)) => Weak::ptr_eq(previous, now)
                     && previous.strong_count() > 0,
                 _ => false,
             }
+            && match (&original.session, &current.session) {
+                (None, None) => original.demo,
+                (Some(previous), Some(now)) => previous.is_current()
+                    && now.is_current()
+                    && previous.expected_key() == now.expected_key(),
+                _ => false,
+            }
+    }
+
+    fn upload_picker_context(&self, cx: &App) -> Option<LibraryWriteContext> {
+        if self.shared.mutation_running.is_some() || self.access_overview_active(cx) {
+            return None;
+        }
+        self.library_write_context(cx)
+    }
+
+    fn upload_picker_context_current(&self, original: &LibraryWriteContext, cx: &App) -> bool {
+        self.shared.mutation_running.is_none() && !self.access_overview_active(cx)
+            && self.library_write_context_current(original, cx)
+    }
+
+    fn confirm_original_library_delete(
+        &mut self,
+        original: &LibraryWriteContext,
+        entry: DriveEntry,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.library_write_context_current(original, cx)
+            || !matches!(&self.shared.listing, Listing::Ready(entries) if entries.contains(&entry))
+        {
+            self.show_notice(&tr("shared_tab.item_changed"), cx);
+            return;
+        }
+        self.change_library_item(entry, None, cx);
     }
 
     fn pick_upload(&mut self, cx: &mut Context<Self>) {
@@ -2871,6 +2942,7 @@ impl ConversationView {
         }
         if self.pane != ChannelPane::Shared || self.shared.scope != SharedScope::Library
             || self.covered || !self.app.read(cx).shown
+            || !matches!(&self.shared.listing, Listing::Ready(_))
         {
             return;
         }
@@ -2955,6 +3027,7 @@ fn split_extension(entry: &DriveEntry) -> (&str, &str) {
 fn confirm_delete(
     view: Entity<ConversationView>,
     entry: DriveEntry,
+    context: LibraryWriteContext,
     workflow: Arc<Vec<session::OrdinaryFileLease>>,
     window: &mut Window,
     cx: &mut App,
@@ -2963,7 +3036,7 @@ fn confirm_delete(
     let body = tr("shared_tab.delete_body");
     window.open_alert_dialog(cx, move |alert, _, _| {
         let workflow = workflow.clone();
-        let (view, entry) = (view.clone(), entry.clone());
+        let (view, entry, context) = (view.clone(), entry.clone(), context.clone());
         let cancel = Button::new("library-cancel-delete")
             .label(tr("common.cancel"))
             .on_click(|_, window, cx| window.close_dialog(cx));
@@ -2976,7 +3049,7 @@ fn confirm_delete(
                 let _ordinary_workflow = workflow.clone();
                 window.close_dialog(cx);
                 view.update(cx, |view, cx| {
-                    view.change_library_item(entry.clone(), None, cx)
+                    view.confirm_original_library_delete(&context, entry.clone(), cx)
                 });
             });
         alert
@@ -3749,14 +3822,23 @@ mod tests {
                 assert!(view.ordinary_library_workflow(cx).unwrap().is_empty());
                 view.open_name_input(None, window, cx);
                 assert!(view.shared.ordinary_editor_workflow.is_some());
+                assert!(view.shared.ordinary_editor_context.is_some());
                 assert!(view.close_new_folder(cx));
                 assert!(view.shared.ordinary_editor_workflow.is_none());
+                assert!(view.shared.ordinary_editor_context.is_none());
                 let original = view.upload_picker_context(cx).unwrap();
+                let entry = match &view.shared.listing { Listing::Ready(entries) => entries.iter().find(|entry| !entry.is_folder()).unwrap().clone(), _ => panic!("demo not ready") };
                 assert!(view.upload_picker_context_current(&original, cx));
                 view.shared.invalidate_library_generation();
                 assert!(!view.upload_picker_context_current(&original, cx));
+                view.confirm_original_library_delete(&original, entry.clone(), cx);
+                assert!(matches!(&view.shared.listing, Listing::Ready(entries) if entries.contains(&entry)));
+                view.open_name_input(None, window, cx);
+                assert!(view.shared.ordinary_editor_context.is_some());
                 let next = view.upload_picker_context(cx).unwrap();
                 view.set_covered(true, cx);
+                assert!(view.shared.ordinary_editor_context.is_none());
+                assert!(view.shared.ordinary_editor_workflow.is_none());
                 assert!(!view.upload_picker_context_current(&next, cx));
                 view.set_covered(false, cx);
                 assert!(!view.upload_picker_context_current(&next, cx));
