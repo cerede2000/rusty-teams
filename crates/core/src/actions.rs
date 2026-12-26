@@ -42,27 +42,39 @@ pub struct AttachmentWorkflowEpoch {
 impl SyncEngine<graph::Graph> {
     pub fn capture_attachment_workflow_epoch(&self) -> Result<AttachmentWorkflowEpoch> {
         let session = self.remote.session();
-        let current = session.epoch_guard(session.cache_key())
-            .ok_or(Error::Unsupported("attachment session is no longer current"))?;
+        let current = session
+            .epoch_guard(session.cache_key())
+            .ok_or(Error::Unsupported(
+                "attachment session is no longer current",
+            ))?;
         let home = self.remote.home_attachment_epoch()?;
         // A guest's Graph home Session and the Core home cleanup Engine
         // must independently identify the identical live Session family.
         match (&home, &self.home_engine) {
-            (None, None) => {},
+            (None, None) => {}
             (Some(home), Some(engine))
-                if home.is_current() && home.expected_key() == engine.remote.session().cache_key()
-                    && !engine.remote.session().is_revoked() => {},
+                if home.is_current()
+                    && home.expected_key() == engine.remote.session().cache_key()
+                    && !engine.remote.session().is_revoked() => {}
             _ => return Err(Error::Unsupported("attachment home owner is unavailable")),
         }
         Ok(AttachmentWorkflowEpoch { current, home })
     }
 
-    pub fn attachment_workflow_epoch_current(&self, epoch: &AttachmentWorkflowEpoch, home_file: bool) -> bool {
-        if !epoch.current.is_current() || (home_file && epoch.home.is_none())
-            || epoch.home.as_ref().is_some_and(|home| !home.is_current()) {
+    pub fn attachment_workflow_epoch_current(
+        &self,
+        epoch: &AttachmentWorkflowEpoch,
+        home_file: bool,
+    ) -> bool {
+        if !epoch.current.is_current()
+            || (home_file && epoch.home.is_none())
+            || epoch.home.as_ref().is_some_and(|home| !home.is_current())
+        {
             return false;
         }
-        let Ok(actual) = self.capture_attachment_workflow_epoch() else { return false; };
+        let Ok(actual) = self.capture_attachment_workflow_epoch() else {
+            return false;
+        };
         actual.current.expected_key() == epoch.current.expected_key()
             && actual.home.as_ref().map(|home| home.expected_key())
                 == epoch.home.as_ref().map(|home| home.expected_key())
@@ -72,9 +84,14 @@ impl SyncEngine<graph::Graph> {
     /// Recheck both exact session epochs immediately before Core deletion
     /// and after waiting for the owner's discard lock.
     pub async fn discard_attachment_with_epoch(
-        &self, uploaded: &UploadedFile, epoch: &AttachmentWorkflowEpoch,
+        &self,
+        uploaded: &UploadedFile,
+        epoch: &AttachmentWorkflowEpoch,
     ) -> Result<()> {
-        self.discard_attachment_if(uploaded, || self.attachment_workflow_epoch_current(epoch, uploaded.home_drive)).await
+        self.discard_attachment_if(uploaded, || {
+            self.attachment_workflow_epoch_current(epoch, uploaded.home_drive)
+        })
+        .await
     }
 }
 
@@ -585,7 +602,9 @@ impl<R: Remote> SyncEngine<R> {
     }
 
     async fn discard_attachment_if(
-        &self, uploaded: &UploadedFile, current: impl Fn() -> bool + Send + Sync,
+        &self,
+        uploaded: &UploadedFile,
+        current: impl Fn() -> bool + Send + Sync,
     ) -> Result<()> {
         if !current() {
             return Err(Error::Unsupported("attachment owner is no longer current"));
@@ -604,13 +623,17 @@ impl<R: Remote> SyncEngine<R> {
         };
         // A malformed upload without a version can only be cleaned up immediately.
         if matches!(file.etag.trim(), "" | "*") {
-            if !current() { return Err(Error::Unsupported("attachment owner is no longer current")); }
+            if !current() {
+                return Err(Error::Unsupported("attachment owner is no longer current"));
+            }
             return owner.remote.delete_file(&file).await;
         }
         // Save before the first await so closing the app during another request cannot lose it.
         if let Err(error) = owner.store.queue_discard(&file) {
             self.report(format!("Could not save an attachment discard: {error}"));
-            if !current() { return Err(Error::Unsupported("attachment owner is no longer current")); }
+            if !current() {
+                return Err(Error::Unsupported("attachment owner is no longer current"));
+            }
             return owner.remote.delete_file(&file).await;
         }
         let _guard = owner.discard_lock.lock().await;
@@ -622,7 +645,9 @@ impl<R: Remote> SyncEngine<R> {
     }
 
     async fn delete_discarded_upload_if(
-        &self, file: &store::DiscardedUpload, current: impl Fn() -> bool + Send + Sync,
+        &self,
+        file: &store::DiscardedUpload,
+        current: impl Fn() -> bool + Send + Sync,
     ) -> Result<()> {
         // The cloud picker may have reclaimed this version while we waited.
         if !self.store.discard_pending(file)? {
@@ -630,7 +655,9 @@ impl<R: Remote> SyncEngine<R> {
         }
         // A lost response can leave the file already gone (404). A changed file (412)
         // no longer belongs to the discarded draft.
-        if !current() { return Err(Error::Unsupported("attachment owner is no longer current")); }
+        if !current() {
+            return Err(Error::Unsupported("attachment owner is no longer current"));
+        }
         match self.remote.delete_file(file).await {
             Ok(()) => {}
             Err(error) if matches!(error_status(&error), Some(404 | 412)) => {}
