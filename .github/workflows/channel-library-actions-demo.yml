@@ -1,4 +1,4 @@
-name: Strict direct Graph content validation
+name: Bounded Graph folder operation validation
 on:
   push:
     branches: [ci/1127-folder-download-manifest]
@@ -11,10 +11,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: a0db1e6649a0a9b392f4fc018335ba72fd7c68ad
+  SOURCE_SHA: d2dc77a06ebab966a0609bc31c3122f34cf73bb8
 jobs:
   demo:
-    name: Linux strict content validation
+    name: Linux folder operation validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -58,6 +58,10 @@ jobs:
           grep -E 'strict_content_chunked_exact_and_truncated_declared_body .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'strict_content_stale_or_cancelled_stream_never_yields_bytes .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'strict_content_refuses_before_native_token_lookup .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'folder_download_sequence_rejects_reuse_and_incomplete_archive .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'folder_download_aggregate_budget_rejects_expensive_manifest .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'folder_download_operation_refuses_page_only_and_stale_before_read .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'folder_download_final_observation_rejects_changed_empty_folder .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
       - name: Validate local archive and existing downloads
         run: |
           set -o pipefail
