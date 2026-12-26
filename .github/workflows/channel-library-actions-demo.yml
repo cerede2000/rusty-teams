@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 31af8d68d789034a3bf97d10cf9b3a0e53dca0e9
+  SOURCE_SHA: f975fd58678bf231933525e051db4a401b37441c
 jobs:
   demo:
     name: Linux access overview cold token isolation validation
@@ -64,6 +64,7 @@ jobs:
           grep -E 'folder_download_final_observation_rejects_changed_empty_folder .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_publication_epoch_guard_is_weak_and_revoked .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_remote_page_transport_refuses_before_reading .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_metadata_cancel_stalled_headers_and_body_promptly .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'version_history_projection_redacts_opaque_ids_urls_author_and_unknown_metadata .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'version_history_next_link_is_exact_collection_only .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'version_history_native_exact_metadata_no_raw_url_or_content .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
@@ -96,6 +97,9 @@ jobs:
           set -o pipefail
           cargo test --locked --lib -p app-conversation version_history_demo_is_read_only_scoped_and_closes_on_org_switch 2>&1 | tee "$RUNNER_TEMP/version-ui.log"
           grep -E 'version_history_demo_is_read_only_scoped_and_closes_on_org_switch .*ok' "$RUNNER_TEMP/version-ui.log"
+          cargo test --locked --lib -p app-conversation library_version_history_ 2>&1 | tee "$RUNNER_TEMP/version-keyboard.log"
+          grep -E 'library_version_history_close_is_keyboard_reachable .*ok' "$RUNNER_TEMP/version-keyboard.log"
+          grep -E 'library_version_history_menu_is_keyboard_reachable .*ok' "$RUNNER_TEMP/version-keyboard.log"
           cargo test --locked --lib -p app-conversation access_overview
           cargo test --locked --lib -p app-base locale_files_share_placeholders_and_complete_languages_stay_complete
           git diff --exit-code HEAD -- Cargo.lock
