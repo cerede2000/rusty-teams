@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 14c0ae32f35fdb771eb716cfa0cd1b775100ff73
+  SOURCE_SHA: bc1705ecb8c35ab6a9c9e6e06390b1783b96cfac
 jobs:
   demo:
     name: Linux original library path and access validation
@@ -39,11 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true crates/ui/conversation/src/views/conversation/shared.rs
           rustfmt --edition 2024 --config skip_children=true --check crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/conversation/shared.rs
-          echo FORMATTED_DIFF_BEGIN
-          git diff --no-color -- crates/ui/conversation/src/views/conversation/shared.rs
-          echo FORMATTED_DIFF_END
           git hash-object crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/conversation/shared.rs
       - name: Validate navigation path and existing library behavior
         run: |
