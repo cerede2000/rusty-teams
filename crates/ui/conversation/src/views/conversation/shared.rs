@@ -52,6 +52,7 @@ const ITEM_SCAN_LIMIT: usize = 5000;
 struct BulkDeleteCancellation {
     flag: Arc<AtomicBool>,
     engine: Weak<Engine>,
+    original: Option<LibraryWriteContext>,
 }
 
 impl Drop for BulkDeleteCancellation {
@@ -234,6 +235,36 @@ struct LibraryWriteContext {
     store: Weak<Store>,
     engine: Option<Weak<Engine>>,
     session: Option<teams_core::SessionEpochGuard>,
+}
+
+impl LibraryWriteContext {
+    /// Compare only the owning account/session, independent of pane and
+    /// listing navigation. A submitted batch may settle after the user
+    /// visits another pane, but its result must never reach another account
+    /// or a new epoch of the same engine.
+    fn session_owner_current(&self, state: &AppState) -> bool {
+        if self.demo != state.mode.demo
+            || self.account.as_deref() != state.account.name()
+            || !self.store.upgrade().is_some_and(|store| Arc::ptr_eq(&store, &state.store))
+        {
+            return false;
+        }
+        match (&self.engine, &state.engine, &self.session) {
+            (None, None, None) => self.demo,
+            (Some(previous), Some(current), Some(guard)) if !self.demo => {
+                let session = current.remote().session();
+                previous.upgrade().is_some_and(|engine| Arc::ptr_eq(&engine, current))
+                    && Arc::ptr_eq(current.store(), &state.store)
+                    && guard.is_current()
+                    && guard.expected_key() == session.cache_key()
+                    && !session.is_revoked()
+            }
+            (Some(previous), Some(current), None) if self.demo => {
+                previous.upgrade().is_some_and(|engine| Arc::ptr_eq(&engine, current))
+            }
+            _ => false,
+        }
+    }
 }
 
 struct PendingLibraryOrigin {
@@ -2480,7 +2511,12 @@ impl ConversationView {
                 .upgrade()
                 .is_some_and(|previous| Arc::ptr_eq(&previous, current))
         });
-        if !same_engine || state.mode.read_only || state.mode.demo {
+        let same_original = batch.original.as_ref().is_none_or(|original| {
+            original.session_owner_current(state)
+                && state.shown
+                && original.org_epoch == state.org_visibility_epoch()
+        });
+        if !same_engine || !same_original || state.mode.read_only || state.mode.demo {
             self.shared.cancel_bulk_delete();
         }
     }
@@ -2593,6 +2629,7 @@ impl ConversationView {
         self.shared.bulk_delete_cancel = Some(BulkDeleteCancellation {
             flag: cancelled.clone(),
             engine: Arc::downgrade(&engine),
+            original: Some(plan.original.clone()),
         });
         self.shared.bulk_delete_progress = Some((0, total));
         self.shared.selected.clear();
@@ -2662,12 +2699,12 @@ impl ConversationView {
                 }
                 let refresh = this.shared.finish_bulk_delete(operation, &plan.folder);
                 // Don't deliver an old account's result into a different session.
-                let same_session = this
-                    .app
-                    .read(cx)
-                    .engine
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &engine));
+                let same_session = {
+                    let state = this.app.read(cx);
+                    plan.original.session_owner_current(state)
+                        && state.shown
+                        && plan.original.org_epoch == state.org_visibility_epoch()
+                };
                 if same_session {
                     this.bulk_delete_report(confirmed, total, stopped, cx);
                 }
@@ -3745,6 +3782,7 @@ mod tests {
                 view.shared.bulk_delete_cancel = Some(BulkDeleteCancellation {
                     flag: Arc::new(AtomicBool::new(false)),
                     engine: Arc::downgrade(&engine),
+                    original: None,
                 });
                 assert!(!view.folder_upload_input_current(&input, cx));
                 view.shared.bulk_delete_cancel = None;
@@ -3795,6 +3833,36 @@ mod tests {
                 finish_root(view, cx);
                 assert!(!view.folder_upload_input_current(&next, cx));
                 assert!(view.capture_folder_upload_input(cx).is_some());
+
+                // A live original context cannot be rebound to a different
+                // account, store, or a fresh epoch on the very same engine.
+                let original = view.library_write_context(cx).unwrap();
+                assert!(original.session_owner_current(view.app.read(cx)));
+                let account = view.app.read(cx).account.clone();
+                app.update(cx, |state, _| {
+                    state.account = store::account::Account::named("folder-context-other").unwrap();
+                });
+                assert!(!original.session_owner_current(view.app.read(cx)));
+                app.update(cx, |state, _| state.account = account);
+                let store = view.app.read(cx).store.clone();
+                app.update(cx, |state, _| state.store = Arc::new(store::Store::open_in_memory().unwrap()));
+                assert!(!original.session_owner_current(view.app.read(cx)));
+                app.update(cx, |state, _| state.store = store);
+                assert!(original.session_owner_current(view.app.read(cx)));
+                let cancelled = Arc::new(AtomicBool::new(false));
+                view.shared.bulk_delete_cancel = Some(BulkDeleteCancellation {
+                    flag: cancelled.clone(), engine: Arc::downgrade(&engine),
+                    original: Some(original.clone()),
+                });
+                view.shared.ordinary_editor_context = Some(original.clone());
+                view.shared.ordinary_editor_workflow = Some(vec![]);
+                view.shared.new_folder_open = true;
+                engine.remote().session().end_token_cooldowns();
+                assert!(!original.session_owner_current(view.app.read(cx)));
+                view.cancel_bulk_delete_if_session_changed(cx);
+                assert!(cancelled.load(Ordering::Acquire));
+                assert!(view.shared.ordinary_editor_context.is_none());
+                assert!(view.shared.ordinary_editor_workflow.is_none());
 
                 // Restore demo/no-engine before any deferred view work runs.
                 app.update(cx, |state, _| {
@@ -3911,6 +3979,7 @@ mod tests {
         state.bulk_delete_cancel = Some(super::BulkDeleteCancellation {
             flag: token.clone(),
             engine: super::Weak::new(),
+            original: None,
         });
         state.set_query("changed".into());
         assert!(token.load(Ordering::Acquire));
@@ -3918,6 +3987,7 @@ mod tests {
         state.bulk_delete_cancel = Some(super::BulkDeleteCancellation {
             flag: next.clone(),
             engine: super::Weak::new(),
+            original: None,
         });
         drop(state);
         assert!(next.load(Ordering::Acquire));
@@ -4006,6 +4076,7 @@ mod tests {
                 view.shared.bulk_delete_cancel = Some(super::BulkDeleteCancellation {
                     flag: token.clone(),
                     engine: super::Weak::new(),
+            original: None,
                 });
                 let app = view.app.clone();
                 app.update(cx, |state, _| state.selection = None);
@@ -4016,6 +4087,7 @@ mod tests {
                 view.shared.bulk_delete_cancel = Some(super::BulkDeleteCancellation {
                     flag: next.clone(),
                     engine: super::Weak::new(),
+            original: None,
                 });
                 view.enter_draft(window, cx);
                 assert!(next.load(Ordering::Acquire));
@@ -4024,6 +4096,7 @@ mod tests {
                 view.shared.bulk_delete_cancel = Some(super::BulkDeleteCancellation {
                     flag: changed.clone(),
                     engine: super::Weak::new(),
+            original: None,
                 });
                 view.on_app_event(&app, &AppEvent::EngineReady, window, cx);
                 assert!(changed.load(Ordering::Acquire));
