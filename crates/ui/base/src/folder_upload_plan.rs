@@ -128,6 +128,9 @@ fn check_cancel(cancelled: &AtomicBool) -> Result<()> {
 /// Conditional #/% support is deliberately not assumed; the remote prefix
 /// length and library restrictions need a separate exact preflight.
 fn upload_collision_key(name: &str, directory: bool, selected_root: bool) -> Result<String> {
+    if name.is_empty() || name.len() > 255 {
+        return Err(FolderUploadPlanError::InvalidName);
+    }
     let key = collision_key(name).map_err(|_| FolderUploadPlanError::InvalidName)?;
     let stem = key.split('.').next().unwrap_or("").trim_end();
     if name.starts_with('.')
