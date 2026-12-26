@@ -59,33 +59,31 @@ impl AttachmentOwnerProof {
 
     fn resolve(&self, state: &AppState) -> Option<Arc<crate::backend::Engine>> {
         let store = self.store.upgrade()?;
-        if let Some(engine) = self.engine.as_ref().and_then(Weak::upgrade)
-            && Arc::ptr_eq(engine.store(), &store)
-            && self.session.as_ref().is_some_and(|guard| {
-                let session = engine.remote().session();
-                guard.is_current() && guard.expected_key() == session.cache_key() && !session.is_revoked()
-            })
-        {
-            return Some(engine);
-        }
-        // A verified Work reconnect may replace the engine while retaining
-        // this exact account Store. Do not reuse the same stale engine/epoch,
-        // or a different displayed account, mode, or Store.
+        // Never issue a discard from an engine belonging to a now-hidden
+        // or different account. Its proven original store can queue it.
         if state.mode.context != state::account_context::TeamsContext::Work
             || self.account.as_deref() != state.account.name()
             || !Arc::ptr_eq(&store, &state.store)
         {
             return None;
         }
-        let engine = state.engine.as_ref()?;
-        if !Arc::ptr_eq(engine.store(), &store)
-            || self.engine.as_ref().is_some_and(|old| Weak::ptr_eq(old, &Arc::downgrade(engine)))
-        {
+        let current = state.engine.as_ref()?;
+        if !Arc::ptr_eq(current.store(), &store) {
             return None;
         }
-        let session = engine.remote().session();
+        if let Some(engine) = self.engine.as_ref().and_then(Weak::upgrade)
+            && Arc::ptr_eq(&engine, current)
+        {
+            let session = current.remote().session();
+            return self.session.as_ref().filter(|guard| {
+                guard.is_current() && guard.expected_key() == session.cache_key() && !session.is_revoked()
+            }).map(|_| current.clone());
+        }
+        // A verified Work reconnect replaced the old engine. Only the
+        // same-account same-store live session may take over.
+        let session = current.remote().session();
         session.epoch_guard(session.cache_key())?;
-        Some(engine.clone())
+        Some(current.clone())
     }
 }
 
@@ -93,7 +91,10 @@ impl AttachmentOwnerProof {
 /// Store, but only when it is not a home-drive item whose separate owner
 /// has not been proven. Never attempt remote deletion on a stale session.
 fn defer_unavailable_cleanup(file: &UploadedFile, store: Option<Arc<store::Store>>) {
-    if !file.home_drive && !matches!(file.etag.trim(), "" | "*")
+    if !file.home_drive
+        && !file.drive_id.is_empty() && !file.item_id.is_empty()
+        && !matches!(file.etag.trim(), "" | "*")
+        && !file.etag.chars().any(char::is_control)
         && let Some(store) = store
     {
         let discard = store::DiscardedUpload {
@@ -108,12 +109,28 @@ fn defer_unavailable_cleanup(file: &UploadedFile, store: Option<Arc<store::Store
 }
 
 impl UploadWorkflow {
-    fn discard_known(&self, file: UploadedFile) {
+    fn same_account_store(&self, state: &AppState) -> bool {
+        !state.mode.demo
+            && state.mode.context == state::account_context::TeamsContext::Work
+            && self.account.as_deref() == state.account.name()
+            && self.store.upgrade().is_some_and(|store| Arc::ptr_eq(&store, &state.store))
+    }
+
+    fn live_session(&self) -> bool {
         let session = self.engine.remote().session();
-        if self.store.upgrade().is_some_and(|store| Arc::ptr_eq(&store, self.engine.store()))
+        self.store.upgrade().is_some_and(|store| Arc::ptr_eq(&store, self.engine.store()))
             && self.session.is_current() && self.session.expected_key() == session.cache_key()
             && !session.is_revoked()
-        {
+    }
+
+    fn matches_current_owner(&self, state: &AppState) -> bool {
+        self.same_account_store(state)
+            && self.live_session()
+            && state.engine.as_ref().is_some_and(|engine| Arc::ptr_eq(engine, &self.engine))
+    }
+
+    fn discard_known(&self, file: UploadedFile, live_owner: bool) {
+        if live_owner && self.live_session() {
             discard_uploaded_with_workflow(
                 Some(self.engine.clone()), vec![file], Some(self.ordinary.clone()),
             );
@@ -226,7 +243,7 @@ impl Composer {
             if let Some(index) = owners.iter().position(|(uploaded, _)| uploaded == &file) {
                 let (_, owner) = owners.swap_remove(index);
                 self.attachment_owners.retain(|proof| !proof.matches(&file));
-                owner.discard_known(file);
+                owner.discard_known(file, owner.matches_current_owner(self.app.read(cx)));
             } else {
                 // A completed attachment must use verified old provenance,
                 // not whichever engine the user is currently viewing.
@@ -850,6 +867,17 @@ impl Composer {
             cx.notify();
             return;
         }
+        if let JobKind::Share(uploaded) = &job.kind {
+            let verified = self.attachment_owners.iter().find(|proof| proof.matches(uploaded))
+                .and_then(|proof| proof.resolve(state))
+                .is_some_and(|owner| Arc::ptr_eq(&owner, &engine));
+            if !verified {
+                self.tray.finish_upload(job.id, refused_file_job(&job));
+                self.tray.set_notice(tr("shared_tab.item_changed"));
+                cx.notify();
+                return;
+            }
+        }
         let account = state.account.name().map(str::to_owned);
         let store = Arc::downgrade(&state.store);
         let session = engine.remote().session();
@@ -870,6 +898,7 @@ impl Composer {
         };
         let workflow = Arc::new(UploadWorkflow { engine: engine.clone(), ordinary, session: session_guard, account, store });
         let worker_workflow = workflow.clone();
+        let original_identity = self.attachment_picker_identity.clone();
         let id = job.id;
         let (event_sender, mut event_receiver) =
             tokio::sync::mpsc::unbounded_channel::<UploadEvent>();
@@ -892,7 +921,11 @@ impl Composer {
                             .await;
                         match uploaded {
                             Ok(uploaded) => {
-                                let _ = event_sender.send(UploadEvent::Uploaded(uploaded.clone()));
+                                if event_sender.send(UploadEvent::Uploaded(uploaded.clone())).is_err() {
+                                    // No receiver can own this upload now. Do
+                                    // not continue with a separate sharing write.
+                                    return UploadResult::ShareFailed(uploaded);
+                                }
                                 uploaded
                             }
                             Err(error) => {
@@ -908,6 +941,9 @@ impl Composer {
                 let Some(reference) = uploaded.reference() else {
                     return UploadResult::Failed;
                 };
+                if !_ordinary_workflow.live_session() {
+                    return UploadResult::ShareFailed(uploaded);
+                }
                 let end = match engine.share_attachment(&conversation_id, &uploaded).await {
                     Ok(link) => super::super::attachment_tray::ShareEnd::Linked(link),
                     Err(error) => {
@@ -927,17 +963,24 @@ impl Composer {
                 super::super::attachment_tray::result_of_share(uploaded, reference, end)
             }
             .await;
-            let _ = finished_sender.send(UploadEvent::Finished(result));
+            if let Err(lost) = finished_sender.send(UploadEvent::Finished(result))
+                && Self::event_has_remote(&lost.0)
+            {
+                app_base::diagnostics::record("attachments: completed upload event lost; no automatic deletion".to_owned());
+            }
         });
         self.uploads.insert(id, UploadHandle::Network { abort: handle, workflow: workflow.clone() });
         cx.spawn(async move |this, cx| {
             while let Some(event) = event_receiver.recv().await {
-                let known_remote = match &event {
-                    UploadEvent::Uploaded(_) | UploadEvent::Finished(UploadResult::ShareFailed(_)) => true,
-                    UploadEvent::Finished(UploadResult::Done(done) | UploadResult::NotShared(done)) => done.uploaded.is_some(),
-                    _ => false,
-                };
+                let known_remote = Self::event_has_remote(&event);
                 let updated = this.update(cx, |this, cx| {
+                    let state = this.app.read(cx);
+                    if !Arc::ptr_eq(&original_identity, &this.attachment_picker_identity)
+                        || !workflow.same_account_store(state)
+                    {
+                        return (None, false, false);
+                    }
+                    let live_owner = workflow.matches_current_owner(state);
                     let orphan = match event {
                         UploadEvent::Progress(percent) => {
                             this.tray.set_progress(id, percent);
@@ -950,16 +993,20 @@ impl Composer {
                         this.remember_attachment_owner(&file, &workflow);
                     }
                     cx.notify();
-                    orphan
+                    (orphan, true, live_owner)
                 });
                 match updated {
-                    Ok(Some(orphan)) => workflow.discard_known(orphan),
-                    Ok(None) => {}
+                    Ok((Some(orphan), true, live_owner)) => workflow.discard_known(orphan, live_owner),
+                    Ok((_, true, _)) => {}
+                    Ok((_, false, _)) => {
+                        if known_remote {
+                            app_base::diagnostics::record("attachments: upload event belongs to a stale composer context; no automatic deletion".to_owned());
+                        }
+                    }
                     Err(_) => {
                         if known_remote {
                             // The composer may have persisted the draft. Do
-                            // not auto-delete a known upload without proof
-                            // it was discarded; retain a bounded diagnostic.
+                            // not auto-delete a known upload without proof.
                             app_base::diagnostics::record("attachments: upload event lost after composer disposal; no automatic deletion".to_owned());
                         }
                         break;
@@ -969,6 +1016,14 @@ impl Composer {
         })
         .detach();
     }
+    fn event_has_remote(event: &UploadEvent) -> bool {
+        match event {
+            UploadEvent::Uploaded(_) | UploadEvent::Finished(UploadResult::ShareFailed(_)) => true,
+            UploadEvent::Finished(UploadResult::Done(done) | UploadResult::NotShared(done)) => done.uploaded.is_some(),
+            _ => false,
+        }
+    }
+
     pub(super) fn simulate_upload(&mut self, job: UploadJob, cx: &mut Context<Self>) {
         let id = job.id;
         let fails = job.name.to_lowercase().contains("fail") && self.demo_failed.insert(id);
@@ -1090,7 +1145,7 @@ mod admission_tests {
         assert!(Arc::ptr_eq(&proof.resolve(&state).unwrap(), &owner));
         state.store = foreign_store;
         state.engine = Some(foreign.clone());
-        assert!(Arc::ptr_eq(&proof.resolve(&state).unwrap(), &owner));
+        assert!(proof.resolve(&state).is_none());
         owner.remote().session().end_token_cooldowns();
         assert!(proof.resolve(&state).is_none());
         state.store = original_store.clone();
