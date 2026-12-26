@@ -413,12 +413,19 @@ impl Session {
         result
     }
 
-    /// Read-only, private native channel-folder proof. This does not submit
-    /// a creation and is not exposed to the UI/Graph API yet. The future
-    /// caller must prove its original navigation provenance and keep the
-    /// operation bound to the exact account/engine/folder generation.
-    #[allow(dead_code)]
-    pub(crate) async fn preflight_original_folder_once(
+    /// Eligibility only, not a proof of channel ancestry or write authority.
+    /// The original engine and UI generation must also remain current.
+    pub fn original_folder_preflight_guard(&self) -> Option<SessionEpochGuard> {
+        if self.config.apps != &App::ALL || !self.is_native() {
+            return None;
+        }
+        self.epoch_guard(self.cache_key())
+    }
+
+    /// Read-only native channel-folder proof. This does not submit a
+    /// creation. The caller must prove its original navigation provenance
+    /// and keep the operation bound to the exact account/engine/folder generation.
+    pub async fn preflight_original_folder_once(
         &self,
         key: (u64, u64),
         request: crate::strict_folder_create::OriginalFolderRequest,
