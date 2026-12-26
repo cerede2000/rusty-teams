@@ -3811,7 +3811,7 @@ mod tests {
                 let store = view.app.read(cx).store.clone();
                 let original = store.channel(&identity.conversation).unwrap().unwrap();
                 let mut changed = original.clone();
-                changed.team_id = "other-team".into();
+                changed.team_id = "demo-team-2".into();
                 store.upsert_channels(&[changed]).unwrap();
                 assert!(!view.copy_identity_current(&identity, cx));
                 view.run_shared(SharedCommand::ConfirmCopy(generation), window, cx);
