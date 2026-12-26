@@ -4087,7 +4087,15 @@ mod tests {
                 app.update(cx, |state, cx| state.set_shown(false, cx));
                 assert!(old.load(Ordering::Acquire));
                 view.cancel_bulk_delete_if_session_changed(cx);
-                app.update(cx, |state, cx| state.set_shown(true, cx));
+                app.update(cx, |state, cx| {
+                    // Re-entry reloads settings and saves the real org list
+                    // outside demo mode. Keep this fixture wholly synthetic.
+                    let original = state.engine.take();
+                    state.mode.demo = true;
+                    state.set_shown(true, cx);
+                    state.mode.demo = false;
+                    state.engine = original;
+                });
                 view.refresh_shared_after_visibility_change(cx);
                 view.finish_remote_history(context, old, Some((old_plan, Err(super::SharedChannelHistoryError::Stale))), cx);
                 assert!(view.shared.message_cache.remote.status.is_none());
