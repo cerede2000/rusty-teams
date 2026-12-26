@@ -995,7 +995,7 @@ impl StrictFolderImportPlan {
             }
             let (depth, bytes, units) = match node.parent {
                 None if index == 0 && node.kind == PlannedImportKind::Directory => {
-                    (1, node.name.len(), node.name.encode_utf16().count())
+                    (1, node.name.len() + 1, node.name.encode_utf16().count() + 1)
                 }
                 Some(parent) if parent < index && nodes[parent].kind == PlannedImportKind::Directory => {
                     (
@@ -1052,6 +1052,7 @@ enum FolderCreatePhase {
     Ready(OriginalRevision),
     Prepared(OriginalRevision),
     Dispatched,
+    Completed,
     Terminal,
 }
 
@@ -1120,7 +1121,7 @@ impl FolderCreateOperation {
     /// order. The exact receipts and the complete used-ID set are owned here,
     /// not supplied by the UI. Invalid admission stops the entire operation.
     fn prepare(&mut self, ancestor_ids: &[String], name: &str) -> Result<()> {
-        if self.bound_plan.as_ref().is_some_and(|plan| self.receipts.len() == plan.nodes.len()) {
+        if self.phase == FolderCreatePhase::Completed {
             return Err(StrictFolderCreateError::Stopped);
         }
         let FolderCreatePhase::Ready(revision) = self.phase else {
@@ -1271,7 +1272,11 @@ impl FolderCreateOperation {
             fresh.ok_or_else(unknown)?,
         )?;
         self.receipts.push(receipt.clone());
-        self.phase = FolderCreatePhase::Ready(OriginalRevision::Later);
+        self.phase = if self.bound_plan.as_ref().is_some_and(|plan| self.receipts.len() == plan.nodes.len()) {
+            FolderCreatePhase::Completed
+        } else {
+            FolderCreatePhase::Ready(OriginalRevision::Later)
+        };
         self.terminal_error = None;
         Ok(receipt)
     }
@@ -1282,6 +1287,9 @@ impl FolderCreateOperation {
     ) -> StrictFolderCreateError {
         // Never replace a previously recorded terminal reason, especially
         // uncertainty after dispatch, with a later preflight error.
+        if self.phase == FolderCreatePhase::Completed {
+            return StrictFolderCreateError::Stopped;
+        }
         if self.phase == FolderCreatePhase::Dispatched || self.terminal_error.is_some() {
             return self.stop();
         }
@@ -1292,6 +1300,9 @@ impl FolderCreateOperation {
     }
 
     pub(crate) fn stop(&mut self) -> StrictFolderCreateError {
+        if self.phase == FolderCreatePhase::Completed {
+            return StrictFolderCreateError::Stopped;
+        }
         let error = self
             .terminal_error
             .unwrap_or(if self.phase == FolderCreatePhase::Dispatched {
@@ -1805,6 +1816,10 @@ mod tests {
             large.push(planned_file(0, &format!("file-{index}.txt"), MAX_PLANNED_FILE_BYTES));
         }
         assert!(matches!(StrictFolderImportPlan::new(large), Err(StrictFolderCreateError::Limit)));
+        // Include each component's separator, even the selected root, to
+        // match the local plan accounting exactly at 300 UTF-16 units.
+        assert!(StrictFolderImportPlan::new(vec![planned_directory(None, &"a".repeat(149)), planned_directory(Some(0), &"b".repeat(149))]).is_ok());
+        assert!(matches!(StrictFolderImportPlan::new(vec![planned_directory(None, &"a".repeat(149)), planned_directory(Some(0), &"b".repeat(150))]), Err(StrictFolderCreateError::Limit)));
     }
 
     #[test]
@@ -1826,6 +1841,7 @@ mod tests {
             planned_directory(None, "Upload"),
             planned_directory(Some(0), "First"),
             planned_directory(Some(0), "Second"),
+            planned_directory(Some(1), "Child"),
         ]).unwrap();
         let mut wrong = FolderCreateOperation::new_bound(anchor(), plan()).unwrap();
         assert_eq!(wrong.prepare(&[], "Not Upload"), Err(StrictFolderCreateError::InvalidInput));
@@ -1846,18 +1862,37 @@ mod tests {
         assert_eq!(wrong_next.prepare(&["created".into()], "Second"), Err(StrictFolderCreateError::InvalidInput));
         assert!(wrong_next.prepare(&["created".into()], "First").is_err());
 
-        let mut correct = begin_root();
-        for (name, id) in [("First", "first"), ("Second", "second")] {
-            correct.prepare(&["created".into()], name).unwrap();
-            correct.begin_dispatch(&later, std::slice::from_ref(&later),
-                std::slice::from_ref(&uploaded), 404).unwrap();
-            let created = folder(id, "created", name, "new2");
-            correct.finish(201, Some(&created), Some(&created), Some(&later),
-                std::slice::from_ref(&later), std::slice::from_ref(&uploaded)).unwrap();
+        let begin_children = || {
+            let mut operation = begin_root();
+            for (name, id) in [("First", "first"), ("Second", "second")] {
+                operation.prepare(&["created".into()], name).unwrap();
+                operation.begin_dispatch(&later, std::slice::from_ref(&later),
+                    std::slice::from_ref(&uploaded), 404).unwrap();
+                let created = folder(id, "created", name, "new2");
+                operation.finish(201, Some(&created), Some(&created), Some(&later),
+                    std::slice::from_ref(&later), std::slice::from_ref(&uploaded)).unwrap();
+            }
+            operation
+        };
+        for wrong_ancestors in [["created".into(), "second".into()], ["first".into(), "created".into()]] {
+            let mut wrong = begin_children();
+            assert_eq!(wrong.prepare(&wrong_ancestors, "Child"), Err(StrictFolderCreateError::InvalidInput));
+            assert_eq!(wrong.phase, FolderCreatePhase::Terminal);
+            assert!(wrong.prepare(&["created".into(), "first".into()], "Child").is_err());
         }
-        assert_eq!(correct.receipts.len(), 3);
+        let mut correct = begin_children();
+        let first = folder("first", "created", "First", "new2");
+        let ancestors = [uploaded.clone(), first];
+        correct.prepare(&["created".into(), "first".into()], "Child").unwrap();
+        correct.begin_dispatch(&later, std::slice::from_ref(&later), &ancestors, 404).unwrap();
+        let child = folder("child", "first", "Child", "new3");
+        correct.finish(201, Some(&child), Some(&child), Some(&later), std::slice::from_ref(&later), &ancestors).unwrap();
+        assert_eq!(correct.receipts.len(), 4);
+        assert_eq!(correct.phase, FolderCreatePhase::Completed);
         assert_eq!(correct.prepare(&["created".into()], "Extra"), Err(StrictFolderCreateError::Stopped));
-        assert_eq!(correct.receipts.len(), 3);
+        assert_eq!(correct.stop(), StrictFolderCreateError::Stopped);
+        assert_eq!(correct.phase, FolderCreatePhase::Completed);
+        assert_eq!(correct.receipts.len(), 4);
         assert!(correct.prepared().is_none());
     }
 
