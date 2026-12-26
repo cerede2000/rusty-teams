@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 064583586ae6855f1d9533549b66a0081ecc20ba
+  SOURCE_SHA: b8bbf6aec3c74ba5124e32cf30f032dd9f389c8a
 jobs:
   demo:
     name: Linux folder manifest validation
@@ -49,5 +49,7 @@ jobs:
           grep -E 'folder_manifest_continuation_accepts_only_same_collection .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_manifest_reads_exact_nested_pages_and_preserves_empty_folder .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_manifest_never_returns_partial_or_stale_listing .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'folder_manifest_revalidates_exact_ancestor_chain .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'folder_manifest_revalidation_rejects_changes_and_stale_context .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
