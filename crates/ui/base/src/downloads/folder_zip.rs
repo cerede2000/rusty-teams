@@ -275,7 +275,10 @@ pub fn write_folder_zip<R: Read>(
         || {
             check_cancel(cancelled)?;
             if !verified() {
-                return Err(io::Error::other("folder archive context changed"));
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "folder archive context changed",
+                ));
             }
             Ok(())
         },

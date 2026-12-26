@@ -321,11 +321,15 @@ pub async fn download_folder_zip<S: FolderZipSource>(
     }
     // A successful graph gate is not proof of local publication. Also
     // keep the deadline active while the local no-clobber claim settles.
-    let joined = tokio::select! {
-        result = &mut worker => result,
+    let (joined, late_stop) = tokio::select! {
+        biased;
+        result = &mut worker => (result, None),
         _ = sleep_until(deadline) => {
             cancelled.store(true, Ordering::Release);
-            worker.await
+            (worker.await, Some(FolderZipBridgeError::TimedOut))
+        }
+        _ = wait_cancelled(&cancelled) => {
+            (worker.await, Some(FolderZipBridgeError::Cancelled))
         }
     };
     guard.1 = false;
@@ -335,6 +339,19 @@ pub async fn download_folder_zip<S: FolderZipSource>(
             Err(FolderZipBridgeError::Source(error)) => Err(FolderZipBridgeError::Source(error)),
             Err(FolderZipBridgeError::Cancelled) => Err(FolderZipBridgeError::Cancelled),
             Err(FolderZipBridgeError::TimedOut) => Err(FolderZipBridgeError::TimedOut),
+            Ok(()) => {
+                if let Some(reason) = late_stop {
+                    Err(reason)
+                } else if Instant::now() >= deadline {
+                    Err(FolderZipBridgeError::TimedOut)
+                } else if cancelled.load(Ordering::Acquire)
+                    || local.kind() == io::ErrorKind::Interrupted
+                {
+                    Err(FolderZipBridgeError::Cancelled)
+                } else {
+                    Err(FolderZipBridgeError::Local(local))
+                }
+            }
             _ => Err(FolderZipBridgeError::Local(local)),
         },
         Err(_) => Err(FolderZipBridgeError::Worker),
@@ -549,6 +566,53 @@ mod tests {
             cancel_task.await.unwrap();
             clean(dir.path());
         }
+    }
+
+    struct SlowGate;
+    impl FolderZipSource for SlowGate {
+        type Error = &'static str;
+        async fn open(&mut self, _: &FolderZipEntry) -> Result<(), Self::Error> {
+            Err("empty")
+        }
+        async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, Self::Error> {
+            Err("empty")
+        }
+        async fn verify_final(&mut self) -> Result<ZipPublicationCheck, Self::Error> {
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            Ok(Box::new(move || {
+                if count.fetch_add(1, Ordering::AcqRel) == 0 {
+                    return true;
+                }
+                // Synthetic only: suspend the blocking publisher after the
+                // positive gate so the owning task observes its deadline.
+                std::thread::sleep(Duration::from_millis(250));
+                false
+            }))
+        }
+        fn is_current(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn folder_zip_bridge_late_publication_timeout_is_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            download_folder_zip(
+                plan(None),
+                dir.path().join("Archive.zip"),
+                BulkDestination::confirm(dir.path()).unwrap(),
+                Arc::new(AtomicBool::new(false)),
+                Instant::now() + Duration::from_millis(100),
+                SlowGate,
+                |_, _| {},
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(FolderZipBridgeError::TimedOut)));
+        clean(dir.path());
     }
 
     #[test]
