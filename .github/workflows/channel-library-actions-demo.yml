@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: a3f5c2f5fd30288b1f770647ea4643798bba20c7
+  SOURCE_SHA: d0e6d875b2cf03499636e6e41ceea313740b65ae
 jobs:
   demo:
     name: Linux verified folder download compatibility
@@ -48,6 +48,7 @@ jobs:
           grep -E 'strict_content_302_uses_only_fresh_metadata_and_anonymous_body .*ok' "$RUNNER_TEMP/verified-content.log"
           grep -E 'strict_content_direct_success_never_resolves_metadata .*ok' "$RUNNER_TEMP/verified-content.log"
           grep -E 'strict_content_changed_metadata_never_downloads_and_anonymous_redirect_refused .*ok' "$RUNNER_TEMP/verified-content.log"
+          grep -E 'strict_content_cancel_after_metadata_stops_before_anonymous_request .*ok' "$RUNNER_TEMP/verified-content.log"
           grep -E 'library_download_requires_same_literal_sharepoint_origin .*ok' "$RUNNER_TEMP/verified-content.log"
           grep -E 'folder_download_aggregate_budget_rejects_expensive_manifest .*ok' "$RUNNER_TEMP/verified-content.log"
           git diff --exit-code HEAD -- Cargo.lock
