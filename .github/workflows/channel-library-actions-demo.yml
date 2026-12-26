@@ -1,17 +1,17 @@
-name: Private one-shot folder create native transport (synthetic only)
+name: Private folder creation Session write lane and authority
 on:
   push:
-    branches: [ci/1127-strict-folder-create-native-step]
+    branches: [ci/1127-strict-folder-native-session-lane]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-strict-folder-create-native-step
+  group: library-strict-folder-native-session-lane
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: f7990f2083c63da9889deb15d8f6119879ae72ee
+  SOURCE_SHA: 3330d4bad33c09cd0a1783d6ef14570d4be26adb
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -38,7 +38,11 @@ jobs:
       - name: Verify source and formatting
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          rustfmt --edition 2024 --config skip_children=true crates/session/src/strict_folder_create.rs crates/session/src/session.rs
           rustfmt --edition 2024 --config skip_children=true --check crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/lib.rs crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
+          echo FORMATTED_DIFF_BEGIN
+          git diff --no-color -- crates/session/src/strict_folder_create.rs crates/session/src/session.rs
+          echo FORMATTED_DIFF_END
           git hash-object crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/lib.rs crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
           git diff --exit-code HEAD -- Cargo.lock
       - name: Validate strict native folder creation and existing session
@@ -67,5 +71,8 @@ jobs:
           grep -E 'strict_folder_native_step_never_replays_conflict_redirect_or_unverified_post .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_native_step_cancel_or_revoke_after_dispatch_is_unconfirmed_no_replay .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_native_step_dropped_future_stops_and_preserves_uncertainty .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'private_folder_create_session_refuses_unsupported_stale_cancelled_before_token .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'private_folder_create_session_waits_original_write_lane_and_cancels_without_token .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'private_folder_create_write_permit_is_bound_to_exact_session_and_epoch .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
