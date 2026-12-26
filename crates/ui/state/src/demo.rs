@@ -2888,6 +2888,54 @@ const ROLLOUT_REPLIES: [(&str, &str); 12] = [
     (LEA_ID, "All green from QA. Go for Friday."),
 ];
 
+// One explicitly simulated history page, separate from the initial demo cache.
+// The caller checks the active demo account and never invokes the remote API.
+pub const DEMO_SHARED_HISTORY_CHANNEL: &str = PINNED_CHANNEL;
+const DEMO_SHARED_HISTORY_IDS: [&str; 2] = ["demo-shared-old-1", "demo-shared-old-2"];
+
+pub fn shared_history_demo_loaded(store: &Store) -> store::Result<bool> {
+    let ids = DEMO_SHARED_HISTORY_IDS.map(str::to_owned);
+    Ok(store
+        .messages_by_id(DEMO_SHARED_HISTORY_CHANNEL, &ids)?
+        .len()
+        == ids.len())
+}
+
+pub fn load_shared_history_demo(store: &Store) -> store::Result<()> {
+    let ids = DEMO_SHARED_HISTORY_IDS.map(str::to_owned);
+    let existing = store.messages_by_id(DEMO_SHARED_HISTORY_CHANNEL, &ids)?;
+    let records = [
+        with_attachments(
+            message(
+                DEMO_SHARED_HISTORY_CHANNEL,
+                DEMO_SHARED_HISTORY_IDS[0],
+                None,
+                (MARA_ID, "Mara Lindqvist"),
+                at(90, 10, 0),
+                "<p>Previous release planning file (demo history).</p>",
+                "[]",
+                false,
+            ),
+            r#"[{"content_type":"reference","name":"Earlier-Release-Notes.docx","url":"https://demo.sharepoint.example/sites/demo/Earlier-Release-Notes.docx","text":null,"size":9100}]"#,
+        ),
+        message(
+            DEMO_SHARED_HISTORY_CHANNEL,
+            DEMO_SHARED_HISTORY_IDS[1],
+            None,
+            (TOBIAS_ID, "Tobias Klein"),
+            at(91, 10, 0),
+            "<p>Previous release checklist (demo history): <a href=\"https://docs.example.org/runbooks/previous-release\">https://docs.example.org/runbooks/previous-release</a></p>",
+            "[]",
+            false,
+        ),
+    ];
+    let missing: Vec<_> = records
+        .into_iter()
+        .filter(|record| !existing.contains_key(&record.message_id))
+        .collect();
+    store.upsert_messages(&missing)
+}
+
 fn channel_messages() -> Vec<MessageRecord> {
     let channel = "demo-channel-1-1";
     let mara = (MARA_ID, "Mara Lindqvist");

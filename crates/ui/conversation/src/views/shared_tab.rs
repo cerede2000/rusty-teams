@@ -133,6 +133,7 @@ pub struct MessagesView<'a> {
     pub cache_loading: bool,
     pub cache_failed: bool,
     pub remote_history_available: bool,
+    pub remote_history_demo: bool,
     pub remote_history_status: Option<String>,
 }
 
@@ -1544,7 +1545,15 @@ pub fn render_messages(view: MessagesView, run: &SharedRun) -> AnyElement {
             .when(view.remote_history_available, |column| {
                 column.child(h_flex().child(action_button(
                     "shared-history-remote-load",
-                    tr("shared_tab.remote_history_load"),
+                    if view.remote_history_demo {
+                        format!(
+                            "{} · {}",
+                            tr("title_bar.demo"),
+                            tr("shared_tab.remote_history_load")
+                        )
+                    } else {
+                        tr("shared_tab.remote_history_load")
+                    },
                     SharedCommand::LoadRemoteHistory(generation),
                     true,
                 )))

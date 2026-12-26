@@ -1165,13 +1165,61 @@ impl ConversationView {
                 .is_some_and(|original| Arc::ptr_eq(&original, engine.store()))
     }
 
-    fn remote_history_local_ready(&self, cx: &App) -> bool {
+    fn remote_history_cache_ready(&self, cx: &App) -> bool {
         self.current_message_cache(cx)
             && !self.shared.message_cache.more
             && self.shared.message_cache.scanned < MAX_SHARED_CACHE_LIMIT
             && self.shared.message_cache.pending.is_none()
             && !self.shared.message_cache.failed
-            && self.remote_history_work_context(cx).is_some()
+    }
+
+    fn remote_history_local_ready(&self, cx: &App) -> bool {
+        self.remote_history_cache_ready(cx) && self.remote_history_work_context(cx).is_some()
+    }
+
+    // The sample history is confined to the synthetic, in-memory demo store.
+    // It never creates a Work history plan or starts a network read.
+    fn demo_remote_history_context(&self, cx: &App) -> Option<Arc<store::Store>> {
+        if !self.remote_history_cache_ready(cx)
+            || self.conversation_id().as_deref() != Some(crate::demo::DEMO_SHARED_HISTORY_CHANNEL)
+        {
+            return None;
+        }
+        let state = self.app.read(cx);
+        if !state.mode.demo
+            || state.mode.context != state::account_context::TeamsContext::Work
+            || state.engine.is_some()
+            || !matches!(&self.current.as_ref()?.selection, Selection::Channel(_))
+            || state.store.meta("me_user_id").ok().flatten().as_deref()
+                != Some(crate::demo::DEMO_USER_ID)
+        {
+            return None;
+        }
+        Some(state.store.clone())
+    }
+
+    fn demo_remote_history_loaded(&self, cx: &App) -> Option<bool> {
+        crate::demo::shared_history_demo_loaded(&self.demo_remote_history_context(cx)?).ok()
+    }
+
+    fn load_demo_remote_history(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
+        let Some(store) = self.demo_remote_history_context(cx) else {
+            return false;
+        };
+        if generation != self.shared.message_generation
+            || crate::demo::shared_history_demo_loaded(&store).ok() != Some(false)
+        {
+            return true;
+        }
+        match crate::demo::load_shared_history_demo(&store) {
+            Ok(_) => {
+                self.shared.message_generation += 1;
+                self.refresh_shared_items(cx);
+            }
+            Err(_) => self.show_notice(&tr("shared_tab.remote_history_unavailable"), cx),
+        }
+        cx.notify();
+        true
     }
 
     fn refresh_remote_history_availability(&mut self, cx: &mut Context<Self>) {
@@ -1218,6 +1266,9 @@ impl ConversationView {
     }
 
     fn start_remote_history(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if self.load_demo_remote_history(generation, cx) {
+            return;
+        }
         if generation != self.shared.message_generation
             || !self.remote_history_local_ready(cx)
             || !self.shared.message_cache.remote.can_start()
@@ -1563,6 +1614,7 @@ impl ConversationView {
                         downloads.state(&key).cloned().map(|state| (index, state))
                     })
                     .collect();
+                let demo_history = self.demo_remote_history_loaded(cx);
                 render_messages(
                     MessagesView {
                         items: if current {
@@ -1587,20 +1639,34 @@ impl ConversationView {
                         cache_can_expand: current && self.shared.message_cache.expandable(),
                         cache_loading: current && self.shared.message_cache.pending.is_some(),
                         cache_failed: current && self.shared.message_cache.failed,
-                        remote_history_available: self.remote_history_local_ready(cx)
-                            && self.shared.message_cache.remote.can_start(),
-                        remote_history_status: current
-                            .then(|| {
-                                let remote = &self.shared.message_cache.remote;
-                                if remote.context.as_ref().is_some_and(|context| {
-                                    self.remote_history_context_current(context, cx)
-                                }) {
-                                    remote.status_text()
-                                } else {
-                                    None
-                                }
-                            })
-                            .flatten(),
+                        remote_history_available: demo_history == Some(false)
+                            || (self.remote_history_local_ready(cx)
+                                && self.shared.message_cache.remote.can_start()),
+                        remote_history_demo: demo_history.is_some(),
+                        remote_history_status: if demo_history == Some(true) {
+                            Some(format!(
+                                "{} · {} {}",
+                                tr("title_bar.demo"),
+                                tr_with(
+                                    "shared_tab.remote_history_progress",
+                                    &[("count", "2"), ("pages", "1")]
+                                ),
+                                tr("shared_tab.remote_history_end")
+                            ))
+                        } else {
+                            current
+                                .then(|| {
+                                    let remote = &self.shared.message_cache.remote;
+                                    if remote.context.as_ref().is_some_and(|context| {
+                                        self.remote_history_context_current(context, cx)
+                                    }) {
+                                        remote.status_text()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .flatten()
+                        },
                     },
                     &run,
                 )
@@ -3934,6 +4000,79 @@ mod tests {
                 assert_eq!(view.shared.message_cache.limit, INITIAL_SHARED_CACHE_LIMIT);
                 assert!(view.shared.message_cache.expanded_items.is_none());
                 assert!(view.shared.message_cache.expandable());
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn shared_remote_history_demo_is_explicit_idempotent_and_local(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{ChannelPane, ConversationView, MessageFilter, SharedScope};
+        use crate::app_state::{AppState, Mode, Selection};
+        use gpui_kit::{AppContext as _, WindowOptions};
+        use std::sync::Arc;
+        use store::Store;
+
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        crate::demo::seed(&store);
+        let channel = crate::demo::DEMO_SHARED_HISTORY_CHANNEL;
+        let before = store.message_count(channel).unwrap();
+        let normal = store.sync_state(channel).unwrap();
+        let target = store.clone();
+        let (handle, view) = cx.update(|cx| {
+            let app = cx.new(|_| {
+                let mut state = AppState::new(
+                    target,
+                    Mode {
+                        demo: true,
+                        read_only: true,
+                        ..Default::default()
+                    },
+                );
+                state.sidebar.teams = state.store.sidebar().unwrap().teams;
+                state.selection = Some(Selection::Channel(channel.into()));
+                state
+            });
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ConversationView::new(app, window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.select_pane(ChannelPane::Shared, cx);
+                view.run_shared(SharedCommand::Scope(SharedScope::Messages), window, cx);
+                assert_eq!(view.demo_remote_history_loaded(cx), Some(false));
+                assert!(view.remote_history_work_context(cx).is_none());
+                view.shared.set_filter(MessageFilter::Files);
+                view.shared.set_query("Earlier-Release-Notes".into());
+                assert_eq!(view.shared.message_page().matched, 0);
+                let generation = view.shared.message_generation;
+                view.run_shared(
+                    SharedCommand::LoadRemoteHistory(generation.wrapping_add(1)),
+                    window,
+                    cx,
+                );
+                assert_eq!(store.message_count(channel).unwrap(), before);
+                view.run_shared(SharedCommand::LoadRemoteHistory(generation), window, cx);
+                assert_eq!(view.demo_remote_history_loaded(cx), Some(true));
+                assert_eq!(view.shared.message_page().matched, 1);
+                assert_eq!(store.message_count(channel).unwrap(), before + 2);
+                assert_eq!(store.sync_state(channel).unwrap(), normal);
+                let generation = view.shared.message_generation;
+                view.run_shared(SharedCommand::LoadRemoteHistory(generation), window, cx);
+                assert_eq!(store.message_count(channel).unwrap(), before + 2);
+                view.run_shared(SharedCommand::Scope(SharedScope::Library), window, cx);
+                assert_eq!(view.demo_remote_history_loaded(cx), None);
+                view.run_shared(SharedCommand::Scope(SharedScope::Messages), window, cx);
+                assert_eq!(view.demo_remote_history_loaded(cx), Some(true));
+                // No demo simulation is enabled outside demo mode.
+                view.app.update(cx, |state, _| state.mode.demo = false);
+                assert!(view.demo_remote_history_context(cx).is_none());
+                view.app.update(cx, |state, _| state.mode.demo = true);
             });
         })
         .unwrap();
