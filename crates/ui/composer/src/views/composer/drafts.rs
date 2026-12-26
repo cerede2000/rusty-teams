@@ -364,6 +364,7 @@ impl Composer {
                     });
                 }
                 self.restore(&outgoing, window, cx);
+                self.remember_stored_attachment_owners(cx);
                 self.set_post_subject(outgoing.subject.as_deref().unwrap_or_default(), window, cx);
                 self.synced_draft = Some(content_without_card(Some(outgoing)));
             }
