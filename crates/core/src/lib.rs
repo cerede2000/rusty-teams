@@ -49,6 +49,7 @@ mod italic;
 mod jumbo;
 mod legacy_card;
 mod library;
+mod library_copy_context;
 mod line_fill;
 mod link_sync;
 mod links;
@@ -186,6 +187,7 @@ pub use forwarded::{
     FORWARD_LOADING_TEXT, FORWARD_UNAVAILABLE_TEXT, FORWARDED_CONTENT_TYPE, ForwardHeader,
     ForwardInfo, ForwardState, forwarded_texts, forwards, is_forwarded,
 };
+pub use graph::LibraryCopyOutcome;
 pub use graph::{
     CloudFile, DriveEntry, DriveFolder, FileReference, FolderDownloadError,
     FolderDownloadOperation, FolderPublicationGuard, HostedImage, KeptAttachment,
@@ -195,6 +197,7 @@ pub use graph::{
 pub use images::{StoredImage, data_url_image, is_account_image_url};
 pub use jumbo::{JumboEmoji, MAX_JUMBO_EMOJI, jumbo_emoji};
 pub use library::FolderDownloadApiError;
+pub use library_copy_context::LibraryCopyContext;
 pub use links::{
     LinkPreview, first_public_link, is_cloud_file_link, is_public_link, link_preview,
     link_preview_with_attachments, public_links,
