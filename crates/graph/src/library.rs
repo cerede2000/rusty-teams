@@ -335,6 +335,7 @@ impl Graph {
         if is_cancelled() {
             return Ok(false);
         }
+        let _ordinary_lease = self.session().begin_ordinary_file_mutation()?;
         let scope = Scope::graph(FILES_SCOPE);
         let raw = self.get(&request.url, &scope).await?;
         // A missing folder facet on the cached row is not proof of a file.
@@ -414,6 +415,7 @@ impl Graph {
     }
 
     pub async fn create_folder(&self, parent: &DriveFolder, name: &str) -> Result<DriveEntry> {
+        let _ordinary_lease = self.session().begin_ordinary_file_mutation()?;
         let answer = self
             .session()
             .request(
