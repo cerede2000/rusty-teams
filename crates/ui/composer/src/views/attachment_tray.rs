@@ -295,12 +295,13 @@ pub struct AttachmentTray {
 
 impl AttachmentTray {
     pub(crate) fn uploaded_file(&self, id: u64) -> Option<UploadedFile> {
-        self.items.iter().find(|item| item.id == id).and_then(|item| {
-            match &item.kind {
+        self.items
+            .iter()
+            .find(|item| item.id == id)
+            .and_then(|item| match &item.kind {
                 ItemKind::File { upload, .. } => upload.uploaded(),
                 _ => None,
-            }
-        })
+            })
     }
 
     pub fn items(&self) -> &[TrayItem] {
