@@ -4983,6 +4983,29 @@ two https://c.d"
         (handle, composer)
     }
 
+    #[gpui_kit::test]
+    fn attachment_picker_context_does_not_rebind_after_chat_roundtrip_or_org_leave(cx: &mut TestAppContext) {
+        let (handle, composer) = demo_composer(cx);
+        cx.update_window(handle, |_, window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.set_conversation("chat-a", window, cx);
+                let original = composer.attachment_picker_context(cx).unwrap();
+                assert!(composer.attachment_picker_context_current(&original, cx));
+                composer.set_conversation("chat-b", window, cx);
+                assert!(!composer.attachment_picker_context_current(&original, cx));
+                composer.set_conversation("chat-a", window, cx);
+                assert!(!composer.attachment_picker_context_current(&original, cx));
+                let next = composer.attachment_picker_context(cx).unwrap();
+                let app = composer.app.clone();
+                app.update(cx, |state, cx| state.set_shown(false, cx));
+                assert!(!composer.attachment_picker_context_current(&next, cx));
+                app.update(cx, |state, cx| state.set_shown(true, cx));
+                assert!(!composer.attachment_picker_context_current(&next, cx));
+                assert!(composer.attachment_picker_context(cx).is_some());
+            });
+        }).unwrap();
+    }
+
     fn small_png(directory: &std::path::Path) -> std::path::PathBuf {
         let path = directory.join("dot.png");
         image::RgbaImage::new(2, 2).save(&path).unwrap();
