@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 3330d4bad33c09cd0a1783d6ef14570d4be26adb
+  SOURCE_SHA: 5d3a5838c4b8012d9614315bcf64bc232cc1ad71
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -74,5 +74,6 @@ jobs:
           grep -E 'private_folder_create_session_refuses_unsupported_stale_cancelled_before_token .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'private_folder_create_session_waits_original_write_lane_and_cancels_without_token .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'private_folder_create_write_permit_is_bound_to_exact_session_and_epoch .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'private_folder_create_session_rejects_independent_same_key_queue_before_token .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
