@@ -18,6 +18,7 @@ mod strict_content;
 #[allow(dead_code)]
 mod strict_folder_create;
 mod file_mutation_admission;
+pub use file_mutation_admission::OrdinaryFileLease;
 mod strict_permissions;
 #[cfg(test)]
 mod test_tab;
