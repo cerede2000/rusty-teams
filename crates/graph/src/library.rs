@@ -239,7 +239,201 @@ fn same_library_version(parent: &DriveFolder, listed: &DriveEntry, current: &Dri
         && current.e_tag == listed.e_tag
 }
 
+fn strict_delete_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 512
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'!' | b'-' | b'_'))
+}
+
+fn strict_delete_tag(tag: &str) -> bool {
+    tag.len() <= 1024
+        && tag
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .is_some_and(|inner| {
+                !inner.is_empty()
+                    && inner
+                        .bytes()
+                        .all(|b| (0x21..=0x7e).contains(&b) && b != b'"')
+            })
+}
+
+/// The initial mixed operation supports only ordinary direct files and
+/// observed-empty folders. The selected folder may still gain children
+/// before DELETE; this is not a recursive snapshot or an atomic emptiness condition.
+fn strict_delete_selection(parent: &DriveFolder, listed: &DriveEntry) -> bool {
+    listed.can_modify_in(parent)
+        && [
+            parent.drive_id.as_str(),
+            parent.item_id.as_str(),
+            listed.id.as_str(),
+        ]
+        .into_iter()
+        .all(strict_delete_id)
+        && listed.e_tag.as_deref().is_some_and(strict_delete_tag)
+        && !listed.name.trim().is_empty()
+        && (!listed.is_folder() || listed.child_count == Some(0))
+}
+
+fn strict_delete_current(
+    parent: &DriveFolder,
+    listed: &DriveEntry,
+    raw: &serde_json::Value,
+) -> bool {
+    if !strict_delete_selection(parent, listed)
+        || ["package", "remoteItem", "root", "deleted"]
+            .into_iter()
+            .any(|key| raw.get(key).is_some_and(|value| !value.is_null()))
+    {
+        return false;
+    }
+    let file = raw.get("file");
+    let folder = raw.get("folder");
+    let ordinary = if listed.is_folder() {
+        // RawFolder defaults missing childCount to zero. Require explicit
+        // numeric zero in this exact response, not the deserialized default.
+        file.is_none_or(serde_json::Value::is_null)
+            && folder.is_some_and(|value| {
+                value.is_object()
+                    && value.get("childCount").and_then(serde_json::Value::as_u64) == Some(0)
+            })
+    } else {
+        folder.is_none_or(serde_json::Value::is_null)
+            && file.is_some_and(serde_json::Value::is_object)
+    };
+    if !ordinary {
+        return false;
+    }
+    raw.get("id").and_then(serde_json::Value::as_str) == Some(listed.id.as_str())
+        && raw.get("name").and_then(serde_json::Value::as_str) == Some(listed.name.as_str())
+        && raw.get("eTag").and_then(serde_json::Value::as_str) == listed.e_tag.as_deref()
+        && raw
+            .pointer("/parentReference/driveId")
+            .and_then(serde_json::Value::as_str)
+            == Some(parent.drive_id.as_str())
+        && raw
+            .pointer("/parentReference/id")
+            .and_then(serde_json::Value::as_str)
+            == Some(parent.item_id.as_str())
+}
+
+fn strict_empty_children(raw: &serde_json::Value) -> bool {
+    raw.get("value")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(Vec::is_empty)
+        && raw
+            .get("@odata.nextLink")
+            .is_none_or(serde_json::Value::is_null)
+}
+
 impl Graph {
+    /// Ordinary authenticated read transport, with a fixed caller-constructed
+    /// Graph URL. Do not retain raw bodies on a refusal or accept any 2xx in
+    /// place of the documented metadata/list 200.
+    async fn mixed_delete_read(
+        &self,
+        url: &str,
+        scope: &Scope,
+        deadline: tokio::time::Instant,
+    ) -> Result<serde_json::Value> {
+        let response = tokio::time::timeout_at(
+            deadline,
+            self.session().request(Method::Get, url, scope, None),
+        )
+        .await
+        .map_err(|_| Error::LibraryItemChanged)?
+        .map_err(|_| Error::LibraryItemChanged)?;
+        if response.status != 200 {
+            return Err(Error::LibraryItemChanged);
+        }
+        Ok(response.body)
+    }
+
+    /// Conditional, native-only deletion for a separately confirmed mixed
+    /// selection. The original session key must be captured before the modal.
+    /// The caller must disclose folder deletion includes contents present at
+    /// deletion time, enforce current selection/organization and stop on error.
+    /// This path does not change legacy single/file-only bulk deletion.
+    pub async fn delete_library_item_guarded_once(
+        &self,
+        expected_key: (u64, u64),
+        parent: &DriveFolder,
+        listed: &DriveEntry,
+        cancelled: &AtomicBool,
+    ) -> Result<bool> {
+        use session::StrictDeleteOutcome;
+        let current = || {
+            !cancelled.load(Ordering::Acquire)
+                && !self.session().is_revoked()
+                && self.session().cache_key() == expected_key
+        };
+        if !current() {
+            return Ok(false);
+        }
+        if !self.session().is_native() || !strict_delete_selection(parent, listed) {
+            return Err(Error::LibraryItemChanged);
+        }
+        let scope = Scope::graph(FILES_SCOPE);
+        let item_url = urls::drive_item(&parent.drive_id, &listed.id);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let raw = self.mixed_delete_read(&item_url, &scope, deadline).await;
+        if !current() {
+            return Ok(false);
+        }
+        if !strict_delete_current(parent, listed, &raw?) {
+            return Err(Error::LibraryItemChanged);
+        }
+        if listed.is_folder() {
+            // An empty first page with no continuation is a second observed
+            // consistency check, not an atomic emptiness lock or proof of ACL-
+            // hidden children. Never traverse or delete children individually.
+            let children_url = format!("{item_url}/children?$top=1&$select=id");
+            let children = self
+                .mixed_delete_read(&children_url, &scope, deadline)
+                .await;
+            if !current() {
+                return Ok(false);
+            }
+            if !strict_empty_children(&children?) {
+                return Err(Error::LibraryItemChanged);
+            }
+            // Re-observe the original item after the child check. Retain the
+            // selected eTag, never adopt a new version after confirmation.
+            let raw = self.mixed_delete_read(&item_url, &scope, deadline).await;
+            if !current() {
+                return Ok(false);
+            }
+            if !strict_delete_current(parent, listed, &raw?) {
+                return Err(Error::LibraryItemChanged);
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(Error::LibraryItemChanged);
+        }
+        let tag = listed.e_tag.as_deref().ok_or(Error::LibraryItemChanged)?;
+        match self
+            .session()
+            .delete_library_item_once(expected_key, &parent.drive_id, &listed.id, tag, cancelled)
+            .await
+        {
+            StrictDeleteOutcome::Deleted => Ok(true),
+            StrictDeleteOutcome::NotSubmitted if !current() => Ok(false),
+            StrictDeleteOutcome::NotSubmitted => Err(Error::LibraryItemChanged),
+            StrictDeleteOutcome::Refused(403) => Err(session::Error::api(
+                403,
+                "Graph library item",
+                json!("conditional deletion refused"),
+            )
+            .into()),
+            StrictDeleteOutcome::Refused(404 | 412) => Err(Error::LibraryItemChanged),
+            StrictDeleteOutcome::Refused(_) | StrictDeleteOutcome::Unconfirmed => {
+                Err(Error::LibraryMutationUnconfirmed)
+            }
+        }
+    }
+
     /// Graph DELETE of a driveItem sends it to the SharePoint recycle bin.
     /// PATCH updates only the name. Never use a path or a wildcard version for a mutation.
     pub async fn change_library_item(
@@ -402,6 +596,129 @@ mod tests {
         }))
         .unwrap();
         (parent, entry)
+    }
+
+    #[test]
+    fn mixed_delete_requires_explicit_empty_ordinary_folder_and_exact_identity() {
+        let (parent, _) = listed_item();
+        let raw = json!({
+            "id": "item", "name": "Folder", "eTag": "\"version\"",
+            "parentReference": { "driveId": "drive", "id": "parent" },
+            "folder": {"childCount": 0}
+        });
+        let listed: DriveEntry = serde_json::from_value(raw.clone()).unwrap();
+        assert!(strict_delete_selection(&parent, &listed));
+        assert!(strict_delete_current(&parent, &listed, &raw));
+        for (field, value) in [
+            ("folder", json!({})),
+            ("folder", json!({"childCount": 1})),
+            ("folder", json!({"childCount": "0"})),
+            ("folder", json!(null)),
+            ("file", json!({})),
+            ("remoteItem", json!({})),
+            ("root", json!({})),
+            ("deleted", json!({})),
+            ("package", json!({})),
+            ("id", json!("other")),
+            ("name", json!("Changed")),
+            ("eTag", json!("\"other\"")),
+            (
+                "parentReference",
+                json!({"driveId": "other", "id": "parent"}),
+            ),
+            (
+                "parentReference",
+                json!({"driveId": "drive", "id": "elsewhere"}),
+            ),
+        ] {
+            let mut changed = raw.clone();
+            changed[field] = value;
+            assert!(
+                !strict_delete_current(&parent, &listed, &changed),
+                "{field}"
+            );
+        }
+        let nonempty = DriveEntry {
+            child_count: Some(1),
+            ..listed.clone()
+        };
+        assert!(!strict_delete_selection(&parent, &nonempty));
+        let bad_tag = DriveEntry {
+            e_tag: Some("*".into()),
+            ..listed.clone()
+        };
+        assert!(!strict_delete_selection(&parent, &bad_tag));
+        let root = DriveEntry {
+            id: parent.item_id.clone(),
+            ..listed
+        };
+        assert!(!strict_delete_selection(&parent, &root));
+    }
+
+    #[test]
+    fn mixed_delete_requires_fresh_ordinary_file_and_empty_child_response() {
+        let (parent, file) = listed_item();
+        let raw = json!({
+            "id": "item", "name": "Report.docx", "eTag": "\"version\"",
+            "parentReference": { "driveId": "drive", "id": "parent" },
+            "file": {}
+        });
+        assert!(strict_delete_current(&parent, &file, &raw));
+        let mut ambiguous = raw.clone();
+        ambiguous["folder"] = json!({"childCount":0});
+        assert!(!strict_delete_current(&parent, &file, &ambiguous));
+        let mut missing = raw;
+        missing["file"] = json!(null);
+        assert!(!strict_delete_current(&parent, &file, &missing));
+        assert!(strict_empty_children(&json!({"value": []})));
+        assert!(strict_empty_children(
+            &json!({"value": [], "@odata.nextLink": null})
+        ));
+        for unexpected in [
+            json!({}),
+            json!({"value": null}),
+            json!({"value": [{"id":"child"}]}),
+            json!({"value": [], "@odata.nextLink":"next"}),
+            json!({"value": [], "@odata.nextLink":""}),
+        ] {
+            assert!(!strict_empty_children(&unexpected));
+        }
+    }
+
+    #[tokio::test]
+    async fn mixed_delete_page_transport_and_stale_session_refuse_before_graph_read() {
+        let (parent, file) = listed_item();
+        let mut tab = session::TabChannel::new(false);
+        let session = session::Session::with_transport(
+            std::sync::Arc::new(MutationTab(tab.control.clone())),
+            session::SessionConfig {
+                native_http: false,
+                apps: &[session::App::Teams],
+                ..session::SessionConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let key = session.cache_key();
+        let graph = Graph::new(session.clone());
+        let stopped = AtomicBool::new(false);
+        assert!(matches!(
+            graph
+                .delete_library_item_guarded_once(key, &parent, &file, &stopped)
+                .await,
+            Err(Error::LibraryItemChanged)
+        ));
+        session.end_token_cooldowns();
+        assert!(
+            !graph
+                .delete_library_item_guarded_once(key, &parent, &file, &stopped)
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            tab.commands.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
     }
 
     struct MutationTab(session::TabControl);
