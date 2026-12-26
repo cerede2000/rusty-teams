@@ -1,0 +1,1 @@
+Actual synthetic demo Shared > In messages shows the local cached-message count, result completeness and local end, result page, Files and Links filters. The expanded >5000 window and page membership are separately exercised by exact GPUI test. No live SharePoint data.
