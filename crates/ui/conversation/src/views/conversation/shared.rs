@@ -200,7 +200,9 @@ impl SharedState {
     }
 
     fn owns_library_upload(&self, flag: &Arc<AtomicBool>) -> bool {
-        self.upload_batch.as_ref().is_some_and(|batch| Arc::ptr_eq(&batch.0, flag))
+        self.upload_batch
+            .as_ref()
+            .is_some_and(|batch| Arc::ptr_eq(&batch.0, flag))
     }
 
     fn owns_folder_archive(&self, flag: &Arc<AtomicBool>) -> bool {
@@ -2115,12 +2117,16 @@ impl ConversationView {
     }
 
     fn library_upload_context(&self, cx: &App) -> Option<LibraryUploadContext> {
-        if self.covered || !self.library_mutation_allowed(cx) || self.shared.pending_folder_archive.is_some() {
+        if self.covered
+            || !self.library_mutation_allowed(cx)
+            || self.shared.pending_folder_archive.is_some()
+        {
             return None;
         }
         let state = self.app.read(cx);
         let conversation = self.channel_id()?;
-        if !state.shown || state.mode.context != state::account_context::TeamsContext::Work
+        if !state.shown
+            || state.mode.context != state::account_context::TeamsContext::Work
             || !matches!(&state.selection, Some(Selection::Channel(id)) if id == &conversation)
         {
             return None;
@@ -2129,54 +2135,93 @@ impl ConversationView {
             (None, None)
         } else {
             let engine = state.engine.as_ref()?;
-            if !Arc::ptr_eq(engine.store(), &state.store) || engine.remote().session().is_revoked() {
+            if !Arc::ptr_eq(engine.store(), &state.store) || engine.remote().session().is_revoked()
+            {
                 return None;
             }
-            (Some(Arc::downgrade(engine)), Some(engine.remote().session().cache_key()))
+            (
+                Some(Arc::downgrade(engine)),
+                Some(engine.remote().session().cache_key()),
+            )
         };
         Some(LibraryUploadContext {
-            conversation, folder: self.shared.path.as_ref()?.current().clone(),
-            generation: self.shared.generation, org_epoch: state.org_visibility_epoch(),
-            demo: state.mode.demo, account: state.account.name().map(str::to_owned),
-            store: Arc::downgrade(&state.store), engine, session_key,
+            conversation,
+            folder: self.shared.path.as_ref()?.current().clone(),
+            generation: self.shared.generation,
+            org_epoch: state.org_visibility_epoch(),
+            demo: state.mode.demo,
+            account: state.account.name().map(str::to_owned),
+            store: Arc::downgrade(&state.store),
+            engine,
+            session_key,
         })
     }
 
     fn library_upload_context_current(&self, original: &LibraryUploadContext, cx: &App) -> bool {
         let state = self.app.read(cx);
-        !self.covered && state.shown && !state.mode.read_only
+        !self.covered
+            && state.shown
+            && !state.mode.read_only
             && state.mode.context == state::account_context::TeamsContext::Work
             && state.mode.demo == original.demo
             && state.account.name() == original.account.as_deref()
-            && original.store.upgrade().is_some_and(|store| Arc::ptr_eq(&store, &state.store))
+            && original
+                .store
+                .upgrade()
+                .is_some_and(|store| Arc::ptr_eq(&store, &state.store))
             && state.org_visibility_epoch() == original.org_epoch
-            && self.shared_active() && self.shared.scope == SharedScope::Library
+            && self.shared_active()
+            && self.shared.scope == SharedScope::Library
             && self.channel_id().as_deref() == Some(original.conversation.as_str())
             && matches!(&state.selection, Some(Selection::Channel(id)) if id == &original.conversation)
             && self.shared.generation == original.generation
-            && self.shared.path.as_ref().is_some_and(|path| path.current() == &original.folder)
+            && self
+                .shared
+                .path
+                .as_ref()
+                .is_some_and(|path| path.current() == &original.folder)
             && matches!(&self.shared.listing, Listing::Ready(_))
-            && self.shared.mutation_running.is_none() && self.shared.creations_running == 0
+            && self.shared.mutation_running.is_none()
+            && self.shared.creations_running == 0
             && self.shared.pending_folder_archive.is_none()
-            && if original.demo { state.engine.is_none() } else {
-                original.engine.as_ref().and_then(Weak::upgrade).zip(state.engine.as_ref())
-                    .is_some_and(|(old, current)| Arc::ptr_eq(&old, current)
-                        && Arc::ptr_eq(current.store(), &state.store)
-                        && Some(current.remote().session().cache_key()) == original.session_key
-                        && !current.remote().session().is_revoked())
+            && if original.demo {
+                state.engine.is_none()
+            } else {
+                original
+                    .engine
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .zip(state.engine.as_ref())
+                    .is_some_and(|(old, current)| {
+                        Arc::ptr_eq(&old, current)
+                            && Arc::ptr_eq(current.store(), &state.store)
+                            && Some(current.remote().session().cache_key()) == original.session_key
+                            && !current.remote().session().is_revoked()
+                    })
             }
     }
 
-    fn explicit_upload_current(&self, original: &LibraryUploadContext, flag: &Arc<AtomicBool>, cx: &App) -> bool {
-        self.shared.owns_library_upload(flag) && !flag.load(Ordering::Acquire)
+    fn explicit_upload_current(
+        &self,
+        original: &LibraryUploadContext,
+        flag: &Arc<AtomicBool>,
+        cx: &App,
+    ) -> bool {
+        self.shared.owns_library_upload(flag)
+            && !flag.load(Ordering::Acquire)
             && self.library_upload_context_current(original, cx)
     }
 
     fn pick_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(original) = self.library_upload_context(cx) else { return; };
+        let Some(original) = self.library_upload_context(cx) else {
+            return;
+        };
         let window_handle = window.window_handle();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true, directories: false, multiple: true, prompt: None,
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
@@ -2184,17 +2229,25 @@ impl ConversationView {
                     if this.library_upload_context_current(&original, cx) {
                         this.start_explicit_library_upload(paths, original, window_handle, cx);
                     } else {
-                        this.app.update(cx, |state, cx| state.raise_notice(tr("shared_tab.item_changed"), None, cx));
+                        this.app.update(cx, |state, cx| {
+                            state.raise_notice(tr("shared_tab.item_changed"), None, cx)
+                        });
                     }
-                }).ok();
+                })
+                .ok();
             }
-        }).detach();
+        })
+        .detach();
     }
 
     pub(super) fn upload_paths(
-        &mut self, paths: Vec<PathBuf>, window_handle: AnyWindowHandle, cx: &mut Context<Self>,
+        &mut self,
+        paths: Vec<PathBuf>,
+        window_handle: AnyWindowHandle,
+        cx: &mut Context<Self>,
     ) {
-        if self.shared.mutation_running.is_some() || self.shared.upload_batch.is_some()
+        if self.shared.mutation_running.is_some()
+            || self.shared.upload_batch.is_some()
             || self.shared.creations_running != 0
         {
             self.show_notice(&tr("shared_tab.change_running"), cx);
@@ -2204,22 +2257,31 @@ impl ConversationView {
             self.show_notice(&tr("conversation.notice.read_only_nothing_changed"), cx);
             return;
         }
-        let Some(original) = self.library_upload_context(cx) else { return; };
+        let Some(original) = self.library_upload_context(cx) else {
+            return;
+        };
         self.start_explicit_library_upload(paths, original, window_handle, cx);
     }
 
     fn start_explicit_library_upload(
-        &mut self, paths: Vec<PathBuf>, original: LibraryUploadContext,
-        window_handle: AnyWindowHandle, cx: &mut Context<Self>,
+        &mut self,
+        paths: Vec<PathBuf>,
+        original: LibraryUploadContext,
+        window_handle: AnyWindowHandle,
+        cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() || self.shared.uploads_running != 0 || self.shared.upload_batch.is_some()
+        if paths.is_empty()
+            || self.shared.uploads_running != 0
+            || self.shared.upload_batch.is_some()
             || !self.library_upload_context_current(&original, cx)
         {
             return;
         }
         let engine = original.engine.as_ref().and_then(Weak::upgrade);
         let flag = Arc::new(AtomicBool::new(false));
-        if !self.app.update(cx, |state, _| state.register_org_leave_cancellation(original.org_epoch, &flag)) {
+        if !self.app.update(cx, |state, _| {
+            state.register_org_leave_cancellation(original.org_epoch, &flag)
+        }) {
             return;
         }
         self.shared.uploads_running = paths.len();
@@ -2384,7 +2446,11 @@ fn confirm_upload_copy(
     cx: &mut App,
 ) {
     let title = tr_with("shared_tab.upload_conflict_title", &[("name", name)]);
-    let body = tr(if demo { "shared_tab.upload_conflict_demo_body" } else { "shared_tab.name_conflict" });
+    let body = tr(if demo {
+        "shared_tab.upload_conflict_demo_body"
+    } else {
+        "shared_tab.name_conflict"
+    });
     let outcome = Rc::new(RefCell::new(Some(sender)));
     window.open_alert_dialog(cx, move |alert, _, _| {
         let copy = outcome.clone();
@@ -3146,13 +3212,20 @@ mod tests {
             assert!(window.has_active_dialog(cx));
             view.update(cx, |view, _| view.shared.invalidate_library_generation());
             window.press("enter", cx);
-        }).unwrap();
+        })
+        .unwrap();
         cx.run_until_parked();
         cx.update(|cx| {
             let view = view.read(cx);
             let folder = view.shared.path.as_ref().unwrap().current();
             assert_eq!(view.shared.uploads_running, 0);
-            assert!(!view.demo_library.children(&folder.item_id).iter().any(|entry| entry.name == "Roadmap-Q4 1.pptx"));
+            assert!(
+                !view
+                    .demo_library
+                    .children(&folder.item_id)
+                    .iter()
+                    .any(|entry| entry.name == "Roadmap-Q4 1.pptx")
+            );
         });
 
         cx.update_window(handle, |_, _, cx| {
@@ -3164,7 +3237,8 @@ mod tests {
                 app.update(cx, |state, cx| state.set_shown(true, cx));
                 assert!(!view.library_upload_context_current(&old, cx));
             });
-        }).unwrap();
+        })
+        .unwrap();
 
         start(cx);
         cx.update_window(handle, |_, window, cx| {
@@ -3219,19 +3293,43 @@ mod tests {
         // tab or uploading against a tenant.
         struct NoUploadNetwork;
         impl session::Transport for NoUploadNetwork {
-            fn check(&self) -> session::BoxFuture<'_, session::Result<()>> { Box::pin(async { Ok(()) }) }
-            fn open(&self, _: session::App, _: bool) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> { panic!("no upload network") }
-            fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> { panic!("no upload network") }
-            fn diagnose(&self, _: &'static [session::App]) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> { panic!("no upload network") }
+            fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn open(
+                &self,
+                _: session::App,
+                _: bool,
+            ) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
+                panic!("no upload network")
+            }
+            fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> {
+                panic!("no upload network")
+            }
+            fn diagnose(
+                &self,
+                _: &'static [session::App],
+            ) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+                panic!("no upload network")
+            }
         }
-        let session = tokio::runtime::Builder::new_current_thread().build().unwrap()
-            .block_on(session::Session::with_transport(Arc::new(NoUploadNetwork), Default::default())).unwrap();
+        let session = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(session::Session::with_transport(
+                Arc::new(NoUploadNetwork),
+                Default::default(),
+            ))
+            .unwrap();
         cx.update_window(handle, |_, _, cx| {
             view.update(cx, |view, cx| {
                 let app = view.app.clone();
                 let original_store = app.read(cx).store.clone();
                 app.update(cx, |state, _| {
-                    let engine = teams_core::SyncEngine::new(graph::Graph::new(session.clone()), state.store.clone());
+                    let engine = teams_core::SyncEngine::new(
+                        graph::Graph::new(session.clone()),
+                        state.store.clone(),
+                    );
                     state.mode.demo = false;
                     state.engine = Some(Arc::new(engine));
                 });
@@ -3240,11 +3338,18 @@ mod tests {
                 session.end_token_cooldowns();
                 assert!(!view.library_upload_context_current(&old, cx));
                 let fresh = view.library_upload_context(cx).unwrap();
-                app.update(cx, |state, _| { state.store = Arc::new(Store::open_in_memory().unwrap()); });
+                app.update(cx, |state, _| {
+                    state.store = Arc::new(Store::open_in_memory().unwrap());
+                });
                 assert!(!view.library_upload_context_current(&fresh, cx));
-                app.update(cx, |state, _| { state.store = original_store; state.mode.demo = true; state.engine = None; });
+                app.update(cx, |state, _| {
+                    state.store = original_store;
+                    state.mode.demo = true;
+                    state.engine = None;
+                });
             });
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     #[test]
