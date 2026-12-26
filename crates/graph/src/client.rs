@@ -38,6 +38,17 @@ impl Graph {
         &self.session
     }
 
+    /// Reserve all Session families this multi-step attachment workflow may
+    /// use. Ordinary leases may nest; if either family refuses, the earlier
+    /// lease drops without waiting or performing any network operation.
+    pub fn begin_ordinary_file_workflow(&self) -> Result<Vec<session::OrdinaryFileLease>> {
+        let mut leases = vec![self.session.begin_ordinary_file_mutation()?];
+        if let Some(home) = &self.home_drive {
+            leases.push(home.begin_ordinary_file_mutation()?);
+        }
+        Ok(leases)
+    }
+
     /// The session that owns the file. A home-drive file with no home session is an error:
     /// falling back to the guest session would delete or share it in the wrong tenant.
     pub(crate) fn drive_session(&self, home: bool) -> Result<&Session> {
