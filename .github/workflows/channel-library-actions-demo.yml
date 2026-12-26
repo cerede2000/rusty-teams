@@ -150,7 +150,7 @@ jobs:
           check_rows() {
             local png="$1"
             shift
-            convert "$png" -crop 380x420+449+220 +repage -resize 400% -colorspace gray -threshold 50% -negate "$RUNNER_TEMP/library-name-column.png"
+            convert "$png" -crop 350x420+472+220 +repage -resize 400% -colorspace gray -threshold 50% -negate "$RUNNER_TEMP/library-name-column.png"
             tesseract "$RUNNER_TEMP/library-name-column.png" stdout --psm 6 > "$RUNNER_TEMP/library-name-column.txt" 2>/dev/null
             cat "$RUNNER_TEMP/library-name-column.txt"
             python3 - "$RUNNER_TEMP/library-name-column.txt" "$@" <<'PY'
