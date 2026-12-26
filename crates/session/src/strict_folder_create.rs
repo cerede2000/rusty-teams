@@ -968,6 +968,17 @@ impl FolderCreateOperation {
         if ancestor_ids.len() >= MAX_ANCESTORS || self.receipts.len() >= MAX_USED_IDS {
             return Err(StrictFolderCreateError::Limit);
         }
+        // A selected local root is created once. Every subsequent folder
+        // must descend from that exact verified root, never its sibling.
+        match self.receipts.first() {
+            Some(root) if ancestor_ids.first() != Some(&root.item) => {
+                return Err(StrictFolderCreateError::InvalidInput);
+            }
+            None if !ancestor_ids.is_empty() => {
+                return Err(StrictFolderCreateError::InvalidInput);
+            }
+            _ => {}
+        }
         for id in ancestor_ids {
             let receipt = self.receipts.iter().find(|receipt| &receipt.item == id)
                 .ok_or(StrictFolderCreateError::InvalidInput)?;
@@ -1162,6 +1173,27 @@ mod tests {
         assert_eq!(operation.prepare(&ancestors, "ＣＨＩＬＤ"), Err(StrictFolderCreateError::Conflict));
         assert_eq!(operation.phase, FolderCreatePhase::Terminal);
         assert!(operation.prepare(&[], "Unrelated").is_err());
+    }
+
+    #[test]
+    fn strict_folder_create_operation_refuses_second_root_and_parent_outside_selected_tree() {
+        let root = folder("original", "channel-parent", "Documents", "v1");
+        let start = || {
+            let mut operation = FolderCreateOperation::new(anchor()).unwrap();
+            operation.prepare(&[], "Upload").unwrap();
+            operation.begin_dispatch(&root, std::slice::from_ref(&root), &[], 404).unwrap();
+            let created = folder("created", "original", "Upload", "new1");
+            operation.finish(201, Some(&created), Some(&created), Some(&root),
+                std::slice::from_ref(&root), &[]).unwrap();
+            operation
+        };
+        let mut sibling = start();
+        assert_eq!(sibling.prepare(&[], "Sibling"), Err(StrictFolderCreateError::InvalidInput));
+        assert_eq!(sibling.phase, FolderCreatePhase::Terminal);
+        assert!(sibling.prepare(&["created".into()], "Child").is_err());
+        let mut outside = start();
+        assert_eq!(outside.prepare(&["original".into()], "Sibling"), Err(StrictFolderCreateError::InvalidInput));
+        assert_eq!(outside.phase, FolderCreatePhase::Terminal);
     }
 
     #[test]
