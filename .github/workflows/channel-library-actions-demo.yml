@@ -1,17 +1,17 @@
-name: Local folder ZIP validation
+name: Selected archive plan validation
 on:
   push:
-    branches: [ci/1127-folder-download-manifest]
+    branches: [ci/1127-selected-archive-plan]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-folder-download-manifest
+  group: library-selected-archive-plan
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: b5217ec045fe66fca4eb358d33fb37ecc3432293
+  SOURCE_SHA: 0561a4d63ff7a1b97e37bacc244b47e27e4ac25f
 jobs:
   demo:
     name: Linux folder ZIP validation
@@ -51,6 +51,9 @@ jobs:
           grep -E 'folder_manifest_never_returns_partial_or_stale_listing .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_manifest_revalidates_exact_ancestor_chain .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_manifest_revalidation_rejects_changes_and_stale_context .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'selected_archive_roots_are_explicit_and_independently_revalidated .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'selected_archive_roots_reject_duplicates_foreign_items_and_limits .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'selected_archive_budget_is_global_across_individually_valid_roots .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
       - name: Validate local archive and existing downloads
         run: |
           set -o pipefail
@@ -59,6 +62,9 @@ jobs:
           grep -E 'folder_zip_rejects_unsafe_names_aliases_and_missing_parents .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_short_long_read_error_or_cancel_never_publish .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_destination_replacement_is_rejected .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'selected_zip_preserves_independent_roots_and_no_clobber .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'selected_zip_rejects_unapproved_collision_missing_parent_and_aggregate_size .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'selected_zip_last_file_failure_never_publishes_any_archive .*ok' "$RUNNER_TEMP/folder-zip.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
