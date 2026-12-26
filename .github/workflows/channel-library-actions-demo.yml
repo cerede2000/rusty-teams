@@ -1,17 +1,17 @@
-name: Folder ZIP actual demo evidence
+name: Selected archive actual demo evidence
 on:
   push:
-    branches: [ci/1127-folder-download-screenshots]
+    branches: [ci/1127-selected-archive-demo]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-folder-download-demo
+  group: library-selected-archive-demo
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: ce5eb4f0e8e34fb5d26db1d17a984ab5553f1c81
+  SOURCE_SHA: 389816bd54ddfe1f4446fb06b000b83376d605d1
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -27,6 +27,7 @@ jobs:
           ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
       - uses: ./.github/actions/setup-linux
+        timeout-minutes: 12
         timeout-minutes: 12
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
@@ -186,38 +187,56 @@ jobs:
           fi
           locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Demo folder listing not visible"; exit 1; }
 
-          # The folder ZIP is a real synthetic demo archive, not a screenshot
-          # mock or a manually generated archive. Seed a competing local name.
+          # Real UI: select both direct folders and one direct file with
+          # their own checkboxes, not the header's files-only selection.
           mkdir -p "$TMPDIR/rusty-teams-demo"
-          printf '%s' 'existing-name-preserved' > "$TMPDIR/rusty-teams-demo/Specs.zip"
-          point="$(locate screenshots/demo-theme-folders.png "Specs" 420 210 850 780)"
-          read -r px py <<<"$point"
-          xdotool mousemove "$px" "$py" click 3
-          sleep 1
-          shot screenshots/demo-folder-zip-menu.png
-          click_label screenshots/demo-folder-zip-menu.png "Download folder ZIP" 300 130 1270 790
+          printf '%s' 'existing-name-preserved' > "$TMPDIR/rusty-teams-demo/Archive.zip"
+          select_row() {
+            local png="$1" label="$2" point px py
+            point="$(locate "$png" "$label" 420 210 850 780)"
+            read -r px py <<<"$point"
+            xdotool mousemove 421 "$py" click 1
+            sleep 2
+          }
+          select_row screenshots/demo-theme-folders.png "Meeting notes"
+          shot screenshots/demo-selected-archive-first-folder.png
+          select_row screenshots/demo-selected-archive-first-folder.png "Specs"
+          shot screenshots/demo-selected-archive-both-folders.png
+          select_row screenshots/demo-selected-archive-both-folders.png "Postmortem-Draft.docx"
+          shot screenshots/demo-selected-archive-selection.png
+          click_label screenshots/demo-selected-archive-selection.png "Download as ZIP" 400 125 1270 215
+          shot screenshots/demo-selected-archive-confirmation.png
+          locate screenshots/demo-selected-archive-confirmation.png "Meeting notes" 390 120 1270 790 >/dev/null
+          locate screenshots/demo-selected-archive-confirmation.png "Specs" 390 120 1270 790 >/dev/null
+          locate screenshots/demo-selected-archive-confirmation.png "Postmortem-Draft.docx" 390 120 1270 790 >/dev/null
+          test ! -e "$TMPDIR/rusty-teams-demo/Archive (1).zip"
+          click_label screenshots/demo-selected-archive-confirmation.png "Download ZIP" 390 650 1270 795
           for _ in $(seq 1 80); do
-            if [[ -s "$TMPDIR/rusty-teams-demo/Specs (1).zip" ]]; then break; fi
+            if [[ -s "$TMPDIR/rusty-teams-demo/Archive (1).zip" ]]; then break; fi
             sleep 0.25
           done
-          if [[ ! -s "$TMPDIR/rusty-teams-demo/Specs (1).zip" ]]; then
-            shot screenshots/demo-folder-zip-timeout.png
+          if [[ ! -s "$TMPDIR/rusty-teams-demo/Archive (1).zip" ]]; then
+            shot screenshots/demo-selected-archive-timeout.png
             find "$TMPDIR/rusty-teams-demo" -maxdepth 2 -type f -printf '%P %s bytes\n'
             tail -n 80 "$RUNNER_TEMP/folder-demo.log"
             echo "::error::Expected no-clobber archive was not written"
             exit 1
           fi
-          test "$(cat "$TMPDIR/rusty-teams-demo/Specs.zip")" = existing-name-preserved
+          test "$(cat "$TMPDIR/rusty-teams-demo/Archive.zip")" = existing-name-preserved
           test -z "$(find "$TMPDIR/rusty-teams-demo" -maxdepth 1 -name '*.part' -print)"
-          shot screenshots/demo-folder-zip-saved.png
-          python3 - "$TMPDIR/rusty-teams-demo/Specs (1).zip" <<'PY' > screenshots/ARCHIVE-CHECKS.txt
+          shot screenshots/demo-selected-archive-saved.png
+          python3 - "$TMPDIR/rusty-teams-demo/Archive (1).zip" <<'PY' > screenshots/ARCHIVE-CHECKS.txt
           import sys, zipfile
           expected = {
+              'Meeting notes/': 0,
+              'Meeting notes/Weekly-sync-notes.docx': 38900,
+              'Meeting notes/Retro-2026-10.pdf': 205000,
               'Specs/': 0,
               'Specs/2026/': 0,
               'Specs/2026/Settings-spec-v3.docx': 120500,
               'Specs/API-Design.pdf': 812000,
               'Specs/Data-model.xlsx': 64300,
+              'Postmortem-Draft.docx': 91400,
           }
           with zipfile.ZipFile(sys.argv[1]) as archive:
               actual = {entry.filename: entry.file_size for entry in archive.infolist()}
@@ -232,12 +251,12 @@ jobs:
                   print(f'{name} {size} bytes')
           print('CRC valid; no overwrite; verified archive saved by the demo UI.')
           PY
-          printf '%s\n' "Synthetic demo actual folder row menu Download folder (ZIP) used. Real application wrote Specs (1).zip with two nested folders, three expected files and exact sizes, CRC verified; existing Specs.zip preserved, no staging file left. No live SharePoint data used." > screenshots/UI-CHECKS.txt
+          printf '%s\n' "Authentic synthetic library: explicitly checked two folders and one file, clicked Download as ZIP, verified exact three roots visible, no new archive before confirmation, clicked Download ZIP. Application wrote one Archive (1).zip with three directory entries and six exact-sized synthetic files, CRC valid, pre-existing Archive.zip preserved, no staging file. No SharePoint tenant used." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: library-folder-download-demo
+          name: library-selected-archive-demo
           path: screenshots/
           if-no-files-found: warn
           retention-days: 7
