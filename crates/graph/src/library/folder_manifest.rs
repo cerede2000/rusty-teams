@@ -1,9 +1,12 @@
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use serde_json::Value;
-use session::{GRAPH, GraphContentError, GraphContentRead, Method, Scope};
+use session::{GRAPH, GraphContentError, GraphContentRead, Method, Scope, SessionEpochGuard};
 use tokio::time::{Instant, timeout_at};
 
 use super::DriveEntry;
@@ -185,10 +188,29 @@ impl FolderDownloadProgress {
     }
 }
 
-/// Single-use, sequential operation. Holds the immutable manifest, original
-/// Graph session and cancellation flag for its whole lifetime. No UI, filesystem
-/// or Remote caller presently enabled. Async failures and dropped futures poison
-/// the operation, so a failed read cannot be converted into a successful ZIP.
+/// A local publication receipt. It cannot keep the account or original
+/// operation alive. The caller still checks its org/window cancellation token
+/// and local destination identity immediately before publication.
+pub struct FolderPublicationGuard {
+    session: SessionEpochGuard,
+    deadline: Instant,
+    verified: Weak<AtomicBool>,
+}
+
+impl FolderPublicationGuard {
+    pub fn is_current(&self) -> bool {
+        Instant::now() < self.deadline
+            && self.session.is_current()
+            && self
+                .verified
+                .upgrade()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+}
+
+/// Single-use sequential operation with the immutable manifest, original
+/// Graph session and cancellation flag. Async failures or dropped futures
+/// poison it, so a failed read cannot be converted into a successful ZIP.
 pub struct FolderDownloadOperation<'a> {
     graph: &'a Graph,
     manifest: &'a LibraryFolderManifest,
@@ -198,9 +220,36 @@ pub struct FolderDownloadOperation<'a> {
     stream: Option<GraphContentRead>,
     poisoned: bool,
     finished: bool,
+    publication_verified: Arc<AtomicBool>,
 }
 
 impl FolderDownloadOperation<'_> {
+    /// Source currentness remains true through the successful final gate,
+    /// but becomes false on error, expiry, cancellation or session change.
+    pub fn is_current(&self) -> bool {
+        !self.poisoned
+            && Instant::now() < self.deadline
+            && !self.cancelled.load(Ordering::Acquire)
+            && !self.graph.session().is_revoked()
+            && self.graph.session().cache_key() == self.manifest.session_key
+    }
+
+    /// Only after successful final verification. The weak flag also ensures
+    /// a receipt stops being valid if the operation is dropped or poisoned.
+    pub fn publication_guard(&self) -> Option<FolderPublicationGuard> {
+        if !self.finished || !self.is_current() {
+            return None;
+        }
+        Some(FolderPublicationGuard {
+            session: self
+                .graph
+                .session()
+                .epoch_guard(self.manifest.session_key)?,
+            deadline: self.deadline,
+            verified: Arc::downgrade(&self.publication_verified),
+        })
+    }
+
     fn check_current(&self) -> DownloadResult<()> {
         if self.cancelled.load(Ordering::Acquire)
             || self.graph.session().is_revoked()
@@ -221,6 +270,7 @@ impl FolderDownloadOperation<'_> {
         let result = self.check_current();
         if result.is_err() {
             self.poisoned = true;
+            self.publication_verified.store(false, Ordering::Release);
             self.stream = None;
         }
         result
@@ -364,6 +414,7 @@ impl FolderDownloadOperation<'_> {
         self.poisoned = false;
         self.check()?;
         self.finished = true;
+        self.publication_verified.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -645,6 +696,7 @@ impl Graph {
             stream: None,
             poisoned: false,
             finished: false,
+            publication_verified: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -1035,6 +1087,7 @@ mod tests {
                 stream: None,
                 poisoned: false,
                 finished: false,
+                publication_verified: Arc::new(AtomicBool::new(false)),
             };
             let serve = async {
                 let mut cmd = tab.commands.recv().await.expect("final observation");
@@ -1074,10 +1127,19 @@ mod tests {
                     Ok(())
                 }
             );
+            let receipt = operation.publication_guard();
+            if changed {
+                assert!(receipt.is_none());
+            } else {
+                assert!(receipt.as_ref().unwrap().is_current());
+            }
             assert_eq!(
                 operation.verify_before_publish().await,
                 Err(FolderDownloadError::InvalidSequence)
             );
+            if let Some(receipt) = receipt {
+                assert!(!receipt.is_current());
+            }
             assert!(matches!(
                 tab.commands.try_recv(),
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty)

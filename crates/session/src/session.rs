@@ -119,6 +119,26 @@ impl SessionLifetime {
     }
 }
 
+/// Non-owning publication check for already verified local operations.
+/// No transport, account or access token is retained by this guard.
+pub struct SessionEpochGuard {
+    epoch: Weak<AtomicU64>,
+    revoked: Weak<AtomicBool>,
+    expected_epoch: u64,
+}
+
+impl SessionEpochGuard {
+    pub fn is_current(&self) -> bool {
+        self.epoch
+            .upgrade()
+            .is_some_and(|epoch| epoch.load(Ordering::Acquire) == self.expected_epoch)
+            && self
+                .revoked
+                .upgrade()
+                .is_some_and(|revoked| !revoked.load(Ordering::SeqCst))
+    }
+}
+
 #[derive(Clone)]
 pub struct Session {
     pub(crate) transport: Arc<dyn Transport>,
@@ -293,6 +313,20 @@ impl Session {
     /// and [`Session::in_tenant`], and bumped on [`Session::end_token_cooldowns`] / [`Session::close`].
     pub fn cache_key(&self) -> (u64, u64) {
         (self.cache_id, self.cache_epoch.load(Ordering::Acquire))
+    }
+
+    /// Observe the exact current session epoch without retaining the session
+    /// or its credentials. The caller must separately check its operation
+    /// deadline and user-visible context.
+    pub fn epoch_guard(&self, expected: (u64, u64)) -> Option<SessionEpochGuard> {
+        if self.cache_key() != expected || self.is_revoked() {
+            return None;
+        }
+        Some(SessionEpochGuard {
+            epoch: Arc::downgrade(&self.cache_epoch),
+            revoked: Arc::downgrade(&self.revoked),
+            expected_epoch: expected.1,
+        })
     }
 
     /// Ends with the last clone of this session, so a cache can drop what it holds for it.
@@ -1227,6 +1261,32 @@ mod tests {
         assert!(matches!(write(&before).await, Error::Cdp(_)));
         assert!(matches!(write(&after).await, Error::WriteInterrupted(_)));
         assert_eq!(stalled.expressions().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn folder_publication_epoch_guard_is_weak_and_revoked() {
+        let session =
+            Session::with_transport(ScriptedTab::answering(vec![]), SessionConfig::default())
+                .await
+                .unwrap();
+        let key = session.cache_key();
+        let guard = session.epoch_guard(key).unwrap();
+        assert!(guard.is_current());
+        let tenant = session.in_tenant("other");
+        assert!(tenant.epoch_guard(key).is_none());
+        session.end_token_cooldowns();
+        assert!(!guard.is_current());
+        let guard = session.epoch_guard(session.cache_key()).unwrap();
+        session.revoked.store(true, Ordering::SeqCst);
+        assert!(!guard.is_current());
+        assert!(session.epoch_guard(session.cache_key()).is_none());
+        let independent =
+            Session::with_transport(ScriptedTab::answering(vec![]), SessionConfig::default())
+                .await
+                .unwrap();
+        let guard = independent.epoch_guard(independent.cache_key()).unwrap();
+        drop(independent);
+        assert!(!guard.is_current());
     }
 
     #[tokio::test]
