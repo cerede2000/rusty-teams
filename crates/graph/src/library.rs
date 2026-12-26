@@ -628,6 +628,531 @@ mod tests {
         assert_eq!(entries[0].drive_id, "drive");
     }
 
+    async fn library_upload_fixture(
+        choice: crate::LibraryUploadChoice,
+        responses: Vec<(&str, String, u16, serde_json::Value)>,
+    ) -> Result<crate::UploadedFile> {
+        library_upload_fixture_with_bytes(choice, responses, b"abc").await
+    }
+
+    async fn library_upload_fixture_with_bytes(
+        choice: crate::LibraryUploadChoice,
+        responses: Vec<(&str, String, u16, serde_json::Value)>,
+        bytes: &[u8],
+    ) -> Result<crate::UploadedFile> {
+        let (parent, _) = listed_item();
+        let mut tab = session::TabChannel::new(false);
+        let session = session::Session::with_transport(
+            std::sync::Arc::new(MutationTab(tab.control.clone())),
+            session::SessionConfig {
+                native_http: false,
+                apps: &[session::App::Teams],
+                ..session::SessionConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let graph = Graph::new(session);
+        let serve = async {
+            let mut offset = 0;
+            let total = bytes.len() as u64;
+            for (method, url, status, body) in responses {
+                let mut command = tab
+                    .commands
+                    .recv()
+                    .await
+                    .expect("expected library upload request");
+                assert_eq!(command.method, "Runtime.evaluate");
+                let expression = command.params["expression"].as_str().unwrap();
+                let payload_offset = expression.rfind(")({").unwrap() + 2;
+                let payload: serde_json::Value =
+                    serde_json::from_str(&expression[payload_offset..expression.len() - 1])
+                        .unwrap();
+                let requests = payload["requests"].as_array().unwrap();
+                assert_eq!(requests.len(), 1);
+                let request = &requests[0];
+                assert_eq!(request["url"], url);
+                assert_eq!(request["method"], method);
+                assert_eq!(request["noRedirects"], true);
+                if method == "POST" {
+                    let body: serde_json::Value =
+                        serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
+                    assert_eq!(body["item"]["@microsoft.graph.conflictBehavior"], "fail");
+                }
+                if method == "DELETE" {
+                    assert_eq!(request["anonymous"], true);
+                }
+                if method == "PUT" {
+                    assert_eq!(request["anonymous"], true);
+                    let end = (offset + crate::files::UPLOAD_CHUNK_BYTES).min(total) - 1;
+                    assert_eq!(
+                        request["headers"]["Content-Range"],
+                        format!("bytes {offset}-{end}/{total}")
+                    );
+                    offset = end + 1;
+                }
+                assert!(command.begin_dispatch());
+                command.respond(Ok(json!({
+                    "result": {"value": {"results": [{"status": status, "body": body}]}}
+                })));
+            }
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(
+                graph.upload_library_file(&parent, "Report.docx", choice, bytes, &|_| {}),
+                serve
+            )
+        })
+        .await
+        .expect("scripted library upload did not finish");
+        assert!(matches!(
+            tab.commands.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        result
+    }
+
+    #[tokio::test]
+    async fn library_upload_conflict_exact_existing_name_never_creates_a_session() {
+        let result = library_upload_fixture(
+            crate::LibraryUploadChoice::Create,
+            vec![(
+                "GET",
+                urls::folder_item("drive", "parent", "Report.docx"),
+                200,
+                json!({"id":"existing","name":"Report.docx"}),
+            )],
+        )
+        .await;
+        assert!(matches!(result, Err(Error::LibraryNameConflict)));
+    }
+
+    #[tokio::test]
+    async fn library_upload_conflict_exact_name_never_silently_renames() {
+        let result = library_upload_fixture(
+            crate::LibraryUploadChoice::Create,
+            vec![
+                (
+                    "GET",
+                    urls::folder_item("drive", "parent", "Report.docx"),
+                    404,
+                    json!({}),
+                ),
+                (
+                    "POST",
+                    urls::folder_upload_session("drive", "parent", "Report.docx"),
+                    409,
+                    json!({"error":{"code":"nameAlreadyExists"}}),
+                ),
+            ],
+        )
+        .await;
+        assert!(matches!(result, Err(Error::LibraryNameConflict)));
+    }
+
+    #[tokio::test]
+    async fn library_upload_conflict_explicit_copy_starts_at_a_numbered_name() {
+        let result = library_upload_fixture(
+            crate::LibraryUploadChoice::UploadCopy,
+            vec![
+                (
+                    "GET",
+                    urls::folder_item("drive", "parent", "Report 1.docx"),
+                    200,
+                    json!({}),
+                ),
+                (
+                    "GET",
+                    urls::folder_item("drive", "parent", "Report 2.docx"),
+                    404,
+                    json!({}),
+                ),
+                (
+                    "POST",
+                    urls::folder_upload_session("drive", "parent", "Report 2.docx"),
+                    409,
+                    json!({"error":{"code":"nameAlreadyExists"}}),
+                ),
+            ],
+        )
+        .await;
+        assert!(matches!(result, Err(Error::LibraryNameConflict)));
+    }
+
+    #[tokio::test]
+    async fn library_upload_conflict_final_409_does_not_retry_the_final_fragment() {
+        let upload = "https://tenant.sharepoint.com/mock/upload-session?auth=synthetic".to_owned();
+        let result = library_upload_fixture(
+            crate::LibraryUploadChoice::Create,
+            vec![
+                (
+                    "GET",
+                    urls::folder_item("drive", "parent", "Report.docx"),
+                    404,
+                    json!({}),
+                ),
+                (
+                    "POST",
+                    urls::folder_upload_session("drive", "parent", "Report.docx"),
+                    200,
+                    json!({"uploadUrl": upload}),
+                ),
+                (
+                    "PUT",
+                    upload.clone(),
+                    409,
+                    json!({"error":{"code":"nameAlreadyExists"}}),
+                ),
+                ("DELETE", upload, 204, serde_json::Value::Null),
+            ],
+        )
+        .await;
+        assert!(matches!(result, Err(Error::LibraryNameConflict)));
+    }
+
+    fn successful_library_upload(name: &str) -> serde_json::Value {
+        json!({
+            "id": "new", "name": name, "file": {}, "size": 3,
+            "parentReference": { "driveId": "drive", "id": "parent" },
+            "eTag": "\"version\"", "webUrl": "https://tenant.sharepoint.com/site/report"
+        })
+    }
+
+    fn upload_responses(
+        name: &str,
+        status: u16,
+        body: serde_json::Value,
+    ) -> Vec<(&'static str, String, u16, serde_json::Value)> {
+        let upload = "https://tenant.sharepoint.com/mock/upload-session?auth=synthetic".to_owned();
+        vec![
+            (
+                "GET",
+                urls::folder_item("drive", "parent", name),
+                404,
+                json!({}),
+            ),
+            (
+                "POST",
+                urls::folder_upload_session("drive", "parent", name),
+                200,
+                json!({"uploadUrl": upload}),
+            ),
+            ("PUT", upload, status, body),
+        ]
+    }
+
+    #[tokio::test]
+    async fn library_upload_conflict_create_and_copy_confirm_new_file() {
+        for (choice, name) in [
+            (crate::LibraryUploadChoice::Create, "Report.docx"),
+            (crate::LibraryUploadChoice::UploadCopy, "Report 1.docx"),
+        ] {
+            let item = library_upload_fixture(
+                choice,
+                upload_responses(name, 201, successful_library_upload(name)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(item.name, name);
+            assert_eq!(item.item_id, "new");
+        }
+    }
+
+    #[tokio::test]
+    async fn library_upload_conflict_unconfirmed_completion_is_not_replayed_or_deleted() {
+        for (key, wrong) in [
+            ("name", json!("Other.docx")),
+            ("id", json!("parent")),
+            ("size", json!(4)),
+            ("file", json!(null)),
+            ("parentReference", json!({"driveId":"other","id":"parent"})),
+            ("parentReference", json!({"driveId":"drive","id":"other"})),
+        ] {
+            let mut item = successful_library_upload("Report.docx");
+            item[key] = wrong;
+            let result = library_upload_fixture(
+                crate::LibraryUploadChoice::Create,
+                upload_responses("Report.docx", 201, item),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(Error::LibraryUploadUnconfirmed)),
+                "{key}"
+            );
+        }
+        let result = library_upload_fixture(
+            crate::LibraryUploadChoice::Create,
+            upload_responses("Report.docx", 200, successful_library_upload("Report.docx")),
+        )
+        .await;
+        assert!(matches!(result, Err(Error::LibraryUploadUnconfirmed)));
+    }
+
+    #[tokio::test]
+    async fn library_upload_conflict_no_retry_on_throttle_or_uncertain_fragment() {
+        for status in [429, 503, 0, 307] {
+            let result = library_upload_fixture(
+                crate::LibraryUploadChoice::Create,
+                upload_responses("Report.docx", status, json!("network error")),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(Error::LibraryUploadUnconfirmed)),
+                "{status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn strict_library_upload_validates_each_fragment_and_never_replays() {
+        let chunk = crate::files::UPLOAD_CHUNK_BYTES;
+        let bytes = vec![b'x'; chunk as usize + 3];
+        let mut item = successful_library_upload("Report.docx");
+        item["size"] = json!(bytes.len());
+        let next = json!({"nextExpectedRanges": [format!("{chunk}-")]});
+        let make_responses = || upload_responses("Report.docx", 202, next.clone());
+        let upload = "https://tenant.sharepoint.com/mock/upload-session?auth=synthetic";
+
+        let mut responses = make_responses();
+        responses.push(("PUT", upload.into(), 201, item.clone()));
+        let result = library_upload_fixture_with_bytes(
+            crate::LibraryUploadChoice::Create,
+            responses,
+            &bytes,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.item_id, "new");
+
+        let mut responses = make_responses();
+        responses.push((
+            "PUT",
+            upload.into(),
+            409,
+            json!({"error":{"code":"nameAlreadyExists"}}),
+        ));
+        responses.push(("DELETE", upload.into(), 204, serde_json::Value::Null));
+        assert!(matches!(
+            library_upload_fixture_with_bytes(
+                crate::LibraryUploadChoice::Create,
+                responses,
+                &bytes
+            )
+            .await,
+            Err(Error::LibraryNameConflict)
+        ));
+
+        for (status, body) in [
+            (202, json!({"nextExpectedRanges":["0-"]})),
+            (201, item.clone()),
+        ] {
+            let responses = upload_responses("Report.docx", status, body);
+            assert!(matches!(
+                library_upload_fixture_with_bytes(
+                    crate::LibraryUploadChoice::Create,
+                    responses,
+                    &bytes
+                )
+                .await,
+                Err(Error::LibraryUploadUnconfirmed)
+            ));
+        }
+
+        let mut responses = make_responses();
+        responses.push(("PUT", upload.into(), 503, json!("network error")));
+        assert!(matches!(
+            library_upload_fixture_with_bytes(
+                crate::LibraryUploadChoice::Create,
+                responses,
+                &bytes
+            )
+            .await,
+            Err(Error::LibraryUploadUnconfirmed)
+        ));
+    }
+
+    async fn cancellation_fixture(after_acknowledgement: bool) {
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        let (parent, _) = listed_item();
+        let mut tab = session::TabChannel::new(false);
+        let session = session::Session::with_transport(
+            std::sync::Arc::new(MutationTab(tab.control.clone())),
+            session::SessionConfig {
+                native_http: false,
+                apps: &[session::App::Teams],
+                ..session::SessionConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let graph = Graph::new(session);
+        let chunk = crate::files::UPLOAD_CHUNK_BYTES;
+        let bytes = vec![b'x'; chunk as usize + 3];
+        let upload = "https://tenant.sharepoint.com/mock/upload-session?auth=synthetic";
+        let ack = tokio::sync::Notify::new();
+        let progress = Mutex::new(Vec::new());
+        let report = |value| {
+            progress.lock().unwrap().push(value);
+            if value > 0 && value < 100 {
+                ack.notify_one();
+            }
+        };
+        let mut operation = Box::pin(graph.upload_library_file(
+            &parent,
+            "Report.docx",
+            crate::LibraryUploadChoice::Create,
+            &bytes,
+            &report,
+        ));
+        let take_request = |command: &session::TabCommand| {
+            assert_eq!(command.method, "Runtime.evaluate");
+            let expression = command.params["expression"].as_str().unwrap();
+            let offset = expression.rfind(")({").unwrap() + 2;
+            let payload: serde_json::Value =
+                serde_json::from_str(&expression[offset..expression.len() - 1]).unwrap();
+            let requests = payload["requests"].as_array().unwrap();
+            assert_eq!(requests.len(), 1);
+            requests[0].clone()
+        };
+
+        for (method, url, status, body) in [
+            (
+                "GET",
+                urls::folder_item("drive", "parent", "Report.docx"),
+                404,
+                json!({}),
+            ),
+            (
+                "POST",
+                urls::folder_upload_session("drive", "parent", "Report.docx"),
+                200,
+                json!({"uploadUrl": upload}),
+            ),
+        ] {
+            let mut command = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::select! {
+                    command = tab.commands.recv() => command.unwrap(),
+                    result = &mut operation => panic!("upload completed too early: {result:?}"),
+                }
+            })
+            .await
+            .unwrap();
+            let request = take_request(&command);
+            assert_eq!(request["method"], method);
+            assert_eq!(request["url"], url);
+            assert!(command.begin_dispatch());
+            command.respond(Ok(json!({
+                "result": {"value": {"results": [{"status": status, "body": body}]}}
+            })));
+        }
+
+        let mut first_put = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                command = tab.commands.recv() => command.unwrap(),
+                result = &mut operation => panic!("upload completed before PUT: {result:?}"),
+            }
+        })
+        .await
+        .unwrap();
+        let put = take_request(&first_put);
+        assert_eq!(put["method"], "PUT");
+        assert_eq!(put["url"], upload);
+        assert_eq!(put["anonymous"], true);
+        assert_eq!(put["noRedirects"], true);
+        assert_eq!(
+            put["headers"]["Content-Range"],
+            format!("bytes 0-{}/{total}", chunk - 1, total = bytes.len())
+        );
+        assert!(first_put.begin_dispatch());
+
+        if after_acknowledgement {
+            first_put.respond(Ok(json!({"result":{"value":{"results":[{
+                "status":202, "body":{"nextExpectedRanges":[format!("{chunk}-")]}
+            }]}}})));
+            tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::select! {
+                    biased;
+                    _ = ack.notified() => {}
+                    result = &mut operation => panic!("upload completed before cancellation: {result:?}"),
+                    next = tab.commands.recv() => panic!("unexpected next command before checkpoint: {}", next.unwrap().method),
+                }
+            }).await.unwrap();
+            drop(operation);
+            let mut cleanup = tokio::time::timeout(Duration::from_secs(10), tab.commands.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let request = take_request(&cleanup);
+            assert_eq!(request["method"], "DELETE");
+            assert_eq!(request["url"], upload);
+            assert_eq!(request["anonymous"], true);
+            assert_eq!(request["noRedirects"], true);
+            assert!(cleanup.begin_dispatch());
+            cleanup.respond(Ok(
+                json!({"result":{"value":{"results":[{"status":204,"body":null}]}}}),
+            ));
+        } else {
+            // The caller lost an in-flight PUT. A late server reply must not cause
+            // cleanup, a probe, fragment replay, or any item mutation.
+            drop(operation);
+            first_put.respond(Ok(json!({"result":{"value":{"results":[{
+                "status":202,"body":{"nextExpectedRanges":[format!("{chunk}-")]}
+            }]}}})));
+        }
+        assert!(!progress.lock().unwrap().contains(&100));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(250), tab.commands.recv())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn strict_library_upload_cancelled_in_flight_never_cleans_or_replays() {
+        cancellation_fixture(false).await;
+    }
+
+    #[tokio::test]
+    async fn strict_library_upload_cancelled_after_ack_cleans_only_the_session() {
+        cancellation_fixture(true).await;
+    }
+
+    #[tokio::test]
+    async fn library_upload_conflict_rejects_untrusted_signed_url_before_sending_bytes() {
+        for upload in [
+            "https://example.invalid/session?secret=synthetic",
+            "https://tenant.sharepoint.com.example.invalid/session",
+            "http://tenant.sharepoint.com/session",
+            "https://user@tenant.sharepoint.com/session",
+            "https://tenant.sharepoint.com:8443/session",
+            "https://tenant.sharepoint.com/session#fragment",
+        ] {
+            let result = library_upload_fixture(
+                crate::LibraryUploadChoice::Create,
+                vec![
+                    (
+                        "GET",
+                        urls::folder_item("drive", "parent", "Report.docx"),
+                        404,
+                        json!({}),
+                    ),
+                    (
+                        "POST",
+                        urls::folder_upload_session("drive", "parent", "Report.docx"),
+                        200,
+                        json!({"uploadUrl": upload}),
+                    ),
+                ],
+            )
+            .await;
+            assert!(
+                matches!(result, Err(Error::Upload(ref message)) if message == "untrusted library upload session")
+            );
+        }
+    }
+
     async fn mutation_fixture(
         name: Option<&str>,
         current_version: &str,
