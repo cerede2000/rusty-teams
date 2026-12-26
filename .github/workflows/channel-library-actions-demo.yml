@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: c4daa26c352c4302c4b86547e2d1597c9832a6d4
+  SOURCE_SHA: 2ba3d44601cb4b7a74f1847a94076933d256085d
 jobs:
   demo:
     name: Native Session folder creation validation
