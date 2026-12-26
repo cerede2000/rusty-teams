@@ -1,4 +1,4 @@
-name: Final-gated folder archive validation
+name: Verified bounded folder ZIP bridge validation
 on:
   push:
     branches: [ci/1127-folder-download-gated-zip]
@@ -11,10 +11,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 7b496d3dfa8d434b84a0b0d805c14eb52e1be705
+  SOURCE_SHA: 1ba411c2af266d735a4299ebdff0704178634f34
 jobs:
   demo:
-    name: Linux gated folder ZIP validation
+    name: Linux verified ZIP bridge validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs
       - name: Validate manifest and full libraries
         run: |
           set -o pipefail
@@ -74,6 +74,12 @@ jobs:
           grep -E 'folder_zip_requires_final_gate_even_for_empty_folder .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_final_gate_cancellation_and_late_target_appearance .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_late_directory_swap_and_bounded_names_fail_closed .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_rechecks_publication_context_at_claim .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_bridge_exact_bytes_multiple_frames_and_final_gate .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_bridge_verified_empty_folder_and_zero_file .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_bridge_rejects_exact_bytes_without_verified_eof_or_final_gate .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_bridge_deadline_and_cancellation_wake_blocking_reader .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_bridge_channel_close_is_not_eof .*ok' "$RUNNER_TEMP/folder-zip.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
