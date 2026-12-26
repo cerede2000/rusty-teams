@@ -198,6 +198,20 @@ fn origin(web: &str) -> Result<String> {
     Ok(host.into())
 }
 
+/// Exact managed site route, only for the conservative upload endpoint
+/// profile. The root-site and arbitrary managed paths are not guessed.
+fn upload_site_path(web: &str) -> Option<String> {
+    origin(web).ok()?;
+    let parsed = library_sharepoint_url(web)?;
+    let mut parts = parsed.path().trim_start_matches('/').split('/');
+    let collection = parts.next()?;
+    let name = parts.next()?;
+    if !matches!(collection, "sites" | "teams") || decode_web_segment(name).is_none() {
+        return None;
+    }
+    Some(format!("/{collection}/{name}"))
+}
+
 fn valid_origin_host(host: &str) -> bool {
     host.bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
@@ -285,6 +299,7 @@ pub struct OriginalFolderRequest {
     channel: String,
     folders: Vec<OriginalFolderIdentity>,
     origin_host: String,
+    upload_site: Option<String>,
     excluded: HashSet<String>,
 }
 impl OriginalFolderRequest {
@@ -323,6 +338,7 @@ impl OriginalFolderRequest {
             channel: channel.into(),
             folders: expected.to_vec(),
             origin_host,
+            upload_site: upload_site_path(original_root_web_url),
             excluded,
         })
     }
@@ -960,6 +976,7 @@ fn verify_creation(
 /// mixed-plan refusal. The selected root must already have been verified.
 struct StrictFileCreateTarget {
     parent: StrictFolderCreateTarget,
+    site: String,
     size: u64,
 }
 
@@ -971,8 +988,10 @@ impl StrictFileCreateTarget {
         if ancestors.is_empty() || size == 0 || size > MAX_PLANNED_FILE_BYTES {
             return Err(StrictFolderCreateError::InvalidInput);
         }
+        let site = anchor.original.request.upload_site.clone().ok_or(StrictFolderCreateError::Unsupported)?;
         Ok(Self {
             parent: StrictFolderCreateTarget::new(anchor, ancestors, used_ids, name)?,
+            site,
             size,
         })
     }
@@ -990,6 +1009,16 @@ impl StrictFileCreateTarget {
 
     fn content_range(&self) -> String {
         format!("bytes 0-{}/{}", self.size - 1, self.size)
+    }
+
+    fn verify_ancestry(&self, channel: &Value, original: &[Value], ancestors: &[Value]) -> Result<()> {
+        verify_ancestry(&self.parent, channel, original, ancestors, OriginalRevision::Later)?;
+        if std::iter::once(channel).chain(original).chain(ancestors).any(|raw| {
+            raw.get("webUrl").and_then(Value::as_str).and_then(upload_site_path).as_deref() != Some(&self.site)
+        }) {
+            return Err(StrictFolderCreateError::Changed);
+        }
+        Ok(())
     }
 }
 
@@ -1033,11 +1062,35 @@ impl StrictSignedUploadUrl {
             return Err(invalid());
         }
         let Some((site, api)) = url.path().split_once("/_api/v2.0/") else { return Err(invalid()); };
-        if !(site.is_empty() || ["/sites/", "/teams/"].into_iter().any(|prefix| {
-            site.strip_prefix(prefix).is_some_and(|name| !name.is_empty() && !name.contains('/'))
-        })) || !api.starts_with("drives/") || !api.ends_with("/uploadSession") {
+        let parts: Vec<_> = api.split('/').collect();
+        if site != target.site || parts.len() != 5 || parts[0] != "drives" || parts[2] != "items"
+            || parts[4] != "uploadSession"
+            || decode_web_segment(parts[1]).as_deref() != Some(&target.parent.anchor.drive)
+            || decode_web_segment(parts[3]).as_deref() != Some(target.parent.current_parent())
+        {
             return Err(invalid());
         }
+        // Stronger than the unproven service contract: require exactly one
+        // literal overwrite=false, and refuse alternate/duplicate explicit
+        // conflict flags or query separator ambiguity. Never rewrite a
+        // signed URL. Other signed values remain opaque.
+        let query = url.query().ok_or_else(invalid)?;
+        if query.contains(';') { return Err(invalid()); }
+        let mut overwrite = false;
+        let mut conflict = false;
+        for (key, value) in url.query_pairs() {
+            if key.contains(['&', '=', ';']) || key.trim() != key { return Err(invalid()); }
+            if key.eq_ignore_ascii_case("overwrite") {
+                if overwrite || key != "overwrite" || value != "false" { return Err(invalid()); }
+                overwrite = true;
+            } else if key.eq_ignore_ascii_case("@microsoft.graph.conflictBehavior")
+                || key.eq_ignore_ascii_case("conflictBehavior")
+            {
+                if conflict || key != "@microsoft.graph.conflictBehavior" || value != "fail" { return Err(invalid()); }
+                conflict = true;
+            }
+        }
+        if !overwrite { return Err(invalid()); }
         Ok(Self(url))
     }
 }
@@ -1077,6 +1130,7 @@ fn verify_file_creation(target: &StrictFileCreateTarget, post: &Value, fresh: &V
             || raw.pointer("/parentReference/driveId").and_then(Value::as_str) != Some(&target.parent.anchor.drive)
             || raw.pointer("/parentReference/id").and_then(Value::as_str) != Some(target.parent.current_parent())
             || raw.get("webUrl").and_then(Value::as_str).and_then(|web| origin(web).ok()).as_deref() != Some(&target.parent.anchor.origin_host)
+            || raw.get("webUrl").and_then(Value::as_str).and_then(upload_site_path).as_deref() != Some(&target.site)
         {
             return Err(invalid());
         }
@@ -1124,7 +1178,7 @@ impl StrictFileCreateAttempt {
 
     fn begin_session(&mut self, channel: &Value, original: &[Value], ancestors: &[Value], named_status: u16) -> Result<(String, Value)> {
         if self.phase != FileCreatePhase::Ready { return Err(self.stop()); }
-        if let Err(error) = verify_ancestry(&self.target.parent, channel, original, ancestors, OriginalRevision::Later)
+        if let Err(error) = self.target.verify_ancestry(channel, original, ancestors)
             .and_then(|_| admit_absent_name(named_status))
         {
             self.terminal = Some(error);
@@ -1151,7 +1205,7 @@ impl StrictFileCreateAttempt {
 
     fn begin_put(&mut self, size: usize, channel: &Value, original: &[Value], ancestors: &[Value]) -> Result<(StrictSignedUploadUrl, String)> {
         if self.phase != FileCreatePhase::SessionReady || size as u64 != self.target.size
-            || verify_ancestry(&self.target.parent, channel, original, ancestors, OriginalRevision::Later).is_err()
+            || self.target.verify_ancestry(channel, original, ancestors).is_err()
         {
             return Err(self.stop());
         }
@@ -1169,7 +1223,7 @@ impl StrictFileCreateAttempt {
             return Err(self.stop());
         }
         let result = verify_file_creation(&self.target, post, fresh).and_then(|receipt| {
-            verify_ancestry(&self.target.parent, channel, original, ancestors, OriginalRevision::Later)
+            self.target.verify_ancestry(channel, original, ancestors)
                 .map_err(|_| StrictFolderCreateError::Unconfirmed)?;
             Ok(receipt)
         });
@@ -2090,6 +2144,15 @@ mod tests {
             "https://contoso.sharepoint.com/_api/v2.0/drives/d/items/i/content?x=1",
             "https://contoso.sharepoint.com/_layouts/15/download.aspx?x=1",
             "http://contoso.sharepoint.com/_api/v2.0/drives/d/items/i/uploadSession?x=1",
+            "https://contoso.sharepoint.com/sites/other/_api/v2.0/drives/b!drive/items/created/uploadSession?overwrite=false",
+            "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/other/items/created/uploadSession?overwrite=false",
+            "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/other/uploadSession?overwrite=false",
+            "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/extra/uploadSession?overwrite=false",
+            "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/uploadSession?overwrite=true",
+            "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/uploadSession?overwrite=false&OVERWRITE=true",
+            "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/uploadSession?overwrite=false&overwrite=false",
+            "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/uploadSession?overwrite=false&@microsoft.graph.conflictBehavior=replace",
+            "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/uploadSession?overwrite=false;overwrite=true",
         ] {
             assert!(StrictSignedUploadUrl::from_session(&target, &json!({"uploadUrl":bad})).is_err(), "unexpected URL shape admitted");
         }
@@ -2147,13 +2210,14 @@ mod tests {
         let mut attempt = StrictFileCreateAttempt::new(target);
         assert!(matches!(attempt.begin_session(&root, std::slice::from_ref(&root), std::slice::from_ref(&selected), 200), Err(StrictFolderCreateError::Conflict)));
         assert!(attempt.begin_session(&root, std::slice::from_ref(&root), std::slice::from_ref(&selected), 404).is_err());
-        for (size, changed) in [(2, false), (3, true)] {
+        for (size, changed) in [(2, 0), (3, 1), (3, 2)] {
             let (target, root, selected) = file_protocol_fixture();
             let mut attempt = StrictFileCreateAttempt::new(target);
             attempt.begin_session(&root, std::slice::from_ref(&root), std::slice::from_ref(&selected), 404).unwrap();
             attempt.observe_session(200, &file_session_value()).unwrap();
             let mut crumb = selected.clone();
-            if changed { crumb["parentReference"]["id"] = json!("moved"); }
+            if changed == 1 { crumb["parentReference"]["id"] = json!("moved"); }
+            if changed == 2 { crumb["webUrl"] = json!("https://contoso.sharepoint.com/sites/other/Upload"); }
             assert!(matches!(attempt.begin_put(size, &root, std::slice::from_ref(&root), std::slice::from_ref(&crumb)), Err(StrictFolderCreateError::Unconfirmed)));
             assert!(attempt.signed.is_none());
             assert!(attempt.begin_put(3, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)).is_err());
