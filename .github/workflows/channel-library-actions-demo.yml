@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: b2f35b8ac8fe6a94cffe5fe281b711889e50000b
+  SOURCE_SHA: 7a54bab0dba635e8e7de54ff7e26bf391286ebcc
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -198,7 +198,10 @@ jobs:
           locate screenshots/demo-access-overview.png "Alex Demo" 390 120 1270 790
           locate screenshots/demo-access-overview.png "Project Demo Team" 390 120 1270 790
           locate screenshots/demo-access-overview.png "Organization" 390 120 1270 790
-          printf '%s\n' "Actual demo file row menu Access overview opened. Visible synthetic person/group and organization link verified by OCR. No live SharePoint data used." > screenshots/UI-CHECKS.txt
+          click_label screenshots/demo-access-overview.png "Close" 1150 120 1270 250
+          shot screenshots/demo-access-closed.png
+          locate screenshots/demo-access-closed.png "Screenshots.zip" 420 210 850 780
+          printf '%s\n' "Actual demo file row menu Access overview opened and closed. Visible synthetic person/group and organization link verified by OCR. No live SharePoint data used." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
