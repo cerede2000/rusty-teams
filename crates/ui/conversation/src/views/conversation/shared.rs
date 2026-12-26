@@ -1792,11 +1792,10 @@ impl ConversationView {
         match outcome {
             Ok((root, entries)) => {
                 if let Some(root) = root {
-                    self.shared.path = Some(LibraryPath::new(Crumb {
-                        name: root.name.clone(),
-                        folder: root.folder(),
-                        web_url: root.web_url,
-                    }));
+                    // Only the actual channel filesFolder result can seed the
+                    // direct navigation prefix. It is not a write authorization;
+                    // a future preflight must bind engine/session and generation.
+                    self.shared.path = Some(LibraryPath::from_channel_root(&root));
                 }
                 self.shared.listing = Listing::Ready(sorted_entries(entries));
                 self.shared.listed_at = Some(Instant::now());
