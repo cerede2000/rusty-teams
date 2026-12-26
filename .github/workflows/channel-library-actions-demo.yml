@@ -1,20 +1,20 @@
-name: Bounded Graph folder operation validation
+name: Final-gated folder archive validation
 on:
   push:
-    branches: [ci/1127-folder-download-manifest]
+    branches: [ci/1127-folder-download-gated-zip]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-folder-download-manifest
+  group: library-folder-download-gated-zip
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: d2dc77a06ebab966a0609bc31c3122f34cf73bb8
+  SOURCE_SHA: 7b496d3dfa8d434b84a0b0d805c14eb52e1be705
 jobs:
   demo:
-    name: Linux folder operation validation
+    name: Linux gated folder ZIP validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -70,6 +70,10 @@ jobs:
           grep -E 'folder_zip_rejects_unsafe_names_aliases_and_missing_parents .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_short_long_read_error_or_cancel_never_publish .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_destination_replacement_is_rejected .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_mid_read_failure_never_reaches_gate .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_requires_final_gate_even_for_empty_folder .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_final_gate_cancellation_and_late_target_appearance .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_late_directory_swap_and_bounded_names_fail_closed .*ok' "$RUNNER_TEMP/folder-zip.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
