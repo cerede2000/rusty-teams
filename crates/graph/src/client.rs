@@ -41,11 +41,14 @@ impl Graph {
     /// Non-owning epoch evidence for the actual home file session.
     /// No session, transport or credential is exposed by this observation.
     pub fn home_attachment_epoch(&self) -> Result<Option<session::SessionEpochGuard>> {
-        self.home_drive.as_ref().map(|home| {
-            home.epoch_guard(home.cache_key()).ok_or_else(|| Error::Upload(
-                "the home file session is no longer current".into(),
-            ))
-        }).transpose()
+        self.home_drive
+            .as_ref()
+            .map(|home| {
+                home.epoch_guard(home.cache_key()).ok_or_else(|| {
+                    Error::Upload("the home file session is no longer current".into())
+                })
+            })
+            .transpose()
     }
 
     /// Reserve all Session families this multi-step attachment workflow may
