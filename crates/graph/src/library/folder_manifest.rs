@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
-use session::{GRAPH, Method, Scope};
+use session::{GRAPH, GraphContentError, GraphContentRead, Method, Scope};
 use tokio::time::{Instant, timeout_at};
 
 use super::DriveEntry;
@@ -20,6 +20,8 @@ const MAX_DEPTH: usize = 16;
 const MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 const MAX_LINK_BYTES: usize = 8192;
 const DEADLINE: Duration = Duration::from_secs(60);
+const OPERATION_DEADLINE: Duration = Duration::from_secs(15 * 60);
+const MAX_OPERATION_READS: usize = 2_500;
 const SELECT: &str =
     "id,name,size,folder,file,package,remoteItem,root,deleted,parentReference,eTag";
 
@@ -109,6 +111,262 @@ pub enum LibraryManifestError {
 }
 
 type Result<T> = std::result::Result<T, LibraryManifestError>;
+
+/// An archive must not publish until this operation has verified every file
+/// and re-observed all entries. No path, URL, token or response body in errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderDownloadError {
+    Manifest(LibraryManifestError),
+    Content(GraphContentError),
+    Stopped,
+    Limit,
+    InvalidSequence,
+}
+
+type DownloadResult<T> = std::result::Result<T, FolderDownloadError>;
+
+/// Count in advance: each ordinary file needs two complete root-to-leaf
+/// observations and one body request, then every manifest entry one final
+/// observation. Bound expensive nested manifests before opening a stream.
+fn operation_request_budget(manifest: &LibraryFolderManifest) -> DownloadResult<usize> {
+    let mut budget = manifest.entries.len();
+    for entry in &manifest.entries {
+        if matches!(entry.kind, LibraryManifestKind::File { .. }) {
+            let chain = manifest
+                .chain(&entry.id)
+                .map_err(FolderDownloadError::Manifest)?;
+            budget = budget
+                .checked_add(2 * chain.len() + 1)
+                .filter(|n| *n <= MAX_OPERATION_READS)
+                .ok_or(FolderDownloadError::Limit)?;
+        }
+    }
+    Ok(budget)
+}
+
+struct FolderDownloadProgress {
+    files: HashSet<String>,
+    active: Option<String>,
+    done: HashSet<String>,
+}
+
+impl FolderDownloadProgress {
+    fn new(manifest: &LibraryFolderManifest) -> Self {
+        Self {
+            files: manifest
+                .entries
+                .iter()
+                .filter(|e| matches!(e.kind, LibraryManifestKind::File { .. }))
+                .map(|e| e.id.clone())
+                .collect(),
+            active: None,
+            done: HashSet::new(),
+        }
+    }
+
+    fn begin(&mut self, id: &str) -> DownloadResult<()> {
+        if self.active.is_some() || !self.files.contains(id) || self.done.contains(id) {
+            return Err(FolderDownloadError::InvalidSequence);
+        }
+        self.active = Some(id.to_owned());
+        Ok(())
+    }
+
+    fn complete(&mut self, id: &str) -> DownloadResult<()> {
+        if self.active.as_deref() != Some(id) || !self.done.insert(id.to_owned()) {
+            return Err(FolderDownloadError::InvalidSequence);
+        }
+        self.active = None;
+        Ok(())
+    }
+
+    fn complete_all(&self) -> bool {
+        self.active.is_none() && self.done == self.files
+    }
+}
+
+/// Single-use, sequential operation. Holds the immutable manifest, original
+/// Graph session and cancellation flag for its whole lifetime. No UI, filesystem
+/// or Remote caller presently enabled. Async failures and dropped futures poison
+/// the operation, so a failed read cannot be converted into a successful ZIP.
+pub struct FolderDownloadOperation<'a> {
+    graph: &'a Graph,
+    manifest: &'a LibraryFolderManifest,
+    cancelled: &'a AtomicBool,
+    deadline: Instant,
+    progress: FolderDownloadProgress,
+    stream: Option<GraphContentRead>,
+    poisoned: bool,
+    finished: bool,
+}
+
+impl FolderDownloadOperation<'_> {
+    fn check_current(&self) -> DownloadResult<()> {
+        if self.cancelled.load(Ordering::Acquire)
+            || self.graph.session().is_revoked()
+            || self.graph.session().cache_key() != self.manifest.session_key
+        {
+            return Err(FolderDownloadError::Stopped);
+        }
+        if self.poisoned || self.finished {
+            return Err(FolderDownloadError::InvalidSequence);
+        }
+        if Instant::now() >= self.deadline {
+            return Err(FolderDownloadError::Limit);
+        }
+        Ok(())
+    }
+
+    fn check(&mut self) -> DownloadResult<()> {
+        let result = self.check_current();
+        if result.is_err() {
+            self.poisoned = true;
+            self.stream = None;
+        }
+        result
+    }
+
+    async fn observe_chain(&mut self, id: &str) -> DownloadResult<()> {
+        let result = timeout_at(
+            self.deadline,
+            self.graph
+                .revalidate_folder_download_entry(self.manifest, id, self.cancelled),
+        )
+        .await
+        .map_err(|_| FolderDownloadError::Limit)?
+        .map_err(FolderDownloadError::Manifest)?;
+        if !result {
+            return Err(FolderDownloadError::Stopped);
+        }
+        Ok(())
+    }
+
+    /// One pre-observed manifest file, once; no folder or arbitrary URL can
+    /// be passed. A legacy redirect is an explicit unsupported outcome.
+    pub async fn open_file(&mut self, id: &str) -> DownloadResult<()> {
+        self.check()?;
+        self.poisoned = true;
+        self.progress.begin(id)?;
+        let item = self
+            .manifest
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or(FolderDownloadError::InvalidSequence)?;
+        let LibraryManifestKind::File { size } = item.kind else {
+            return Err(FolderDownloadError::InvalidSequence);
+        };
+        self.observe_chain(id).await?;
+        let read = timeout_at(
+            self.deadline,
+            self.graph.session().open_library_content_once(
+                self.manifest.session_key,
+                &self.manifest.drive_id,
+                id,
+                size,
+                self.cancelled,
+            ),
+        )
+        .await
+        .map_err(|_| FolderDownloadError::Limit)?
+        .map_err(FolderDownloadError::Content)?;
+        self.stream = Some(read);
+        self.poisoned = false;
+        self.check()
+    }
+
+    /// Only actual EOF followed by a fresh exact ancestor/file observation
+    /// yields Ok(None). No implicit EOF from cancellation or dropped reader.
+    pub async fn read_next(&mut self) -> DownloadResult<Option<Vec<u8>>> {
+        self.check()?;
+        self.poisoned = true;
+        let id = self
+            .progress
+            .active
+            .clone()
+            .ok_or(FolderDownloadError::InvalidSequence)?;
+        let stream = self
+            .stream
+            .as_mut()
+            .ok_or(FolderDownloadError::InvalidSequence)?;
+        let chunk = timeout_at(
+            self.deadline,
+            stream.read_next(self.graph.session(), self.cancelled),
+        )
+        .await
+        .map_err(|_| FolderDownloadError::Limit)?
+        .map_err(FolderDownloadError::Content)?;
+        if chunk.is_none() {
+            self.stream = None;
+            self.observe_chain(&id).await?;
+            self.progress.complete(&id)?;
+        }
+        self.poisoned = false;
+        self.check()?;
+        Ok(chunk)
+    }
+
+    /// One re-observation per exact immutable entry, including every empty
+    /// directory, after all file EOFs. This checks identity/version against
+    /// the manifest; it cannot provide an atomic remote snapshot.
+    pub async fn verify_before_publish(&mut self) -> DownloadResult<()> {
+        self.check()?;
+        self.poisoned = true;
+        if !self.progress.complete_all() || self.stream.is_some() {
+            return Err(FolderDownloadError::InvalidSequence);
+        }
+        let session = self.graph.session();
+        let scope = Scope::graph(FILES_SCOPE);
+        for expected in &self.manifest.entries {
+            if self.cancelled.load(Ordering::Acquire)
+                || session.is_revoked()
+                || session.cache_key() != self.manifest.session_key
+            {
+                return Err(FolderDownloadError::Stopped);
+            }
+            if Instant::now() >= self.deadline {
+                return Err(FolderDownloadError::Limit);
+            }
+            let url = format!(
+                "{}?$select={SELECT}",
+                urls::drive_item(&self.manifest.drive_id, &expected.id)
+            );
+            let response = timeout_at(
+                self.deadline,
+                session.request(Method::Get, &url, &scope, None),
+            )
+            .await
+            .map_err(|_| FolderDownloadError::Limit)?
+            .map_err(|_| FolderDownloadError::Manifest(LibraryManifestError::Unavailable))?;
+            if self.cancelled.load(Ordering::Acquire)
+                || session.is_revoked()
+                || session.cache_key() != self.manifest.session_key
+            {
+                return Err(FolderDownloadError::Stopped);
+            }
+            if response.status != 200 {
+                return Err(FolderDownloadError::Manifest(
+                    LibraryManifestError::Unavailable,
+                ));
+            }
+            let ancestors = &expected.components[..expected.components.len() - 1];
+            let actual = parse_item(
+                &response.body,
+                &self.manifest.drive_id,
+                &expected.parent_id,
+                ancestors,
+            )
+            .map_err(FolderDownloadError::Manifest)?;
+            if &actual != expected {
+                return Err(FolderDownloadError::Manifest(LibraryManifestError::Changed));
+            }
+        }
+        self.poisoned = false;
+        self.check()?;
+        self.finished = true;
+        Ok(())
+    }
+}
 
 fn path_id(id: &str) -> bool {
     !id.is_empty()
@@ -360,6 +618,36 @@ impl Builder {
 }
 
 impl Graph {
+    /// Start a native-only operation after selection confirmation. Caller owns
+    /// staged local archive and active org/window context; the deadline includes
+    /// token acquisition, pre/post checks, direct reads and final re-observation.
+    pub fn folder_download_operation<'a>(
+        &'a self,
+        manifest: &'a LibraryFolderManifest,
+        cancelled: &'a AtomicBool,
+    ) -> DownloadResult<FolderDownloadOperation<'a>> {
+        if cancelled.load(Ordering::Acquire)
+            || self.session().is_revoked()
+            || self.session().cache_key() != manifest.session_key
+        {
+            return Err(FolderDownloadError::Stopped);
+        }
+        if !self.session().is_native() {
+            return Err(FolderDownloadError::Content(GraphContentError::Unavailable));
+        }
+        operation_request_budget(manifest)?;
+        Ok(FolderDownloadOperation {
+            graph: self,
+            manifest,
+            cancelled,
+            deadline: Instant::now() + OPERATION_DEADLINE,
+            progress: FolderDownloadProgress::new(manifest),
+            stream: None,
+            poisoned: false,
+            finished: false,
+        })
+    }
+
     /// Enumerate a single selected direct folder and all ordinary descendants
     /// in the same drive, from observed accessible pages only. This is not a
     /// snapshot, does not verify ACL completeness, and creates nothing.
@@ -571,6 +859,230 @@ mod tests {
         let raw = item("selected", "parent", "Archive", true);
         let listed = serde_json::from_value(raw.clone()).unwrap();
         (parent, listed, raw)
+    }
+
+    #[test]
+    fn folder_download_sequence_rejects_reuse_and_incomplete_archive() {
+        let mut builder = Builder::new("b!drive", "parent", (0, 0));
+        let root = parse_item(
+            &item("selected", "parent", "Archive", true),
+            "b!drive",
+            "parent",
+            &[],
+        )
+        .unwrap();
+        builder.insert(root).unwrap();
+        builder
+            .insert(
+                parse_item(
+                    &item("file", "selected", "Report", false),
+                    "b!drive",
+                    "selected",
+                    &["Archive".into()],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        builder
+            .insert(
+                parse_item(
+                    &item("empty", "selected", "Empty", true),
+                    "b!drive",
+                    "selected",
+                    &["Archive".into()],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(operation_request_budget(&builder.manifest), Ok(8));
+        let mut progress = FolderDownloadProgress::new(&builder.manifest);
+        assert!(!progress.complete_all());
+        assert_eq!(
+            progress.begin("empty"),
+            Err(FolderDownloadError::InvalidSequence)
+        );
+        assert_eq!(
+            progress.begin("unknown"),
+            Err(FolderDownloadError::InvalidSequence)
+        );
+        assert_eq!(
+            progress.complete("file"),
+            Err(FolderDownloadError::InvalidSequence)
+        );
+        progress.begin("file").unwrap();
+        assert_eq!(
+            progress.begin("file"),
+            Err(FolderDownloadError::InvalidSequence)
+        );
+        assert!(!progress.complete_all());
+        progress.complete("file").unwrap();
+        assert!(progress.complete_all());
+        assert_eq!(
+            progress.begin("file"),
+            Err(FolderDownloadError::InvalidSequence)
+        );
+    }
+
+    #[test]
+    fn folder_download_aggregate_budget_rejects_expensive_manifest() {
+        let mut builder = Builder::new("b!drive", "parent", (0, 0));
+        let root = parse_item(
+            &item("selected", "parent", "Archive", true),
+            "b!drive",
+            "parent",
+            &[],
+        )
+        .unwrap();
+        builder.insert(root).unwrap();
+        builder
+            .insert(
+                parse_item(
+                    &item("nested", "selected", "Nested", true),
+                    "b!drive",
+                    "selected",
+                    &["Archive".into()],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let path = vec!["Archive".into(), "Nested".into()];
+        for i in 0..400 {
+            let id = format!("file{i}");
+            builder
+                .insert(
+                    parse_item(&item(&id, "nested", &id, false), "b!drive", "nested", &path)
+                        .unwrap(),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            operation_request_budget(&builder.manifest),
+            Err(FolderDownloadError::Limit)
+        );
+    }
+
+    #[tokio::test]
+    async fn folder_download_operation_refuses_page_only_and_stale_before_read() {
+        let tab = session::TabChannel::new(false);
+        let session = session::Session::with_transport(
+            std::sync::Arc::new(ReadTab(tab.control.clone())),
+            session::SessionConfig {
+                native_http: false,
+                apps: &[session::App::Teams],
+                ..session::SessionConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let graph = Graph::new(session.clone());
+        let cancel = AtomicBool::new(false);
+        let mut builder = Builder::new("b!drive", "parent", session.cache_key());
+        builder
+            .insert(
+                parse_item(
+                    &item("selected", "parent", "Archive", true),
+                    "b!drive",
+                    "parent",
+                    &[],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(matches!(
+            graph.folder_download_operation(&builder.manifest, &cancel),
+            Err(FolderDownloadError::Content(GraphContentError::Unavailable))
+        ));
+        cancel.store(true, Ordering::Release);
+        assert!(matches!(
+            graph.folder_download_operation(&builder.manifest, &cancel),
+            Err(FolderDownloadError::Stopped)
+        ));
+        cancel.store(false, Ordering::Release);
+        session.end_token_cooldowns();
+        assert!(matches!(
+            graph.folder_download_operation(&builder.manifest, &cancel),
+            Err(FolderDownloadError::Stopped)
+        ));
+    }
+
+    #[tokio::test]
+    async fn folder_download_final_observation_rejects_changed_empty_folder() {
+        for changed in [false, true] {
+            let mut tab = session::TabChannel::new(false);
+            let session = session::Session::with_transport(
+                std::sync::Arc::new(ReadTab(tab.control.clone())),
+                session::SessionConfig {
+                    native_http: false,
+                    apps: &[session::App::Teams],
+                    ..session::SessionConfig::default()
+                },
+            )
+            .await
+            .unwrap();
+            let graph = Graph::new(session.clone());
+            let cancel = AtomicBool::new(false);
+            let mut builder = Builder::new("b!drive", "parent", session.cache_key());
+            let root = item("selected", "parent", "Archive", true);
+            builder
+                .insert(parse_item(&root, "b!drive", "parent", &[]).unwrap())
+                .unwrap();
+            let mut operation = FolderDownloadOperation {
+                graph: &graph,
+                manifest: &builder.manifest,
+                cancelled: &cancel,
+                deadline: Instant::now() + OPERATION_DEADLINE,
+                progress: FolderDownloadProgress::new(&builder.manifest),
+                stream: None,
+                poisoned: false,
+                finished: false,
+            };
+            let serve = async {
+                let mut cmd = tab.commands.recv().await.expect("final observation");
+                let expression = cmd.params["expression"].as_str().unwrap();
+                let offset = expression.rfind(")({").unwrap() + 2;
+                let payload: Value =
+                    serde_json::from_str(&expression[offset..expression.len() - 1]).unwrap();
+                let requests = payload["requests"].as_array().unwrap();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0]["method"], "GET");
+                assert_eq!(
+                    requests[0]["url"],
+                    format!(
+                        "{}?$select={SELECT}",
+                        urls::drive_item("b!drive", "selected")
+                    )
+                );
+                let mut body = root;
+                if changed {
+                    body["eTag"] = json!("changed");
+                }
+                assert!(cmd.begin_dispatch());
+                cmd.respond(Ok(
+                    json!({"result":{"value":{"results":[{"status":200,"body":body}]}}}),
+                ));
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(operation.verify_before_publish(), serve)
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                result,
+                if changed {
+                    Err(FolderDownloadError::Manifest(LibraryManifestError::Changed))
+                } else {
+                    Ok(())
+                }
+            );
+            assert_eq!(
+                operation.verify_before_publish().await,
+                Err(FolderDownloadError::InvalidSequence)
+            );
+            assert!(matches!(
+                tab.commands.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ));
+        }
     }
 
     #[test]

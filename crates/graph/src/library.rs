@@ -1,6 +1,7 @@
 mod folder_manifest;
 pub use folder_manifest::{
-    LibraryFolderManifest, LibraryManifestError, LibraryManifestItem, LibraryManifestKind,
+    FolderDownloadError, FolderDownloadOperation, LibraryFolderManifest, LibraryManifestError,
+    LibraryManifestItem, LibraryManifestKind,
 };
 
 use std::sync::atomic::{AtomicBool, Ordering};
