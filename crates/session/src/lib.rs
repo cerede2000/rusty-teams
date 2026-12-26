@@ -14,7 +14,7 @@ mod request_count;
 mod scope;
 mod session;
 mod strict_content;
-// Unwired pure prep; native transport will use these validators.
+// Unwired folder-create prep; only private read-only native preflight is implemented.
 #[allow(dead_code)]
 mod strict_folder_create;
 mod strict_permissions;
