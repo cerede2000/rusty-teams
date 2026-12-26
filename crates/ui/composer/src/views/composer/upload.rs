@@ -1284,7 +1284,7 @@ mod admission_tests {
         cx.update_window(window_handle, |_, window, cx| {
             composer.update(cx, |composer, cx| {
                 composer.set_conversation("chat-a", window, cx);
-                let mut attach = |composer: &mut Composer, name: &str, cx: &mut Context<Composer>| {
+                let attach = |composer: &mut Composer, name: &str, cx: &mut Context<Composer>| {
                     let id = composer.tray.add_pending(&[name.to_owned()])[0];
                     assert!(composer.tray.finish_reading(id, LoadedFile::new(b"abc".to_vec()), Destination::Chat).is_some());
                     let workflow = Arc::new(UploadWorkflow {
@@ -1293,7 +1293,7 @@ mod admission_tests {
                         account: composer.app.read(cx).account.name().map(str::to_owned),
                         store: Arc::downgrade(&store),
                     });
-                    let (_, abort) = runtime::spawn_abortable(std::future::pending::<()>());
+                    let (_, abort) = runtime::spawn_abortable(async {});
                     composer.uploads.insert(id, UploadHandle::Network { abort, workflow: workflow.clone() });
                     (id, workflow)
                 };
