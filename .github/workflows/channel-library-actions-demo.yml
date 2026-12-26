@@ -1,17 +1,17 @@
-name: Access overview refresh isolation validation
+name: Access overview upstream sync validation
 on:
   push:
-    branches: [ci/1127-access-refresh-isolation]
+    branches: [ci/1127-access-main-sync-dec26]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-access-refresh-isolation
+  group: library-access-main-sync-dec26
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: de913232735532db68fcd55cc191edd5e220ccc8
+  SOURCE_SHA: 9ec97f822921f3bff69b9372e7122878f163f456
 jobs:
   demo:
     name: Linux access overview UI validation
@@ -75,6 +75,8 @@ jobs:
           grep -E 'access_overview_401_refreshes_only_on_the_next_explicit_lookup .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_failed_refresh_preserves_ordinary_replacement .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_failure_does_not_fail_an_ordinary_waiter .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_cold_failure_does_not_fail_an_ordinary_waiter .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_cold_lookup_uses_ordinary_token_without_force .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'a_failed_forced_lookup_drops_the_refused_token .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_native_changed_item_or_foreign_continuation_fails .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_duplicate_ids_and_limit_fail_closed .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
