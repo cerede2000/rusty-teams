@@ -3203,6 +3203,36 @@ mod tests {
                     .any(|entry| entry.name == "Roadmap-Q4 2.pptx")
             );
         });
+
+        // Exercise the real Work context predicate without ever opening a
+        // tab or uploading against a tenant.
+        struct NoUploadNetwork;
+        impl session::Transport for NoUploadNetwork {
+            fn check(&self) -> session::BoxFuture<'_, session::Result<()>> { Box::pin(async { Ok(()) }) }
+            fn open(&self, _: session::App, _: bool) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> { panic!("no upload network") }
+            fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> { panic!("no upload network") }
+            fn diagnose(&self, _: &'static [session::App]) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> { panic!("no upload network") }
+        }
+        let session = tokio::runtime::Builder::new_current_thread().build().unwrap()
+            .block_on(session::Session::with_transport(Arc::new(NoUploadNetwork), Default::default())).unwrap();
+        cx.update_window(handle, |_, _, cx| {
+            view.update(cx, |view, cx| {
+                let app = view.app.clone();
+                app.update(cx, |state, _| {
+                    let engine = teams_core::SyncEngine::new(graph::Graph::new(session.clone()), state.store.clone());
+                    state.mode.demo = false;
+                    state.engine = Some(Arc::new(engine));
+                });
+                let old = view.library_upload_context(cx).unwrap();
+                assert!(view.library_upload_context_current(&old, cx));
+                session.end_token_cooldowns();
+                assert!(!view.library_upload_context_current(&old, cx));
+                let fresh = view.library_upload_context(cx).unwrap();
+                app.update(cx, |state, _| { state.store = Arc::new(Store::open_in_memory().unwrap()); });
+                assert!(!view.library_upload_context_current(&fresh, cx));
+                app.update(cx, |state, _| { state.mode.demo = true; state.engine = None; });
+            });
+        }).unwrap();
     }
 
     #[test]
