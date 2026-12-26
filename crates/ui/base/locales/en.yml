@@ -2971,6 +2971,13 @@ share_bar:
   keep_visible: "Keep the bar visible"
   unpin: "Unpin the bar"
 shared_tab:
+  copy_to: "Copy to…"
+  copy_disclaimer: "A new file will be copied using the latest version at the time the service runs. The copy inherits the destination folder’s permissions. The original remains, and existing files will not be replaced. Stopping observation does not cancel the remote copy."
+  copy_no_destination: "No eligible direct child folders were found."
+  copy_destination_limit: "Showing the first 100 eligible folders."
+  copy_waiting: "Waiting for copy…"
+  copy_not_started: "The copy was not started."
+  copy_unconfirmed: "The copy could not be confirmed. Check the original destination folder before retrying."
   access_overview: "Access overview (read-only)"
   access_upload_blocked: "Close the access overview before uploading files."
   access_disclaimer: "Showing sharing permissions returned to your account. Results may be incomplete, inherited permissions may be missing, and links may have expired. No changes can be made here."

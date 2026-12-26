@@ -2971,6 +2971,13 @@ share_bar:
   keep_visible: "Leiste sichtbar halten"
   unpin: "Leiste lösen"
 shared_tab:
+  copy_to: "Kopieren nach…"
+  copy_disclaimer: "Eine neue Datei wird aus der zum Zeitpunkt der Ausführung aktuellen Version kopiert. Die Kopie erbt die Berechtigungen des Zielordners. Das Original bleibt erhalten; vorhandene Dateien werden nicht ersetzt. Das Beenden der Beobachtung bricht den Remote-Kopiervorgang nicht ab."
+  copy_no_destination: "Keine zulässigen direkten Unterordner gefunden."
+  copy_destination_limit: "Die ersten 100 zulässigen Ordner werden angezeigt."
+  copy_waiting: "Kopiervorgang läuft…"
+  copy_not_started: "Der Kopiervorgang wurde nicht gestartet."
+  copy_unconfirmed: "Der Kopiervorgang konnte nicht bestätigt werden. Prüfen Sie vor einem erneuten Versuch den ursprünglichen Zielordner."
   access_overview: "Zugriffsübersicht (schreibgeschützt)"
   access_upload_blocked: "Schliesse die Zugriffsübersicht, bevor du Dateien hochlädst."
   access_disclaimer: "Zeigt die für Ihr Konto zurückgegebenen Freigabeberechtigungen. Ergebnisse können unvollständig sein, geerbte Berechtigungen fehlen und Links abgelaufen sein. Hier sind keine Änderungen möglich."

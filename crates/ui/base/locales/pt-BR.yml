@@ -2971,6 +2971,13 @@ share_bar:
   keep_visible: "Manter a barra visível"
   unpin: "Desafixar a barra"
 shared_tab:
+  copy_to: "Copiar para…"
+  copy_disclaimer: "Um novo arquivo será copiado usando a versão mais recente no momento em que o serviço executar a operação. A cópia herda as permissões da pasta de destino. O original permanece e os arquivos existentes não são substituídos. Parar de aguardar não cancela a cópia remota."
+  copy_no_destination: "Nenhuma subpasta direta elegível foi encontrada."
+  copy_destination_limit: "Mostrando as primeiras 100 pastas elegíveis."
+  copy_waiting: "Aguardando a cópia…"
+  copy_not_started: "A cópia não foi iniciada."
+  copy_unconfirmed: "Não foi possível confirmar a cópia. Verifique a pasta de destino original antes de tentar novamente."
   access_overview: "Visão geral do acesso (somente leitura)"
   access_upload_blocked: "Feche a visão geral de acesso antes de carregar arquivos."
   access_disclaimer: "Mostra as permissões de compartilhamento retornadas para sua conta. Os resultados podem estar incompletos, permissões herdadas podem faltar e links podem ter expirado. Nenhuma alteração é possível aqui."

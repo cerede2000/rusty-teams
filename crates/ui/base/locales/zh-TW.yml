@@ -2971,6 +2971,13 @@ share_bar:
   keep_visible: "保持工具列顯示"
   unpin: "取消釘選工具列"
 shared_tab:
+  copy_to: "複製到…"
+  copy_disclaimer: "將使用服務執行時的最新版本複製成新檔案。副本會繼承目標資料夾的權限。原始檔案會保留，不會取代現有檔案。停止等待不會取消遠端複製。"
+  copy_no_destination: "找不到符合條件的直接子資料夾。"
+  copy_destination_limit: "顯示前 100 個符合條件的資料夾。"
+  copy_waiting: "正在等待複製…"
+  copy_not_started: "未開始複製。"
+  copy_unconfirmed: "無法確認複製是否完成。重試前請檢查原始目標資料夾。"
   access_overview: "存取權概覽（唯讀）"
   access_upload_blocked: "請先關閉存取權概觀，再上傳檔案。"
   access_disclaimer: "顯示傳回給您帳戶的共用權限。結果可能不完整、缺少繼承權限，且連結可能已過期。無法在此處進行變更。"

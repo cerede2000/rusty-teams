@@ -2971,6 +2971,13 @@ share_bar:
   keep_visible: "Ponechať panel viditeľný"
   unpin: "Odopnúť panel"
 shared_tab:
+  copy_to: "Kopírovať do…"
+  copy_disclaimer: "Vytvorí sa nový súbor z najnovšej verzie dostupnej pri vykonaní operácie. Kópia zdedí povolenia cieľového priečinka. Originál zostane zachovaný a existujúce súbory sa nenahradia. Ukončenie čakania nezruší vzdialené kopírovanie."
+  copy_no_destination: "Nenašli sa vhodné priame podpriečinky."
+  copy_destination_limit: "Zobrazuje sa prvých 100 vhodných priečinkov."
+  copy_waiting: "Čaká sa na kópiu…"
+  copy_not_started: "Kopírovanie sa nezačalo."
+  copy_unconfirmed: "Kopírovanie sa nepodarilo potvrdiť. Pred ďalším pokusom skontrolujte pôvodný cieľový priečinok."
   access_overview: "Prehľad prístupu (iba na čítanie)"
   access_upload_blocked: "Pred nahrávaním súborov zatvorte prehľad prístupu."
   access_disclaimer: "Zobrazuje povolenia zdieľania vrátené pre váš účet. Výsledky môžu byť neúplné, zdedené povolenia môžu chýbať a platnosť odkazov mohla uplynúť. Tu nemožno vykonávať zmeny."

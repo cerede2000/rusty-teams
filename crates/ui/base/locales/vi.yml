@@ -2971,6 +2971,13 @@ share_bar:
   keep_visible: "Giữ thanh luôn hiển thị"
   unpin: "Bỏ ghim thanh"
 shared_tab:
+  copy_to: "Sao chép đến…"
+  copy_disclaimer: "Một tệp mới sẽ được sao chép từ phiên bản mới nhất tại thời điểm dịch vụ thực hiện. Bản sao kế thừa quyền của thư mục đích. Tệp gốc được giữ nguyên và các tệp hiện có không bị thay thế. Dừng chờ không hủy thao tác sao chép từ xa."
+  copy_no_destination: "Không tìm thấy thư mục con trực tiếp phù hợp."
+  copy_destination_limit: "Hiển thị 100 thư mục phù hợp đầu tiên."
+  copy_waiting: "Đang chờ sao chép…"
+  copy_not_started: "Chưa bắt đầu sao chép."
+  copy_unconfirmed: "Không thể xác nhận việc sao chép. Hãy kiểm tra thư mục đích ban đầu trước khi thử lại."
   access_overview: "Tổng quan quyền truy cập (chỉ đọc)"
   access_upload_blocked: "Đóng phần tổng quan quyền truy cập trước khi tải tệp lên."
   access_disclaimer: "Hiển thị quyền chia sẻ được trả về cho tài khoản của bạn. Kết quả có thể không đầy đủ, thiếu quyền kế thừa và liên kết có thể hết hạn. Không thể thay đổi tại đây."

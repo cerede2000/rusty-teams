@@ -987,6 +987,13 @@ regional:
     tw: Taiwán
     us: Estados Unidos
 shared_tab:
+  copy_to: "Copiar a…"
+  copy_disclaimer: "Se copiará un archivo nuevo con la última versión disponible cuando se ejecute el servicio. La copia hereda los permisos de la carpeta de destino. El original se conserva y no se reemplazan archivos existentes. Dejar de esperar no cancela la copia remota."
+  copy_no_destination: "No se encontraron subcarpetas directas válidas."
+  copy_destination_limit: "Se muestran las primeras 100 carpetas válidas."
+  copy_waiting: "Esperando la copia…"
+  copy_not_started: "No se inició la copia."
+  copy_unconfirmed: "No se pudo confirmar la copia. Comprueba la carpeta de destino original antes de volver a intentarlo."
   access_overview: "Resumen de acceso (solo lectura)"
   access_upload_blocked: "Cierra la vista general de acceso antes de cargar archivos."
   access_disclaimer: "Muestra los permisos de uso compartido devueltos a su cuenta. Los resultados pueden ser incompletos, faltar permisos heredados y haber vínculos caducados. Aquí no se pueden hacer cambios."

@@ -2971,6 +2971,13 @@ share_bar:
   keep_visible: Mantieni visibile la barra
   unpin: Non fissare più la barra
 shared_tab:
+  copy_to: "Copia in…"
+  copy_disclaimer: "Verrà copiato un nuovo file usando la versione più recente disponibile al momento dell’operazione. La copia eredita le autorizzazioni della cartella di destinazione. L’originale rimane e i file esistenti non vengono sostituiti. Interrompere l’attesa non annulla la copia remota."
+  copy_no_destination: "Non sono state trovate sottocartelle dirette idonee."
+  copy_destination_limit: "Sono visualizzate le prime 100 cartelle idonee."
+  copy_waiting: "Copia in corso…"
+  copy_not_started: "La copia non è stata avviata."
+  copy_unconfirmed: "Non è stato possibile confermare la copia. Controlla la cartella di destinazione originale prima di riprovare."
   access_overview: "Panoramica accessi (sola lettura)"
   access_upload_blocked: "Chiudi la panoramica degli accessi prima di caricare i file."
   access_disclaimer: "Mostra le autorizzazioni di condivisione restituite al tuo account. I risultati possono essere incompleti, le autorizzazioni ereditate mancanti e i collegamenti scaduti. Non è possibile apportare modifiche qui."

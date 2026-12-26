@@ -66,6 +66,10 @@ pub enum SharedCommand {
     DownloadFolder(usize, u64),
     AccessOverview(usize, u64),
     CloseAccessOverview,
+    CopyTo(usize, u64),
+    SelectCopyDestination(usize, u64),
+    ConfirmCopy(u64),
+    CancelCopy(u64),
     CopyLink(usize, u64),
     Rename(usize, u64),
     Delete(usize, u64),
@@ -100,6 +104,8 @@ pub struct LibraryView<'a> {
     pub folder_archive_available: bool,
     pub access_overview_available: bool,
     pub can_delete_selected: bool,
+    pub copy_available: bool,
+    pub copy_waiting: bool,
     pub bulk_delete_operation: Option<u64>,
     pub query: &'a str,
     pub sort: LibrarySort,
@@ -339,6 +345,7 @@ fn library_row_menu(
     folder: bool,
     folder_archive: bool,
     access_overview: bool,
+    copy_available: bool,
     index: usize,
     generation: u64,
     mutation_generation: Option<u64>,
@@ -387,6 +394,15 @@ fn library_row_menu(
                 IconName::Trash,
                 SharedCommand::Delete(index, generation),
             ))
+    } else {
+        popup
+    };
+    let popup = if !folder && copy_available {
+        popup.item(item(
+            tr("shared_tab.copy_to"),
+            IconName::Folder,
+            SharedCommand::CopyTo(index, generation),
+        ))
     } else {
         popup
     };
@@ -602,6 +618,96 @@ pub fn render_access_overview(
         .into_any_element()
 }
 
+pub struct CopyPickerView<'a> {
+    pub name: &'a str,
+    pub folders: Vec<&'a str>,
+    pub selected: Option<usize>,
+    pub truncated: bool,
+    pub generation: u64,
+    pub demo: bool,
+}
+
+pub fn render_copy_picker(view: CopyPickerView<'_>, run: &SharedRun) -> AnyElement {
+    let generation = view.generation;
+    let cancel = run.clone();
+    let confirm = run.clone();
+    let title = h_flex()
+        .w_full()
+        .gap(px(8.))
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(tr("shared_tab.copy_to")),
+        )
+        .when(view.demo, |row| row.child(tr("title_bar.demo")))
+        .child(
+            Button::new("copy-picker-cancel")
+                .ghost()
+                .compact()
+                .label(tr("common.cancel"))
+                .tab_stop(true)
+                .on_click(move |_, window, cx| {
+                    cancel(SharedCommand::CancelCopy(generation), window, cx)
+                }),
+        );
+    let folders = v_flex()
+        .id("copy-picker-folders")
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scrollbar()
+        .gap(px(4.))
+        .children(view.folders.iter().enumerate().map(|(index, folder)| {
+            let run = run.clone();
+            Button::new(("copy-picker-folder", index))
+                .ghost()
+                .label((*folder).to_owned())
+                .icon(IconName::Folder)
+                .tab_stop(true)
+                .when(view.selected == Some(index), |button| button.primary())
+                .on_click(move |_, window, cx| {
+                    run(
+                        SharedCommand::SelectCopyDestination(index, generation),
+                        window,
+                        cx,
+                    )
+                })
+        }));
+    v_flex()
+        .id("copy-picker")
+        .size_full()
+        .p(px(SIDE_PADDING))
+        .gap(px(10.))
+        .child(title)
+        .child(div().truncate().child(view.name.to_owned()))
+        .child(
+            div()
+                .text_size(theme::text_small())
+                .text_color(theme::text_muted())
+                .child(tr("shared_tab.copy_disclaimer")),
+        )
+        .when(view.truncated, |panel| {
+            panel.child(
+                div()
+                    .text_size(theme::text_caption())
+                    .child(tr("shared_tab.copy_destination_limit")),
+            )
+        })
+        .child(folders)
+        .child(
+            Button::new("copy-picker-confirm")
+                .label(tr("common.copy"))
+                .disabled(view.selected.is_none())
+                .tab_stop(true)
+                .on_click(move |_, window, cx| {
+                    confirm(SharedCommand::ConfirmCopy(generation), window, cx)
+                }),
+        )
+        .into_any_element()
+}
+
 const FOLDER_COLORS: [u32; 16] = [
     0xffce3c, 0xe73e29, 0xee7110, 0x3f9f4a, 0x27938e, 0x1e84d0, 0x9a61c7, 0xcc53b4, 0xb0b7ba,
     0xffbcb2, 0xffbf84, 0x8ed290, 0x7ad1cd, 0x86c8f7, 0xd4aff6, 0xf7aae7,
@@ -663,6 +769,7 @@ fn entry_row(
     mutation_generation: Option<u64>,
     folder_archive: bool,
     access_overview: bool,
+    copy_available: bool,
     run: &SharedRun,
 ) -> impl IntoElement {
     let folder = entry.is_folder();
@@ -738,6 +845,7 @@ fn entry_row(
                                 folder,
                                 folder_archive,
                                 access_overview,
+                                copy_available,
                                 index,
                                 generation,
                                 mutation_generation,
@@ -755,6 +863,7 @@ fn entry_row(
                 folder,
                 folder_archive,
                 access_overview,
+                copy_available,
                 index,
                 generation,
                 mutation_generation,
@@ -998,6 +1107,7 @@ fn library_controls(view: &LibraryView, run: &SharedRun) -> Div {
 }
 
 pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
+    let generation = view.generation;
     let entries = match view.listing {
         Listing::Ready(entries) => entries.as_slice(),
         _ => &[],
@@ -1196,6 +1306,11 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                                 && entry.parent_item_id.as_deref() == Some(parent.item_id.as_str())
                                 && entry.id != parent.item_id
                         }),
+                    view.copy_available
+                        && !entry.is_folder()
+                        && view
+                            .path
+                            .is_some_and(|path| entry.can_modify_in(path.current())),
                     run,
                 )
             }))
@@ -1209,6 +1324,24 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
             view.new_folder
                 .map(|input| new_folder_row(input, view.renaming)),
         )
+        .when(view.copy_waiting, |panel| {
+            let cancel = run.clone();
+            panel.child(
+                h_flex()
+                    .px(px(SIDE_PADDING))
+                    .gap(px(8.))
+                    .items_center()
+                    .child(tr("shared_tab.copy_waiting"))
+                    .child(
+                        Button::new("copy-stop-waiting")
+                            .label(tr("common.stop"))
+                            .tab_stop(true)
+                            .on_click(move |_, window, cx| {
+                                cancel(SharedCommand::CancelCopy(generation), window, cx)
+                            }),
+                    ),
+            )
+        })
         .children(view.status.map(|status| {
             div()
                 .px(px(SIDE_PADDING))
@@ -1591,6 +1724,7 @@ mod tests {
                 42,
                 Some(42),
                 self.folder_archive,
+                false,
                 false,
                 &run,
             ))

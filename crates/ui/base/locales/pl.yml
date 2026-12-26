@@ -2971,6 +2971,13 @@ share_bar:
   keep_visible: "Zostaw pasek widoczny"
   unpin: "Odepnij pasek"
 shared_tab:
+  copy_to: "Kopiuj do…"
+  copy_disclaimer: "Nowy plik zostanie skopiowany z użyciem najnowszej wersji dostępnej w chwili wykonania operacji. Kopia dziedziczy uprawnienia folderu docelowego. Oryginał pozostaje, a istniejące pliki nie zostaną zastąpione. Przerwanie oczekiwania nie anuluje zdalnej kopii."
+  copy_no_destination: "Nie znaleziono odpowiednich bezpośrednich podfolderów."
+  copy_destination_limit: "Wyświetlono pierwszych 100 odpowiednich folderów."
+  copy_waiting: "Oczekiwanie na kopię…"
+  copy_not_started: "Kopiowanie nie zostało rozpoczęte."
+  copy_unconfirmed: "Nie udało się potwierdzić kopiowania. Sprawdź pierwotny folder docelowy przed ponowną próbą."
   access_overview: "Przegląd dostępu (tylko do odczytu)"
   access_upload_blocked: "Zamknij przegląd dostępu przed przesłaniem plików."
   access_disclaimer: "Wyświetla uprawnienia udostępniania zwrócone dla konta. Wyniki mogą być niepełne, uprawnienia dziedziczone mogą nie być widoczne, a linki wygasłe. Nie można tu wprowadzać zmian."

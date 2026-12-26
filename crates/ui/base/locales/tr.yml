@@ -2971,6 +2971,13 @@ share_bar:
   keep_visible: Çubuğu görünür tut
   unpin: Çubuğun sabitlemesini kaldır
 shared_tab:
+  copy_to: "Şuraya kopyala…"
+  copy_disclaimer: "Hizmet işlemi yürüttüğünde kullanılabilir en son sürümle yeni bir dosya kopyalanacaktır. Kopya hedef klasörün izinlerini devralır. Özgün dosya kalır ve mevcut dosyalar değiştirilmez. Beklemeyi durdurmak uzak kopyalamayı iptal etmez."
+  copy_no_destination: "Uygun doğrudan alt klasör bulunamadı."
+  copy_destination_limit: "İlk 100 uygun klasör gösteriliyor."
+  copy_waiting: "Kopya bekleniyor…"
+  copy_not_started: "Kopyalama başlatılmadı."
+  copy_unconfirmed: "Kopyalama doğrulanamadı. Yeniden denemeden önce özgün hedef klasörü kontrol edin."
   access_overview: "Erişim özeti (salt okunur)"
   access_upload_blocked: "Dosya yüklemeden önce erişim özetini kapatın."
   access_disclaimer: "Hesabınıza döndürülen paylaşım izinlerini gösterir. Sonuçlar eksik olabilir, devralınan izinler görünmeyebilir ve bağlantıların süresi dolmuş olabilir. Burada değişiklik yapılamaz."

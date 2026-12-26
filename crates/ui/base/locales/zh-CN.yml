@@ -2971,6 +2971,13 @@ share_bar:
   keep_visible: "保持控制栏可见"
   unpin: "取消固定控制栏"
 shared_tab:
+  copy_to: "复制到…"
+  copy_disclaimer: "将使用服务执行时的最新版本复制出一个新文件。副本继承目标文件夹的权限。原文件保留，不会替换现有文件。停止等待不会取消远程复制。"
+  copy_no_destination: "未找到符合条件的直接子文件夹。"
+  copy_destination_limit: "显示前 100 个符合条件的文件夹。"
+  copy_waiting: "正在等待复制…"
+  copy_not_started: "未开始复制。"
+  copy_unconfirmed: "无法确认复制是否完成。重试前请检查原始目标文件夹。"
   access_overview: "访问权限概览（只读）"
   access_upload_blocked: "请关闭访问权限概览后再上传文件。"
   access_disclaimer: "显示返回给您帐户的共享权限。结果可能不完整、缺少继承权限，且链接可能已过期。无法在此处进行更改。"

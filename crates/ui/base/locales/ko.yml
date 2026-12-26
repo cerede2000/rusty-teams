@@ -2971,6 +2971,13 @@ share_bar:
   keep_visible: "도구 모음 고정"
   unpin: "도구 모음을 고정 해제"
 shared_tab:
+  copy_to: "복사 위치…"
+  copy_disclaimer: "서비스가 실행되는 시점의 최신 버전으로 새 파일을 복사합니다. 복사본은 대상 폴더의 권한을 상속합니다. 원본은 유지되며 기존 파일은 교체되지 않습니다. 대기를 중지해도 원격 복사가 취소되지는 않습니다."
+  copy_no_destination: "사용 가능한 직속 하위 폴더를 찾을 수 없습니다."
+  copy_destination_limit: "처음 100개의 사용 가능한 폴더를 표시합니다."
+  copy_waiting: "복사 대기 중…"
+  copy_not_started: "복사가 시작되지 않았습니다."
+  copy_unconfirmed: "복사를 확인할 수 없습니다. 다시 시도하기 전에 원래 대상 폴더를 확인하세요."
   access_overview: "액세스 개요 (읽기 전용)"
   access_upload_blocked: "파일을 업로드하기 전에 액세스 개요를 닫으세요."
   access_disclaimer: "계정에 반환된 공유 권한을 표시합니다. 결과가 완전하지 않거나 상속된 권한이 누락되고 링크가 만료되었을 수 있습니다. 여기서는 변경할 수 없습니다."

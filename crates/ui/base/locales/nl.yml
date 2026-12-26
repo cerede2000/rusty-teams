@@ -976,6 +976,13 @@ regional:
     tw: Taiwan
     us: Verenigde Staten
 shared_tab:
+  copy_to: "Kopiëren naar…"
+  copy_disclaimer: "Er wordt een nieuw bestand gekopieerd met de versie die beschikbaar is op het moment van uitvoering. De kopie erft de machtigingen van de doelmap. Het origineel blijft behouden en bestaande bestanden worden niet vervangen. Stoppen met wachten annuleert de externe kopie niet."
+  copy_no_destination: "Geen geschikte directe submappen gevonden."
+  copy_destination_limit: "De eerste 100 geschikte mappen worden weergegeven."
+  copy_waiting: "Wachten op kopie…"
+  copy_not_started: "De kopie is niet gestart."
+  copy_unconfirmed: "De kopie kon niet worden bevestigd. Controleer de oorspronkelijke doelmap voordat je het opnieuw probeert."
   access_overview: "Toegangsoverzicht (alleen-lezen)"
   access_upload_blocked: "Sluit het toegangsoverzicht voordat je bestanden uploadt."
   access_disclaimer: "Toont de deelmachtigingen die voor uw account zijn geretourneerd. Resultaten kunnen onvolledig zijn, overgenomen machtigingen kunnen ontbreken en links verlopen zijn. Wijzigen is hier niet mogelijk."

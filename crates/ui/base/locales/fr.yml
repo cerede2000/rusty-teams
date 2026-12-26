@@ -2971,6 +2971,13 @@ share_bar:
   keep_visible: "Garder la barre visible"
   unpin: "Désépingler la barre"
 shared_tab:
+  copy_to: "Copier vers…"
+  copy_disclaimer: "Un nouveau fichier sera copié à partir de la dernière version disponible au moment de l’opération. La copie hérite des autorisations du dossier de destination. L’original est conservé et les fichiers existants ne sont pas remplacés. Arrêter l’attente n’annule pas la copie distante."
+  copy_no_destination: "Aucun sous-dossier direct admissible n’a été trouvé."
+  copy_destination_limit: "Affichage des 100 premiers dossiers admissibles."
+  copy_waiting: "Copie en cours…"
+  copy_not_started: "La copie n’a pas été lancée."
+  copy_unconfirmed: "La copie n’a pas pu être confirmée. Vérifiez le dossier de destination d’origine avant de réessayer."
   access_overview: "Aperçu des accès (lecture seule)"
   access_upload_blocked: "Fermez l’aperçu des accès avant de charger des fichiers."
   access_disclaimer: "Affiche les autorisations de partage retournées à votre compte. Les résultats peuvent être incomplets, les autorisations héritées absentes et les liens expirés. Aucune modification possible ici."

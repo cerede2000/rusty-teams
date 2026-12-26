@@ -18,7 +18,7 @@ use store::ChannelTabRecord;
 use teams_core::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
     AccessPermission, AccessPrincipal, AccessPrincipalKind, AccessRole, DriveEntry, DriveFolder,
-    LibraryAccessOverview,
+    LibraryAccessOverview, LibraryCopyContext, LibraryCopyOutcome,
 };
 
 use super::ConversationView;
@@ -41,8 +41,9 @@ use crate::views::channel_tabs::{
     tab_action,
 };
 use crate::views::shared_tab::{
-    AccessOverviewView, LibraryView, Listing, MessageItemAction, MessagesView, SharedCommand,
-    SharedRun, SharedScope, render_access_overview, render_library, render_messages,
+    AccessOverviewView, CopyPickerView, LibraryView, Listing, MessageItemAction, MessagesView,
+    SharedCommand, SharedRun, SharedScope, render_access_overview, render_copy_picker,
+    render_library, render_messages,
 };
 
 const LIBRARY_KEY: &str = "library";
@@ -120,6 +121,62 @@ struct BulkDeletePlan {
     engine: Option<Weak<Engine>>,
 }
 
+const MAX_COPY_DESTINATIONS: usize = 100;
+
+#[derive(Clone)]
+struct CopyUiIdentity {
+    conversation: String,
+    parent: DriveFolder,
+    root: bool,
+    source_index: usize,
+    source: DriveEntry,
+    generation: u64,
+    org_epoch: usize,
+    demo: bool,
+    engine: Option<Weak<Engine>>,
+    store: Weak<store::Store>,
+    session: Option<teams_core::SessionEpochGuard>,
+}
+#[derive(Clone)]
+struct CopyUiDestination {
+    index: usize,
+    entry: DriveEntry,
+}
+
+struct CopyPicker {
+    identity: CopyUiIdentity,
+    destinations: Vec<CopyUiDestination>,
+    truncated: bool,
+    selected: Option<usize>,
+}
+struct PendingCopy {
+    identity: CopyUiIdentity,
+    destination: DriveFolder,
+    flag: Arc<AtomicBool>,
+}
+impl Drop for PendingCopy {
+    fn drop(&mut self) {
+        self.flag.store(true, Ordering::Release);
+    }
+}
+
+fn copy_identity_only(entry: &DriveEntry) -> DriveEntry {
+    DriveEntry {
+        drive_id: entry.drive_id.clone(),
+        id: entry.id.clone(),
+        name: entry.name.clone(),
+        size: entry.size,
+        child_count: entry.child_count,
+        parent_item_id: entry.parent_item_id.clone(),
+        e_tag: entry.e_tag.clone(),
+        web_url: String::new(),
+        download_url: None,
+        modified_at: None,
+        modified_by: None,
+        folder_color: None,
+    }
+}
+
 pub(super) struct SharedState {
     scope: SharedScope,
     filter: MessageFilter,
@@ -136,6 +193,8 @@ pub(super) struct SharedState {
     bulk_delete_cancel: Option<BulkDeleteCancellation>,
     pending_folder_archive: Option<PendingFolderArchive>,
     access_overview: Option<AccessPanel>,
+    copy_picker: Option<CopyPicker>,
+    pending_copy: Option<PendingCopy>,
     bulk_delete_progress: Option<(usize, usize)>,
     uploads_running: usize,
     creations_running: usize,
@@ -162,6 +221,8 @@ impl Default for SharedState {
             bulk_delete_cancel: None,
             pending_folder_archive: None,
             access_overview: None,
+            copy_picker: None,
+            pending_copy: None,
             bulk_delete_progress: None,
             uploads_running: 0,
             creations_running: 0,
@@ -174,6 +235,7 @@ impl Default for SharedState {
 
 impl SharedState {
     fn invalidate_library_generation(&mut self) {
+        self.cancel_copy();
         self.pending_folder_archive = None;
         self.access_overview = None;
         self.generation += 1;
@@ -202,7 +264,15 @@ impl SharedState {
         pending.permit.take()
     }
 
+    fn cancel_copy(&mut self) {
+        self.copy_picker = None;
+        if let Some(pending) = &self.pending_copy {
+            pending.flag.store(true, Ordering::Release);
+        }
+    }
+
     pub(super) fn cancel_bulk_delete(&mut self) {
+        self.cancel_copy();
         self.bulk_delete_cancel = None;
         self.access_overview = None;
         self.bulk_delete_progress = None;
@@ -512,12 +582,15 @@ impl ConversationView {
     pub(super) fn reset_channel_tabs(&mut self, cx: &mut Context<Self>) {
         self.pane = ChannelPane::Posts;
         self.tab_links.clear();
+        self.shared.cancel_copy();
+        let pending_copy = self.shared.pending_copy.take();
         self.shared = SharedState {
             generation: self.shared.generation + 1,
             message_generation: self.shared.message_generation + 1,
             mutation_running: self.shared.mutation_running,
             uploads_running: self.shared.uploads_running,
             creations_running: self.shared.creations_running,
+            pending_copy,
             ..SharedState::default()
         };
         if self.channel_details_open {
@@ -772,6 +845,29 @@ impl ConversationView {
                 &run,
             );
         }
+        if let Some(picker) = self
+            .shared
+            .copy_picker
+            .as_ref()
+            .filter(|picker| self.copy_identity_current(&picker.identity, cx))
+        {
+            let folders = picker
+                .destinations
+                .iter()
+                .map(|destination| destination.entry.name.as_str())
+                .collect::<Vec<_>>();
+            return render_copy_picker(
+                CopyPickerView {
+                    name: &picker.identity.source.name,
+                    folders,
+                    selected: picker.selected,
+                    truncated: picker.truncated,
+                    generation: picker.identity.generation,
+                    demo: picker.identity.demo,
+                },
+                &run,
+            );
+        }
         match self.shared.scope {
             SharedScope::Library => {
                 let status = self
@@ -801,6 +897,15 @@ impl ConversationView {
                             .bulk_delete_cancel
                             .as_ref()
                             .and(self.shared.mutation_running),
+                        copy_available: self.copy_available(cx),
+                        copy_waiting: self.shared.pending_copy.as_ref().is_some_and(|pending| {
+                            self.copy_same_account(&pending.identity, cx)
+                                && self
+                                    .shared
+                                    .path
+                                    .as_ref()
+                                    .is_some_and(|path| path.current() == &pending.identity.parent)
+                        }),
                         can_delete_selected: self.library_mutation_allowed(cx)
                             && self
                                 .shared
@@ -829,7 +934,10 @@ impl ConversationView {
                             .filter(|_| self.shared.new_folder_open),
                         renaming: self.shared.rename_entry.is_some(),
                         writable: self.library_mutation_allowed(cx),
-                        can_write: !state.mode.read_only && self.shared.mutation_running.is_none(),
+                        can_write: !state.mode.read_only
+                            && self.shared.mutation_running.is_none()
+                            && self.shared.pending_copy.is_none()
+                            && self.shared.copy_picker.is_none(),
                         generation: self.shared.generation,
                         status: status.as_deref(),
                         download_states: self.library_download_states(downloads),
@@ -870,6 +978,21 @@ impl ConversationView {
                 // original context is stale; don't let its stored panel
                 // suppress commands from the now-visible library.
                 self.shared.access_overview = None;
+                cx.notify();
+            }
+        }
+        if let Some(picker) = self.shared.copy_picker.as_ref() {
+            if self.copy_identity_current(&picker.identity, cx) {
+                if !matches!(
+                    command,
+                    SharedCommand::SelectCopyDestination(_, _)
+                        | SharedCommand::ConfirmCopy(_)
+                        | SharedCommand::CancelCopy(_)
+                ) {
+                    return;
+                }
+            } else {
+                self.shared.copy_picker = None;
                 cx.notify();
             }
         }
@@ -999,6 +1122,29 @@ impl ConversationView {
                 self.shared.access_overview = None;
                 cx.notify();
             }
+            SharedCommand::CopyTo(index, generation) => {
+                self.open_copy_picker(index, generation, cx)
+            }
+            SharedCommand::SelectCopyDestination(index, generation) => {
+                if self.shared.copy_picker.as_ref().is_some_and(|picker| {
+                    picker.identity.generation == generation && index < picker.destinations.len()
+                }) {
+                    if let Some(picker) = self.shared.copy_picker.as_mut() {
+                        picker.selected = Some(index);
+                    }
+                    cx.notify();
+                }
+            }
+            SharedCommand::ConfirmCopy(generation) => self.confirm_copy(generation, cx),
+            SharedCommand::CancelCopy(generation) => {
+                if generation == self.shared.generation {
+                    if self.shared.copy_picker.is_some() {
+                        self.shared.generation += 1;
+                    }
+                    self.shared.cancel_copy();
+                    cx.notify();
+                }
+            }
             SharedCommand::CopyLink(index, generation) => {
                 if let Some(entry) = self.library_entry(index, generation) {
                     cx.write_to_clipboard(ClipboardItem::new_string(entry.web_url));
@@ -1121,6 +1267,9 @@ impl ConversationView {
     }
 
     fn open_access_overview(&mut self, index: usize, generation: u64, cx: &mut Context<Self>) {
+        if self.copy_active() {
+            return;
+        }
         let Some(entry) = self.library_entry(index, generation) else {
             return;
         };
@@ -1284,6 +1433,9 @@ impl ConversationView {
     }
 
     fn download_folder_archive(&mut self, index: usize, generation: u64, cx: &mut Context<Self>) {
+        if self.copy_active() {
+            return;
+        }
         let Some(entry) = self.library_entry(index, generation) else {
             return;
         };
@@ -1827,8 +1979,342 @@ impl ConversationView {
         self.shared.listing = Listing::Ready(sorted_entries(entries));
     }
 
+    pub(super) fn copy_active(&self) -> bool {
+        self.shared_active()
+            && self.shared.scope == SharedScope::Library
+            && (self.shared.copy_picker.is_some() || self.shared.pending_copy.is_some())
+    }
+
+    fn copy_available(&self, cx: &App) -> bool {
+        if !self.library_mutation_allowed(cx)
+            || self.covered
+            || self.shared.new_folder_open
+            || self.access_overview_active(cx)
+            || self.shared.pending_folder_archive.is_some()
+        {
+            return false;
+        }
+        let state = self.app.read(cx);
+        if !state.shown || state.mode.context != state::account_context::TeamsContext::Work {
+            return false;
+        }
+        if state.mode.demo {
+            return state.engine.is_none();
+        }
+        state.engine.as_ref().is_some_and(|engine| {
+            Arc::ptr_eq(engine.store(), &state.store)
+                && engine.remote().session().is_native()
+                && !engine.remote().session().is_revoked()
+        })
+    }
+
+    fn copy_same_engine(&self, identity: &CopyUiIdentity, cx: &App) -> bool {
+        let state = self.app.read(cx);
+        state.shown
+            && state.org_visibility_epoch() == identity.org_epoch
+            && state.mode.context == state::account_context::TeamsContext::Work
+            && state.mode.demo == identity.demo
+            && identity
+                .store
+                .upgrade()
+                .is_some_and(|store| Arc::ptr_eq(&store, &state.store))
+            && (if identity.demo {
+                state.engine.is_none() && identity.engine.is_none() && identity.session.is_none()
+            } else {
+                identity
+                    .engine
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .zip(state.engine.as_ref())
+                    .is_some_and(|(previous, current)| {
+                        Arc::ptr_eq(&previous, current)
+                            && Arc::ptr_eq(current.store(), &state.store)
+                    })
+            })
+    }
+
+    fn copy_same_account(&self, identity: &CopyUiIdentity, cx: &App) -> bool {
+        self.copy_same_engine(identity, cx)
+            && (identity.demo
+                || identity.session.as_ref().is_some_and(|guard| {
+                    guard.is_current()
+                        && self.app.read(cx).engine.as_ref().is_some_and(|engine| {
+                            engine.remote().session().cache_key() == guard.expected_key()
+                        })
+                }))
+    }
+
+    fn copy_identity_current(&self, identity: &CopyUiIdentity, cx: &App) -> bool {
+        self.copy_same_account(identity, cx)
+            && !self.app.read(cx).mode.read_only
+            && !self.covered
+            && self.current_library_generation(identity.generation)
+            && self.channel_id().as_deref() == Some(identity.conversation.as_str())
+            && self
+                .shared
+                .path
+                .as_ref()
+                .is_some_and(|path| path.current() == &identity.parent)
+            && self
+                .library_entry(identity.source_index, identity.generation)
+                .as_ref()
+                .is_some_and(|entry| copy_identity_only(entry) == identity.source)
+    }
+
+    fn open_copy_picker(&mut self, index: usize, generation: u64, cx: &mut Context<Self>) {
+        if !self.copy_available(cx) || !self.current_library_generation(generation) {
+            return;
+        }
+        let Some(source) = self.library_entry(index, generation) else {
+            return;
+        };
+        let Some(path) = self.shared.path.as_ref() else {
+            return;
+        };
+        let parent = path.current().clone();
+        let root = path.crumbs().len() == 1;
+        if source.is_folder() || !source.can_modify_in(&parent) {
+            return;
+        }
+        let Some(conversation) = self.channel_id() else {
+            return;
+        };
+        let Listing::Ready(entries) = &self.shared.listing else {
+            return;
+        };
+        let mut destinations = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                entry.is_folder() && entry.can_modify_in(&parent) && entry.id != source.id
+            })
+            .map(|(index, entry)| CopyUiDestination {
+                index,
+                entry: copy_identity_only(entry),
+            });
+        let folders = destinations
+            .by_ref()
+            .take(MAX_COPY_DESTINATIONS)
+            .collect::<Vec<_>>();
+        let truncated = destinations.next().is_some();
+        if folders.is_empty() {
+            self.show_notice(&tr("shared_tab.copy_no_destination"), cx);
+            return;
+        }
+        self.shared.invalidate_library_generation();
+        let generation = self.shared.generation;
+        let identity = {
+            let state = self.app.read(cx);
+            CopyUiIdentity {
+                conversation,
+                parent,
+                root,
+                source_index: index,
+                source: copy_identity_only(&source),
+                generation,
+                org_epoch: state.org_visibility_epoch(),
+                demo: state.mode.demo,
+                engine: state.engine.as_ref().map(Arc::downgrade),
+                store: Arc::downgrade(&state.store),
+                session: state.engine.as_ref().and_then(|engine| {
+                    let session = engine.remote().session();
+                    session.epoch_guard(session.cache_key())
+                }),
+            }
+        };
+        if !identity.demo && identity.session.is_none() {
+            return;
+        }
+        self.shared.copy_picker = Some(CopyPicker {
+            identity,
+            destinations: folders,
+            truncated,
+            selected: None,
+        });
+        cx.notify();
+    }
+
+    fn confirm_copy(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let Some(picker) = self.shared.copy_picker.as_ref() else {
+            return;
+        };
+        if generation != picker.identity.generation {
+            return;
+        }
+        if !self.copy_identity_current(&picker.identity, cx)
+            || self.shared.pending_copy.is_some()
+            || self.shared.mutation_running.is_some()
+            || self.shared.uploads_running != 0
+            || self.shared.creations_running != 0
+        {
+            self.shared.copy_picker = None;
+            self.show_notice(&tr("shared_tab.item_changed"), cx);
+            cx.notify();
+            return;
+        }
+        let Some(destination) = picker
+            .selected
+            .and_then(|selected| picker.destinations.get(selected))
+            .cloned()
+        else {
+            return;
+        };
+        if !self
+            .library_entry(destination.index, generation)
+            .as_ref()
+            .is_some_and(|entry| copy_identity_only(entry) == destination.entry)
+        {
+            self.shared.copy_picker = None;
+            self.show_notice(&tr("shared_tab.item_changed"), cx);
+            cx.notify();
+            return;
+        }
+        let picker = self
+            .shared
+            .copy_picker
+            .take()
+            .expect("validated copy picker");
+        let identity = picker.identity;
+        let folder = destination.entry.folder();
+        if identity.demo {
+            if self
+                .demo_library
+                .children(&folder.item_id)
+                .iter()
+                .any(|entry| entry.name.to_lowercase() == identity.source.name.to_lowercase())
+            {
+                self.show_notice(&tr("shared_tab.name_conflict"), cx);
+            } else {
+                self.demo_library.add_file(
+                    &folder.item_id,
+                    &identity.source.name,
+                    identity.source.size,
+                );
+                self.load_library(cx);
+            }
+            cx.notify();
+            return;
+        }
+        let native = {
+            let state = self.app.read(cx);
+            state.engine.as_ref().and_then(|engine| {
+                engine
+                    .library_copy_context(
+                        &identity.conversation,
+                        &identity.parent,
+                        &identity.source,
+                        &destination.entry,
+                    )
+                    .ok()
+                    .flatten()
+            })
+        };
+        let Some(native) = native else {
+            self.show_notice(&tr("shared_tab.copy_not_started"), cx);
+            return;
+        };
+        if !self.copy_same_account(&identity, cx) || !native.is_current() {
+            self.show_notice(&tr("shared_tab.copy_not_started"), cx);
+            return;
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        if !self.app.update(cx, |state, _| {
+            state.register_org_leave_cancellation(identity.org_epoch, &flag)
+        }) {
+            self.show_notice(&tr("shared_tab.item_changed"), cx);
+            return;
+        }
+        self.shared.pending_copy = Some(PendingCopy {
+            identity: identity.clone(),
+            destination: folder,
+            flag: flag.clone(),
+        });
+        let stopped = flag.clone();
+        let receiver = runtime::spawn(async move { native.copy(&stopped).await });
+        cx.notify();
+        let watch = flag.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(200))
+                    .await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        let Some(pending) = this.shared.pending_copy.as_ref() else {
+                            return false;
+                        };
+                        if !Arc::ptr_eq(&pending.flag, &watch) {
+                            return false;
+                        }
+                        if !this.copy_identity_current(&pending.identity, cx) {
+                            watch.store(true, Ordering::Release);
+                        }
+                        !watch.load(Ordering::Acquire)
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let outcome = match receiver.await {
+                Ok(Ok(outcome)) => outcome,
+                Ok(Err(_)) => LibraryCopyOutcome::Unconfirmed,
+                Err(_) => LibraryCopyOutcome::Unconfirmed,
+            };
+            this.update(cx, |this, cx| {
+                if !this
+                    .shared
+                    .pending_copy
+                    .as_ref()
+                    .is_some_and(|pending| Arc::ptr_eq(&pending.flag, &flag))
+                {
+                    return;
+                }
+                let pending = this.shared.pending_copy.take().expect("owned copy");
+                let same_account = this.copy_same_account(&pending.identity, cx);
+                let same_engine = this.copy_same_engine(&pending.identity, cx);
+                let same_folder = same_engine
+                    && match &this.shared.path {
+                        Some(path) => {
+                            path.current() == &pending.identity.parent
+                                || path.current() == &pending.destination
+                        }
+                        None => {
+                            pending.identity.root
+                                && matches!(&this.shared.listing, Listing::Loading)
+                                && this.channel_id().as_deref()
+                                    == Some(pending.identity.conversation.as_str())
+                        }
+                    };
+                if same_account {
+                    let key = match &outcome {
+                        LibraryCopyOutcome::Verified => None,
+                        LibraryCopyOutcome::NotSubmitted => Some("shared_tab.copy_not_started"),
+                        _ => Some("shared_tab.copy_unconfirmed"),
+                    };
+                    if let Some(key) = key {
+                        this.show_notice(&tr(key), cx);
+                    }
+                }
+                if same_folder && !matches!(&outcome, LibraryCopyOutcome::NotSubmitted) {
+                    this.load_library(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn toggle_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.app.read(cx).mode.read_only || self.shared.mutation_running.is_some() {
+        if self.app.read(cx).mode.read_only
+            || self.shared.mutation_running.is_some()
+            || self.shared.pending_copy.is_some()
+            || self.shared.copy_picker.is_some()
+        {
             return;
         }
         if self.shared.new_folder_open {
@@ -1891,6 +2377,8 @@ impl ConversationView {
 
     fn create_folder(&mut self, cx: &mut Context<Self>) {
         if !self.shared.new_folder_open
+            || self.shared.pending_copy.is_some()
+            || self.shared.copy_picker.is_some()
             || self.app.read(cx).mode.read_only
             || self.pane != ChannelPane::Shared
             || self.shared.scope != SharedScope::Library
@@ -1965,6 +2453,8 @@ impl ConversationView {
             && self.shared.mutation_running.is_none()
             && self.shared.uploads_running == 0
             && self.shared.creations_running == 0
+            && self.shared.pending_copy.is_none()
+            && self.shared.copy_picker.is_none()
             && matches!(&self.shared.listing, Listing::Ready(_))
     }
 
@@ -1988,6 +2478,23 @@ impl ConversationView {
     }
 
     pub(super) fn cancel_bulk_delete_if_session_changed(&mut self, cx: &App) {
+        if self
+            .shared
+            .copy_picker
+            .as_ref()
+            .is_some_and(|picker| !self.copy_identity_current(&picker.identity, cx))
+        {
+            self.shared.copy_picker = None;
+            self.shared.generation += 1;
+        }
+        if self
+            .shared
+            .pending_copy
+            .as_ref()
+            .is_some_and(|pending| !self.copy_identity_current(&pending.identity, cx))
+        {
+            self.shared.cancel_copy();
+        }
         if self
             .shared
             .access_overview
@@ -2297,7 +2804,11 @@ impl ConversationView {
     }
 
     fn pick_upload(&mut self, cx: &mut Context<Self>) {
-        if self.shared.mutation_running.is_some() || self.app.read(cx).mode.read_only {
+        if self.shared.pending_copy.is_some()
+            || self.shared.copy_picker.is_some()
+            || self.shared.mutation_running.is_some()
+            || self.app.read(cx).mode.read_only
+        {
             return;
         }
         let Some(target) = self.shared.path.as_ref().map(|path| path.current().clone()) else {
@@ -2338,7 +2849,10 @@ impl ConversationView {
             self.show_notice(&tr("shared_tab.access_upload_blocked"), cx);
             return;
         }
-        if self.shared.mutation_running.is_some() {
+        if self.shared.pending_copy.is_some()
+            || self.shared.copy_picker.is_some()
+            || self.shared.mutation_running.is_some()
+        {
             self.app.update(cx, |state, cx| {
                 state.raise_notice(tr("shared_tab.change_running"), None, cx)
             });
@@ -3150,6 +3664,120 @@ mod tests {
                 assert!(cancel.load(Ordering::Acquire));
                 app.update(cx, |state, cx| state.set_shown(true, cx));
                 assert!(!view.folder_archive_context_matches(&pre_switch, cx));
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn library_copy_demo_is_explicit_preserves_source_and_never_replaces(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{ChannelPane, ConversationView, Listing, SharedCommand, SharedScope};
+        use crate::app_state::{AppState, Mode, Selection};
+        use gpui_kit::{AppContext as _, WindowOptions};
+        use std::sync::Arc;
+        use store::Store;
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        crate::demo::seed(&store);
+        let (handle, view) = cx.update(|cx| {
+            let app = cx.new(|_| {
+                let mut state = AppState::new(
+                    store,
+                    Mode {
+                        demo: true,
+                        read_only: false,
+                        ..Default::default()
+                    },
+                );
+                state.sidebar.teams = state.store.sidebar().unwrap().teams;
+                state.selection = Some(Selection::Channel("demo-channel-1-1".into()));
+                state
+            });
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ConversationView::new(app, window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.select_pane(ChannelPane::Shared, cx);
+                view.run_shared(SharedCommand::Scope(SharedScope::Library), window, cx);
+                assert!(view.copy_available(cx));
+                let Listing::Ready(entries) = &view.shared.listing else {
+                    panic!("demo library")
+                };
+                let index = entries
+                    .iter()
+                    .position(|entry| entry.name == "Postmortem-Draft.docx")
+                    .unwrap();
+                let source = entries[index].clone();
+                let previous = view.shared.generation;
+                view.run_shared(SharedCommand::CopyTo(index, previous), window, cx);
+                let picker = view.shared.copy_picker.as_ref().unwrap();
+                let generation = picker.identity.generation;
+                assert_ne!(generation, previous);
+                let target = picker
+                    .destinations
+                    .iter()
+                    .position(|item| item.entry.name == "Specs")
+                    .unwrap();
+                let folder = picker.destinations[target].entry.folder();
+                let before = view.demo_library.children(&folder.item_id).len();
+                view.run_shared(SharedCommand::ConfirmCopy(generation), window, cx);
+                assert_eq!(view.demo_library.children(&folder.item_id).len(), before);
+                view.run_shared(
+                    SharedCommand::SelectCopyDestination(target, generation),
+                    window,
+                    cx,
+                );
+                view.run_shared(SharedCommand::ConfirmCopy(previous), window, cx);
+                assert_eq!(view.demo_library.children(&folder.item_id).len(), before);
+                view.run_shared(SharedCommand::ConfirmCopy(generation), window, cx);
+                let children = view.demo_library.children(&folder.item_id);
+                assert_eq!(children.len(), before + 1);
+                let copied = children
+                    .iter()
+                    .find(|entry| entry.name == source.name)
+                    .unwrap();
+                assert_ne!(copied.id, source.id);
+                assert_eq!(copied.size, source.size);
+                let Listing::Ready(entries) = &view.shared.listing else {
+                    panic!("demo library")
+                };
+                let index = entries
+                    .iter()
+                    .position(|entry| entry.id == source.id)
+                    .unwrap();
+                assert_eq!(entries[index].name, source.name);
+                let copy_generation = view.shared.generation;
+                view.run_shared(SharedCommand::CopyTo(index, copy_generation), window, cx);
+                let picker = view.shared.copy_picker.as_ref().unwrap();
+                let copy_generation = picker.identity.generation;
+                let target = picker
+                    .destinations
+                    .iter()
+                    .position(|item| item.entry.id == folder.item_id)
+                    .unwrap();
+                view.run_shared(
+                    SharedCommand::SelectCopyDestination(target, copy_generation),
+                    window,
+                    cx,
+                );
+                view.run_shared(SharedCommand::ConfirmCopy(copy_generation), window, cx);
+                assert_eq!(
+                    view.demo_library.children(&folder.item_id).len(),
+                    before + 1
+                );
+                view.app.update(cx, |state, _| state.mode.read_only = true);
+                assert!(!view.copy_available(cx));
+                view.run_shared(
+                    SharedCommand::CopyTo(index, view.shared.generation),
+                    window,
+                    cx,
+                );
+                assert!(view.shared.copy_picker.is_none());
             });
         })
         .unwrap();
