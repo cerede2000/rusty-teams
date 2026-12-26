@@ -1,20 +1,20 @@
-name: Bounded copy observation and verification
+name: Bounded folder download metadata validation
 on:
   push:
-    branches: [ci/1127-copy-bounded-observation]
+    branches: [ci/1127-folder-download-manifest]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-copy-bounded-observation
+  group: library-folder-download-manifest
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 32ccddb788ce320f580fc067ff4ae9305d2249b3
+  SOURCE_SHA: 064583586ae6855f1d9533549b66a0081ecc20ba
 jobs:
   demo:
-    name: Linux bounded Copy state machine tests
+    name: Linux folder manifest validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,31 +39,15 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/copy.rs crates/graph/src/lib.rs crates/session/src/trusted_url.rs crates/session/src/strict_copy.rs crates/session/src/native.rs crates/session/src/session.rs crates/session/src/lib.rs
-      - name: Run copy validation regressions and full library tests
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs
+      - name: Validate manifest and full libraries
         run: |
           set -o pipefail
-          cargo test --lib -p graph -p session -p teams-core 2>&1 | tee "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'library_copy_requires_fresh_ordinary_direct_children .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'library_copy_monitor_never_treats_acceptance_or_progress_as_success .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'library_copy_result_requires_exact_distinct_new_file_at_destination .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'library_copy_preflight_reads_only_exact_items_and_honors_cancel .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'library_copy_monitor_url_refuses_origin_and_path_smuggling .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'strict_copy_uses_actual_location_not_body .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'strict_copy_never_retries_or_redirects_submission .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'strict_copy_rejects_ambiguous_location .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'strict_copy_monitor_rejects_stale_session_before_network .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'strict_copy_monitor_never_follows_redirects .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'strict_copy_monitor_is_anonymous_and_bounded .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'strict_copy_submission_fails_closed_before_token_lookup .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'strict_copy_request_pins_name_and_fail_on_conflict .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'strict_copy_lost_response_is_not_replayed .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'strict_copy_cancelled_while_queued_never_looks_up_token .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'strict_copy_ambiguous_retry_after_cannot_trigger_early_poll .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'library_copy_observation_requires_independent_verified_item .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'library_copy_observation_bounds_polls_deadline_and_retry_after .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'library_copy_observation_does_not_verify_unknown_or_stopped_reports .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'library_copy_preflight_stale_session_stops_before_destination .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'library_copy_observation_verifies_exact_graph_id_not_resource_location .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          cargo test --lib -p graph -p teams-core 2>&1 | tee "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'folder_manifest_rejects_untrusted_entries_and_names .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'folder_manifest_bounds_tree_and_rejects_cycles_duplicate_names .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'folder_manifest_continuation_accepts_only_same_collection .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'folder_manifest_reads_exact_nested_pages_and_preserves_empty_folder .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'folder_manifest_never_returns_partial_or_stale_listing .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
