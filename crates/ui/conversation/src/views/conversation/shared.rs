@@ -2733,7 +2733,8 @@ impl ConversationView {
     fn upload_picker_context(&self, cx: &App) -> Option<LibraryUploadPickerContext> {
         let state = self.app.read(cx);
         if !self.shared_active() || self.covered || self.shared.scope != SharedScope::Library
-            || !state.shown || !self.library_mutation_allowed(cx) || self.access_overview_active(cx)
+            || !state.shown || state.mode.read_only || self.shared.mutation_running.is_some()
+            || !matches!(&self.shared.listing, Listing::Ready(_)) || self.access_overview_active(cx)
             || (!state.mode.demo && state.engine.is_none())
         {
             return None;
