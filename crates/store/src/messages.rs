@@ -1204,13 +1204,16 @@ mod tests {
         let page = [sample_message("new", 1, "<p>mustnotpublishword</p>")];
         std::thread::scope(|scope| {
             let (started, waiting) = std::sync::mpsc::channel();
-            let pending = scope.spawn(|| {
+            let store = &store;
+            let page = &page;
+            let expected_oldest = state.oldest_loaded;
+            let pending = scope.spawn(move || {
                 store.insert_shared_channel_history_if_current(
                     "t",
                     "c",
                     "original-cursor",
-                    state.oldest_loaded,
-                    &page,
+                    expected_oldest,
+                    page,
                     || {
                         let _ = started.send(());
                         true
@@ -1218,6 +1221,7 @@ mod tests {
                 )
             });
             waiting.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
             transaction.commit().unwrap();
             assert_eq!(pending.join().unwrap().unwrap(), None);
         });
