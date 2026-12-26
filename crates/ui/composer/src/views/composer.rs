@@ -123,16 +123,33 @@ enum UploadEvent {
     Finished(UploadResult),
 }
 
+/// Original upload owner and full logical ordinary reservation. The
+/// Tokio worker, event receiver and active handle each retain it until their
+/// own exit; cleanup can inherit it without re-resolving a changed account.
+struct UploadWorkflow {
+    engine: Arc<crate::backend::Engine>,
+    ordinary: Arc<Vec<session::OrdinaryFileLease>>,
+}
+
 enum UploadHandle {
-    Network(tokio::task::AbortHandle),
+    Network {
+        abort: tokio::task::AbortHandle,
+        workflow: Arc<UploadWorkflow>,
+    },
     Demo(Task<()>),
 }
 
 impl UploadHandle {
-    fn cancel(self) {
+    fn cancel(self) -> Option<Arc<UploadWorkflow>> {
         match self {
-            UploadHandle::Network(handle) => handle.abort(),
-            UploadHandle::Demo(task) => drop(task),
+            UploadHandle::Network { abort, workflow } => {
+                abort.abort();
+                Some(workflow)
+            }
+            UploadHandle::Demo(task) => {
+                drop(task);
+                None
+            }
         }
     }
 }
@@ -236,6 +253,7 @@ pub struct Composer {
     #[cfg(test)]
     prefetched_channel: Option<String>,
     draft_thread: Option<String>,
+    attachment_picker_identity: Arc<()>,
     inline: bool,
     replies: Vec<ReplyPreview>,
     editing: Option<EditPreview>,
@@ -398,6 +416,7 @@ impl Composer {
             #[cfg(test)]
             prefetched_channel: None,
             draft_thread: None,
+            attachment_picker_identity: Arc::new(()),
             inline: false,
             replies: Vec::new(),
             editing: None,
@@ -1269,15 +1288,16 @@ impl Composer {
             self.draft_before_edit = None;
             let carry = self.carry_images_into.take().as_deref() == Some(conversation_id);
             self.conversation_id = Some(conversation_id.to_owned());
+            self.attachment_picker_identity = Arc::new(());
             self.close_rewrite();
             self.close_attach_menu(window, cx);
-            self.cancel_uploads();
+            let cancelled_owners = self.cancel_uploads();
             let dropped = if carry {
                 self.tray.keep_images_only()
             } else {
                 self.tray.clear()
             };
-            self.discard_uploaded(dropped, cx);
+            self.discard_uploaded_with_owners(dropped, cancelled_owners, cx);
             self.remove_orphan_image_tokens(window, cx);
             self.replies.clear();
             self.link.reset();
@@ -1337,6 +1357,7 @@ impl Composer {
     }
 
     pub fn begin_edit(&mut self, draft: Outgoing, window: &mut Window, cx: &mut Context<Self>) {
+        self.attachment_picker_identity = Arc::new(());
         if self.editing.is_none() {
             self.save_draft_now(cx);
             let image_ids = self.live_image_ids(cx);
@@ -1627,6 +1648,7 @@ impl Composer {
         let Some(outgoing) = self.outgoing(cx) else {
             return;
         };
+        self.attachment_picker_identity = Arc::new(());
         self.typing.reset();
         self.load_draft(Draft::default(), InputContent::new(""), window, cx);
         self.mention_inputs.clear();
@@ -1679,7 +1701,7 @@ impl Composer {
 
     pub fn restore(&mut self, outgoing: &Outgoing, window: &mut Window, cx: &mut Context<Self>) {
         let image_ids = if outgoing.edit.is_none() {
-            self.cancel_uploads();
+            let _ = self.cancel_uploads();
             self.tray.restore(&outgoing.images, &outgoing.files)
         } else {
             Vec::new()
@@ -1694,6 +1716,7 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.attachment_picker_identity = Arc::new(());
         self.mention_inputs.clear();
         let text = outgoing.draft.text();
         let mut content = InputContent::new(text.to_owned());
