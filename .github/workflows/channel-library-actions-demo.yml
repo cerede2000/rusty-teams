@@ -1,17 +1,17 @@
-name: Access overview actual demo evidence
+name: Single-file Copy actual demo evidence
 on:
   push:
-    branches: [ci/1127-version-history-strict-ui-demo]
+    branches: [ci/1127-copy-strict-ui-demo]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-version-history-strict-demo
+  group: library-copy-strict-demo
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: f975fd58678bf231933525e051db4a401b37441c
+  SOURCE_SHA: f65fd6ab6a3c5c53224d05a5b8bc18081b8299b7
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -190,25 +190,25 @@ jobs:
           read -r px py <<<"$point"
           xdotool mousemove "$px" "$py" click 3
           sleep 1
-          shot screenshots/demo-version-menu.png
-          click_label screenshots/demo-version-menu.png "Version history read-only" 300 130 1270 790
-          sleep 2
-          shot screenshots/demo-version-history.png
-          locate screenshots/demo-version-history.png "Version history read-only" 390 120 1270 790
-          locate screenshots/demo-version-history.png "Version 3.0" 390 120 1270 790
-          locate screenshots/demo-version-history.png "Version 2.0" 390 120 1270 790
-          locate screenshots/demo-version-history.png "Version 1.0" 390 120 1270 790
-          locate screenshots/demo-version-history.png "Mara Lindqvist" 390 120 1270 790
-          locate screenshots/demo-version-history.png "Tobias Klein" 390 120 1270 790
-          click_label screenshots/demo-version-history.png "Close" 1150 120 1270 250
-          shot screenshots/demo-version-closed.png
-          locate screenshots/demo-version-closed.png "Postmortem-Draft.docx" 420 210 850 780
-          printf '%s\n' "Actual synthetic demo library file menu Version history opened and closed. Three numeric labels, known authors, read-only panel. No download/restore or live SharePoint data." > screenshots/UI-CHECKS.txt
+          shot screenshots/demo-copy-menu.png
+          click_label screenshots/demo-copy-menu.png "Copy to" 300 130 1270 790
+          shot screenshots/demo-copy-picker.png
+          locate screenshots/demo-copy-picker.png "Postmortem-Draft.docx" 390 120 1270 790 >/dev/null
+          click_label screenshots/demo-copy-picker.png "Specs" 390 120 1270 700
+          shot screenshots/demo-copy-selected.png
+          click_label screenshots/demo-copy-selected.png "Copy" 390 650 1270 795
+          shot screenshots/demo-copy-source-preserved.png
+          locate screenshots/demo-copy-source-preserved.png "Postmortem-Draft.docx" 420 210 850 780 >/dev/null
+          click_label screenshots/demo-copy-source-preserved.png "Specs" 420 210 850 780
+          shot screenshots/demo-copy-destination.png
+          locate screenshots/demo-copy-destination.png "Specs" 390 120 1270 240 >/dev/null
+          locate screenshots/demo-copy-destination.png "Postmortem-Draft.docx" 420 210 850 780 >/dev/null
+          printf '%s\n' "Authentic synthetic library: explicit file Copy to menu, selected direct Specs folder, clicked Copy, original file remained at source, destination contains same named new file. Exact GPUI regression checks unique ID, size, duplicate no overwrite, original filter and stale team. No actual SharePoint or remote operation." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: library-version-history-strict-demo
+          name: library-copy-strict-demo
           path: screenshots/
           if-no-files-found: warn
           retention-days: 7
