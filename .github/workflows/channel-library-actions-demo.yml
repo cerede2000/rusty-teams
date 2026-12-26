@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: f189ff697599c71db75610e0b4a1871ecffbeb2d
+  SOURCE_SHA: 5268cc3e41bd9b7c4c72a56ea0462658a7be52be
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -65,5 +65,6 @@ jobs:
           grep -E 'strict_folder_create_operation_claims_anchor_and_advances_only_verified_steps .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_create_operation_refuses_unverified_parent_initial_change_and_duplicate_dispatch .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_create_operation_stops_after_cancel_conflict_and_uncertain_receipt .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_folder_create_operation_refuses_second_root_and_parent_outside_selected_tree .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
