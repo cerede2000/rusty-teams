@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 389816bd54ddfe1f4446fb06b000b83376d605d1
+  SOURCE_SHA: 0d696fd9553e245a607da3dad8e5d37609a8f8da
 jobs:
   demo:
     name: Linux folder ZIP validation
@@ -85,7 +85,9 @@ jobs:
       - name: Validate selected archive UI and existing controls
         run: |
           set -o pipefail
-          cargo test --locked --lib -p app-conversation selected_archive_demo_explicit_selection_confirmation_and_stale_owner
+          cargo test --locked --lib -p app-conversation selected_archive
+          cargo test --locked --lib -p app-conversation bulk_selection
+          cargo test --locked --lib -p app-conversation select_all
           cargo test --locked --lib -p app-conversation folder_archive_context_rejects_refresh_cover_and_org_reentry
           cargo test --locked --lib -p app-conversation library_more_actions
           cargo test --locked --lib -p app-conversation access_overview
