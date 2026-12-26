@@ -1,7 +1,7 @@
 name: Downloads panel layout validation
 on:
   push:
-    branches: [ci/1127-downloads-visible-history]
+    branches: [ci/1127-downloads-visible-history-current-main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: a010287492f9c97fa05bf57763fad53fe61f1ddc
+  SOURCE_SHA: da9b92c1b7c8197ae73973ac5610ee85a36435ec
 jobs:
   demo:
     name: Linux Downloads layout validation
