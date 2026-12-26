@@ -1,20 +1,20 @@
-name: Sanitized read-only access overview
+name: Access overview user interface validation
 on:
   push:
-    branches: [ci/1127-access-overview-read-only]
+    branches: [ci/1127-access-overview-ui]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-access-overview-read-only
+  group: library-access-overview-ui
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: bcac3dbd65fb7e6af471af3ae4b6c298e4990878
+  SOURCE_SHA: 60f67b11f633414cd52324ee2a5928af2d457b2d
 jobs:
   demo:
-    name: Linux read-only access validation
+    name: Linux access overview UI validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/session/src/strict_permissions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/session/src/strict_permissions.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/sidebar/src/views/downloads_dialog.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
       - name: Validate manifest and full libraries
         run: |
           set -o pipefail
@@ -76,6 +76,12 @@ jobs:
           grep -E 'access_overview_redacted_debug_and_meaningful_inheritance .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_empty_and_postread_change .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_cancel_during_inflight_read_stops_followups .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Validate read-only access panel and stale organization
+        run: |
+          set -o pipefail
+          cargo test --locked --lib -p app-conversation access_overview_demo 2>&1 | tee "$RUNNER_TEMP/access-panel.log"
+          grep -E 'access_overview_demo_read_only_closes_and_clears_on_org_switch .*ok' "$RUNNER_TEMP/access-panel.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
