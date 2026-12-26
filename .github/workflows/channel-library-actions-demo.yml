@@ -1,17 +1,17 @@
-name: Selected archive plan validation
+name: Strict archive metadata validation
 on:
   push:
-    branches: [ci/1127-selected-archive-plan]
+    branches: [ci/1127-selected-archive-strict-metadata]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-selected-archive-plan
+  group: library-selected-archive-strict-metadata
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 5e29227c95fc28a4eb4bddd31d988d72f554f29d
+  SOURCE_SHA: f487f5eab1c0a5c44d255d0235adc9471cba50ec
 jobs:
   demo:
     name: Linux folder ZIP validation
@@ -39,11 +39,11 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/session/src/strict_archive_metadata.rs crates/session/src/strict_permissions.rs crates/session/src/session.rs crates/session/src/lib.rs
       - name: Validate manifest and full libraries
         run: |
           set -o pipefail
-          cargo test --locked --lib -p graph -p teams-core 2>&1 | tee "$RUNNER_TEMP/folder-manifest-tests.log"
+          cargo test --locked --lib -p graph -p session -p teams-core 2>&1 | tee "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_manifest_rejects_untrusted_entries_and_names .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_manifest_bounds_tree_and_rejects_cycles_duplicate_names .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_manifest_continuation_accepts_only_same_collection .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
@@ -54,6 +54,10 @@ jobs:
           grep -E 'selected_archive_roots_are_explicit_and_independently_revalidated .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'selected_archive_roots_reject_duplicates_foreign_items_and_limits .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'selected_archive_budget_is_global_across_individually_valid_roots .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'archive_metadata_projects_only_exact_ordinary_items .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'archive_metadata_cursor_preserves_exact_collection_and_original_key .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'archive_metadata_native_exact_get_no_redirect_or_raw_secret .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'archive_metadata_native_stalled_get_stops_and_page_only_is_refused .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
       - name: Validate local archive and existing downloads
         run: |
           set -o pipefail
