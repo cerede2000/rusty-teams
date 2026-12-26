@@ -59,23 +59,47 @@ impl DirectLibraryFolder {
         let parent = entry.parent_item_id.as_deref()?;
         let tag = entry.e_tag.as_deref()?;
         let valid_id = |id: &str| {
-            !id.is_empty() && id.len() <= 512
-                && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'!' | b'-' | b'_'))
+            !id.is_empty()
+                && id.len() <= 512
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'!' | b'-' | b'_'))
         };
-        if !entry.is_folder() || ![entry.drive_id.as_str(), entry.id.as_str(), parent].into_iter().all(valid_id)
+        if !entry.is_folder()
+            || ![entry.drive_id.as_str(), entry.id.as_str(), parent]
+                .into_iter()
+                .all(valid_id)
             || entry.id == parent
-            || entry.name.trim().is_empty() || entry.name.len() > 255 || entry.name.chars().any(char::is_control)
-            || tag.trim().is_empty() || tag.trim() == "*" || tag.len() > 1024 || tag.chars().any(char::is_control)
+            || entry.name.trim().is_empty()
+            || entry.name.len() > 255
+            || entry.name.chars().any(char::is_control)
+            || tag.trim().is_empty()
+            || tag.trim() == "*"
+            || tag.len() > 1024
+            || tag.chars().any(char::is_control)
         {
             return None;
         }
-        Some(Self { folder: entry.folder(), parent_id: parent.into(), name: entry.name.clone(), e_tag: tag.into() })
+        Some(Self {
+            folder: entry.folder(),
+            parent_id: parent.into(),
+            name: entry.name.clone(),
+            e_tag: tag.into(),
+        })
     }
 
-    pub fn folder(&self) -> &DriveFolder { &self.folder }
-    pub fn parent_id(&self) -> &str { &self.parent_id }
-    pub fn name(&self) -> &str { &self.name }
-    pub fn e_tag(&self) -> &str { &self.e_tag }
+    pub fn folder(&self) -> &DriveFolder {
+        &self.folder
+    }
+    pub fn parent_id(&self) -> &str {
+        &self.parent_id
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn e_tag(&self) -> &str {
+        &self.e_tag
+    }
 }
 
 const MAX_DIRECT_LIBRARY_CRUMBS: usize = 17;
@@ -91,7 +115,10 @@ pub struct LibraryPath {
 impl LibraryPath {
     /// Legacy/demo path: never infer a channel proof from display crumbs.
     pub fn new(root: Crumb) -> Self {
-        LibraryPath { crumbs: vec![root], direct_prefix: Vec::new() }
+        LibraryPath {
+            crumbs: vec![root],
+            direct_prefix: Vec::new(),
+        }
     }
 
     /// The caller must pass the actual original channel filesFolder result,
@@ -127,15 +154,24 @@ impl LibraryPath {
     /// when every navigation step was an ordinary direct candidate. This is
     /// input to future strict preflight; it does not authorize any mutation.
     pub fn original_direct_chain(&self) -> Option<(&[DirectLibraryFolder], &str)> {
-        (!self.direct_prefix.is_empty() && self.direct_prefix.len() == self.crumbs.len())
-            .then(|| (self.direct_prefix.as_slice(), self.crumbs[0].web_url.as_str()))
+        (!self.direct_prefix.is_empty() && self.direct_prefix.len() == self.crumbs.len()).then(
+            || {
+                (
+                    self.direct_prefix.as_slice(),
+                    self.crumbs[0].web_url.as_str(),
+                )
+            },
+        )
     }
 
     pub fn enter(&mut self, entry: &DriveEntry) {
         if self.direct_prefix.len() == self.crumbs.len()
             && self.direct_prefix.len() < MAX_DIRECT_LIBRARY_CRUMBS
             && entry.can_modify_in(self.current())
-            && !self.direct_prefix.iter().any(|crumb| crumb.folder.item_id == entry.id || crumb.parent_id == entry.id)
+            && !self
+                .direct_prefix
+                .iter()
+                .any(|crumb| crumb.folder.item_id == entry.id || crumb.parent_id == entry.id)
             && let Some(identity) = DirectLibraryFolder::admitted(entry)
         {
             self.direct_prefix.push(identity);
@@ -764,7 +800,9 @@ mod tests {
         legacy.enter(&direct_folder("Nested", &root.id));
         assert!(legacy.original_direct_chain().is_none());
         let ordinary = LibraryPath::new(Crumb {
-            name: root.name.clone(), folder: root.folder(), web_url: root.web_url.clone(),
+            name: root.name.clone(),
+            folder: root.folder(),
+            web_url: root.web_url.clone(),
         });
         assert!(ordinary.original_direct_chain().is_none());
         let mut foreign = direct_folder("Foreign", &root.id);
@@ -792,11 +830,17 @@ mod tests {
             previous = folder.id.clone();
             path.enter(&folder);
         }
-        assert_eq!(path.original_direct_chain().unwrap().0.len(), MAX_DIRECT_LIBRARY_CRUMBS);
+        assert_eq!(
+            path.original_direct_chain().unwrap().0.len(),
+            MAX_DIRECT_LIBRARY_CRUMBS
+        );
         path.enter(&direct_folder("TooDeep", &previous));
         assert!(path.original_direct_chain().is_none());
         path.go_to(MAX_DIRECT_LIBRARY_CRUMBS - 1);
-        assert_eq!(path.original_direct_chain().unwrap().0.len(), MAX_DIRECT_LIBRARY_CRUMBS);
+        assert_eq!(
+            path.original_direct_chain().unwrap().0.len(),
+            MAX_DIRECT_LIBRARY_CRUMBS
+        );
     }
 
     #[test]
