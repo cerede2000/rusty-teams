@@ -1,7 +1,7 @@
 name: Single-file Copy actual demo evidence
 on:
   push:
-    branches: [ci/1127-copy-strict-ui-demo]
+    branches: [ci/1127-copy-strict-demo]
   workflow_dispatch:
 permissions:
   contents: read
