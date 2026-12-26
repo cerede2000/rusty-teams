@@ -1,17 +1,17 @@
-name: Access overview upstream sync validation
+name: Access overview Unicode name validation
 on:
   push:
-    branches: [ci/1127-access-main-sync-dec26]
+    branches: [ci/1127-access-name-joiners]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-access-main-sync-dec26
+  group: library-access-name-joiners
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 9ec97f822921f3bff69b9372e7122878f163f456
+  SOURCE_SHA: 2b7b1e9e21e57c278b46d7bd2224502f4be6a5f4
 jobs:
   demo:
     name: Linux access overview UI validation
@@ -64,6 +64,7 @@ jobs:
           grep -E 'folder_download_final_observation_rejects_changed_empty_folder .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_publication_epoch_guard_is_weak_and_revoked .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_remote_page_transport_refuses_before_reading .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_name_preserves_joiners_but_rejects_disguised_links .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_projection_drops_every_secret_and_marks_unknown .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_legacy_only_if_v2_absent .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_requires_exact_ordinary_file .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
