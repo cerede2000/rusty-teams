@@ -309,15 +309,7 @@ fn validate_library_upload_name(name: &str) -> Result<()> {
 }
 
 fn library_upload_url(raw: &str) -> Option<String> {
-    use session::trusted_url::{HostRule, trusted_https_url};
-    const HOSTS: [HostRule; 4] = [
-        HostRule::Domain("sharepoint.com"),
-        HostRule::Domain("sharepoint.us"),
-        HostRule::Domain("1drv.com"),
-        HostRule::Domain("onedrive.com"),
-    ];
-    let url = trusted_https_url(raw, &HOSTS)?;
-    url.fragment().is_none().then(|| url.to_string())
+    session::trusted_url::library_upload_session_url(raw)
 }
 
 fn confirmed_library_upload(
