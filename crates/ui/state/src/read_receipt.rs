@@ -73,12 +73,20 @@ fn session_failure_kind(error: &session::Error) -> String {
         Error::NoFreshToken { .. } => "no token".to_owned(),
         Error::Api { status, .. } => format!("HTTP {status}"),
         Error::Cdp(_) | Error::WriteInterrupted(_) => "browser connection".to_owned(),
+        Error::FileMutationBusy => "file mutation busy".to_owned(),
+        Error::FileMutationUnavailable => "file mutation admission unavailable".to_owned(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_file_admission_errors_are_not_classified_as_network_or_login_failures() {
+        assert_eq!(session_failure_kind(&session::Error::FileMutationBusy), "file mutation busy");
+        assert_eq!(session_failure_kind(&session::Error::FileMutationUnavailable), "file mutation admission unavailable");
+    }
 
     #[test]
     fn one_read_mark_per_conversation_at_a_time() {
