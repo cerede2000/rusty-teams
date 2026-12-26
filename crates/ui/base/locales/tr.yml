@@ -3026,6 +3026,10 @@ shared_tab:
   item_locked: "Öğe kilitli. Kapatın veya daha sonra yeniden deneyin."
   permission_denied: "Bu öğeyi değiştirme izniniz yok."
   name_conflict: "Ad zaten kullanılıyor veya değişiklik başka bir işlemle çakışıyor."
+  upload_conflict_title: "%{name} zaten var"
+  upload_conflict_demo_body: "Bu önizlemede ayrı bir kopya yükleyebilirsiniz. Mevcut dosyayı değiştirme kullanılamıyor."
+  upload_copy: "Bir kopya yükle"
+  upload_unconfirmed: "Yükleme doğrulanamadı. Yeniden denemeden önce özgün klasörü yenileyin ve dosyanın bulunup bulunmadığını kontrol edin."
   copy_links: "Bağlantıları kopyala (%{count})"
   create_hint: Oluşturmak için Enter, iptal için Esc
   empty_library: Henüz dosya yok. Dosyaları buraya yükleyin veya bırakın.
