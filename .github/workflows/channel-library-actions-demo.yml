@@ -197,14 +197,20 @@ jobs:
           shot screenshots/demo-folder-zip-menu.png
           click_label screenshots/demo-folder-zip-menu.png "Download folder ZIP" 300 130 1270 790
           for _ in $(seq 1 80); do
-            if [[ -s "$TMPDIR/rusty-teams-demo/Specs 1.zip" ]]; then break; fi
+            if [[ -s "$TMPDIR/rusty-teams-demo/Specs (1).zip" ]]; then break; fi
             sleep 0.25
           done
-          test -s "$TMPDIR/rusty-teams-demo/Specs 1.zip"
+          if [[ ! -s "$TMPDIR/rusty-teams-demo/Specs (1).zip" ]]; then
+            shot screenshots/demo-folder-zip-timeout.png
+            find "$TMPDIR/rusty-teams-demo" -maxdepth 2 -type f -printf '%P %s bytes\n'
+            tail -n 80 "$RUNNER_TEMP/folder-demo.log"
+            echo "::error::Expected no-clobber archive was not written"
+            exit 1
+          fi
           test "$(cat "$TMPDIR/rusty-teams-demo/Specs.zip")" = existing-name-preserved
           test -z "$(find "$TMPDIR/rusty-teams-demo" -maxdepth 1 -name '*.part' -print)"
           shot screenshots/demo-folder-zip-saved.png
-          python3 - "$TMPDIR/rusty-teams-demo/Specs 1.zip" <<'PY' > screenshots/ARCHIVE-CHECKS.txt
+          python3 - "$TMPDIR/rusty-teams-demo/Specs (1).zip" <<'PY' > screenshots/ARCHIVE-CHECKS.txt
           import sys, zipfile
           expected = {
               'Specs/': 0,
@@ -226,7 +232,7 @@ jobs:
                   print(f'{name} {size} bytes')
           print('CRC valid; no overwrite; verified archive saved by the demo UI.')
           PY
-          printf '%s\n' "Synthetic demo actual folder row menu Download folder (ZIP) used. Real application wrote Specs 1.zip with two nested folders, three expected files and exact sizes, CRC verified; existing Specs.zip preserved, no staging file left. No live SharePoint data used." > screenshots/UI-CHECKS.txt
+          printf '%s\n' "Synthetic demo actual folder row menu Download folder (ZIP) used. Real application wrote Specs (1).zip with two nested folders, three expected files and exact sizes, CRC verified; existing Specs.zip preserved, no staging file left. No live SharePoint data used." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
