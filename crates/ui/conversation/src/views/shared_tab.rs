@@ -1529,8 +1529,8 @@ mod tests {
     use teams_core::DriveEntry;
 
     use super::{
-        FOLDER_COLORS, SharedCommand, SharedRun, entry_row, folder_badge_ink, relative_luminance,
-        sharepoint_folder_color,
+        AccessOverviewView, FOLDER_COLORS, SharedCommand, SharedRun, entry_row, folder_badge_ink,
+        relative_luminance, render_access_overview, sharepoint_folder_color,
     };
     use crate::theme::Shade;
 
