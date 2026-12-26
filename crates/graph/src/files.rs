@@ -3,6 +3,9 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use session::{Method, Request, Scope, Session};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crate::client::Graph;
 use crate::error::{Error, Result};
@@ -16,6 +19,33 @@ pub const UPLOAD_CHUNK_BYTES: u64 = 4 * CHUNK_UNIT_BYTES;
 pub const DOWNLOAD_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CHUNK_RETRIES: usize = 3;
 const MAX_NAME_ATTEMPTS: usize = 50;
+
+type LibraryUploadGuard<'a> = Option<(&'a AtomicBool, (u64, u64))>;
+
+fn library_upload_current(session: &Session, guard: LibraryUploadGuard<'_>) -> bool {
+    guard.is_none_or(|(cancelled, key)| !cancelled.load(Ordering::Acquire)
+        && !session.is_revoked() && session.cache_key() == key)
+}
+
+/// Race the exact original workflow guard against each asynchronous token,
+/// name observation and request. Once a write might be dispatched, losing
+/// its observation is unconfirmed; never start the next fragment or replay.
+async fn library_upload_wait<T>(
+    session: &Session, guard: LibraryUploadGuard<'_>, uncertain: bool,
+    future: impl Future<Output = T>,
+) -> Result<T> {
+    let error = || if uncertain { Error::LibraryUploadUnconfirmed } else { Error::LibraryItemChanged };
+    if !library_upload_current(session, guard) { return Err(error()); }
+    let output = if guard.is_some() {
+        tokio::select! {
+            biased;
+            _ = async { while library_upload_current(session, guard) { tokio::time::sleep(Duration::from_millis(50)).await; } } => return Err(error()),
+            value = future => value,
+        }
+    } else { future.await };
+    if !library_upload_current(session, guard) { return Err(error()); }
+    Ok(output)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveFolder {
@@ -395,7 +425,7 @@ impl Graph {
         let session = self.drive_session(home_drive)?;
         let shown_name = file_name;
         let file_name = self.free_name(session, destination, file_name, 0).await?;
-        self.upload_named_file(destination, &file_name, Some(shown_name), bytes, progress)
+        self.upload_named_file(destination, &file_name, Some(shown_name), bytes, progress, None)
             .await
     }
 
@@ -429,6 +459,21 @@ impl Graph {
         bytes: &[u8],
         progress: &(dyn Fn(u8) + Send + Sync),
     ) -> Result<UploadedFile> {
+        self.upload_library_file_inner(folder, file_name, choice, bytes, progress, None).await
+    }
+
+    pub async fn upload_library_file_guarded(
+        &self, folder: &DriveFolder, file_name: &str, choice: LibraryUploadChoice,
+        bytes: &[u8], progress: &(dyn Fn(u8) + Send + Sync),
+        expected_key: (u64, u64), cancelled: &AtomicBool,
+    ) -> Result<UploadedFile> {
+        self.upload_library_file_inner(folder, file_name, choice, bytes, progress, Some((cancelled, expected_key))).await
+    }
+
+    async fn upload_library_file_inner(
+        &self, folder: &DriveFolder, file_name: &str, choice: LibraryUploadChoice,
+        bytes: &[u8], progress: &(dyn Fn(u8) + Send + Sync), guard: LibraryUploadGuard<'_>,
+    ) -> Result<UploadedFile> {
         validate_library_upload_name(file_name)?;
         if bytes.is_empty() {
             return Err(Error::EmptyUpload);
@@ -436,7 +481,7 @@ impl Graph {
         let destination = UploadDestination::Folder(folder.clone());
         let chosen = match choice {
             LibraryUploadChoice::Create => {
-                if self.library_name_taken(folder, file_name).await? {
+                if library_upload_wait(self.session(), guard, false, self.library_name_taken(folder, file_name)).await?? {
                     return Err(Error::LibraryNameConflict);
                 }
                 file_name.to_owned()
@@ -447,7 +492,7 @@ impl Graph {
                 let mut free = None;
                 for number in 1..MAX_NAME_ATTEMPTS {
                     let candidate = numbered_name(file_name, number);
-                    if !self.library_name_taken(folder, &candidate).await? {
+                    if !library_upload_wait(self.session(), guard, false, self.library_name_taken(folder, &candidate)).await?? {
                         free = Some(candidate);
                         break;
                     }
@@ -457,7 +502,7 @@ impl Graph {
         };
         // Same existing upload session transport; conflictBehavior=fail remains mandatory.
         // No "replace" path until an atomic conditional final commit is verified.
-        self.upload_named_file(&destination, &chosen, None, bytes, progress)
+        self.upload_named_file(&destination, &chosen, None, bytes, progress, guard)
             .await
     }
 
@@ -468,6 +513,7 @@ impl Graph {
         shown_name: Option<&str>,
         bytes: &[u8],
         progress: &(dyn Fn(u8) + Send + Sync),
+        workflow_guard: LibraryUploadGuard<'_>,
     ) -> Result<UploadedFile> {
         // Legacy attachment uploads preserve the shown name. The new library-only
         // flow returns the actual new name and stops immediately on permanent refusal.
@@ -482,8 +528,8 @@ impl Graph {
                 urls::folder_upload_session(&folder.drive_id, &folder.item_id, file_name)
             }
         };
-        let created = session
-            .send(
+        let created = library_upload_wait(session, workflow_guard, true,
+            session.send(
                 Request {
                     method: Method::Post,
                     body: Some(json!({"item": {"@microsoft.graph.conflictBehavior": "fail"}})),
@@ -493,7 +539,7 @@ impl Graph {
                 },
                 &scope,
             )
-            .await
+        ).await?
             .map_err(|error| {
                 if strict_create && library_name_conflict(&error) {
                     Error::LibraryNameConflict
@@ -538,7 +584,7 @@ impl Graph {
             if strict_create {
                 guard.disarm();
             }
-            match session.send(request, &scope).await {
+            match library_upload_wait(session, workflow_guard, true, session.send(request, &scope)).await? {
                 Ok(answer) if matches!(answer.status, 200 | 201) => {
                     // A completion or possible completion is never cleaned up as an item delete.
                     guard.disarm();
