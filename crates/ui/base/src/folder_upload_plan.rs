@@ -15,6 +15,9 @@ use std::{
 
 use crate::downloads::folder_zip::collision_key;
 
+#[cfg(target_os = "linux")]
+pub mod linux_source;
+
 pub const MAX_FOLDER_UPLOAD_NODES: usize = 500;
 pub const MAX_FOLDER_UPLOAD_DEPTH: usize = 16;
 pub const MAX_FOLDER_UPLOAD_FILE_BYTES: u64 = 16 * 1024 * 1024;
