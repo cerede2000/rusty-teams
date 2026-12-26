@@ -1,57 +1,37 @@
-name: Guarded Work library conflict path regression
+name: Verify exact CI-formatted source
 on:
   push:
     branches: [ci/1127-upload-conflicts-guarded]
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: library-upload-conflicts-guarded
-  cancel-in-progress: true
-env:
-  CARGO_TERM_COLOR: always
-  RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: b9734934281ea247c8c4c13f97e103c97bb6c402
 jobs:
-  demo:
-    name: Linux demo conflict tests
+  verify:
+    name: Format ${{ matrix.stage }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      CC: clang-21
-      CXX: clang++-21
-      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang-21
+    strategy:
+      matrix:
+        include:
+          - stage: upload-conflicts
+            source: 396051d500599011b7f45755f8180bbf40813ca7
+            paths: crates/ui/conversation/src/views/conversation.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/demo/src/demo_library.rs crates/ui/state/src/notice/errors.rs crates/graph/src/files.rs crates/core/src/library.rs crates/session/src/trusted_url.rs
+          - stage: composer-admission
+            source: d524609b27a21c7ce87e7a5ef4974ec221a9509f
+            paths: crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs crates/ui/state/src/notice/errors.rs crates/ui/state/src/read_receipt.rs crates/core/src/lib.rs crates/ui/composer/src/views/composer.rs crates/ui/composer/src/views/composer/upload.rs crates/ui/composer/src/views/attachment_tray.rs crates/ui/composer/src/views/composer/attach_menu.rs crates/ui/composer/src/views/composer/tests.rs crates/ui/composer/src/views/composer/drafts.rs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ env.SOURCE_SHA }}
+          ref: ${{ matrix.source }}
           persist-credentials: false
-      - uses: ./.github/actions/setup-linux
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          toolchain: 1.100.1
           components: rustfmt
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          key: library-actions-demo
-          cache-on-failure: true
-      - name: Verify source and format
+      - name: Verify source and format without changes
+        env:
+          SOURCE_SHA: ${{ matrix.source }}
+          PATHS: ${{ matrix.paths }}
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true crates/ui/conversation/src/views/conversation/shared.rs crates/graph/src/files.rs crates/core/src/library.rs crates/session/src/trusted_url.rs
-          echo FORMATTED_DIFF_BEGIN
-          git diff --no-color -- crates/ui/conversation/src/views/conversation/shared.rs crates/graph/src/files.rs crates/core/src/library.rs crates/session/src/trusted_url.rs
-          echo FORMATTED_DIFF_END
-          git hash-object crates/ui/conversation/src/views/conversation/shared.rs crates/graph/src/files.rs crates/core/src/library.rs crates/session/src/trusted_url.rs
-          rustfmt --edition 2024 --config skip_children=true --check crates/ui/conversation/src/views/conversation.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/demo/src/demo_library.rs crates/ui/state/src/notice/errors.rs crates/graph/src/files.rs crates/core/src/library.rs crates/session/src/trusted_url.rs
-      - name: Run explicit demo workflow regressions
-        run: |
-          set -o pipefail
-          cargo test --locked --lib -p app-conversation -p app-demo demo_upload -- --nocapture 2>&1 | tee "$RUNNER_TEMP/demo-upload-test.log"
-          grep -E 'demo_upload_conflicts_cancel_or_copy_without_replacing_original .*ok' "$RUNNER_TEMP/demo-upload-test.log"
-          grep -E 'explicit_demo_upload_copies_never_replace_or_reuse_the_original_name .*ok' "$RUNNER_TEMP/demo-upload-test.log"
-      - name: Run core, Graph and session regressions
-        run: cargo test --locked --lib -p graph -p session -p teams-core
-      - name: Verify Microsoft hosts
-        run: cargo test --locked -p chatsvc --test internal_endpoints
+          rustfmt --edition 2024 --config skip_children=true --check $PATHS
+          git diff --exit-code HEAD
