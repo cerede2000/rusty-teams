@@ -2176,6 +2176,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn strict_folder_native_step_cancel_or_revoke_after_dispatch_is_unconfirmed_no_replay() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (partial_body, revoke) in [(false, false), (true, false), (true, true)] {
+            let root = folder("original", "channel-parent", "Documents", "v1");
+            let responses = step_before(&root);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                for response in responses {
+                    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await.unwrap().unwrap();
+                    assert!(read_http_request(&mut stream).await.starts_with("GET "));
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                    stream.shutdown().await.unwrap();
+                }
+                let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await.unwrap().unwrap();
+                let request = read_http_request(&mut stream).await;
+                assert!(request.starts_with("POST "));
+                if partial_body {
+                    stream.write_all(b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{").await.unwrap();
+                }
+                ready_tx.send(()).unwrap();
+                let mut buf = [0; 1];
+                let result = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await.unwrap();
+                assert!(matches!(result, Ok(0) | Err(_)));
+                assert!(tokio::time::timeout(Duration::from_millis(150), listener.accept()).await.is_err());
+            });
+            let session = test_session().await;
+            let cancelled = AtomicBool::new(false);
+            let client = strict_content::client().unwrap();
+            let mut operation = FolderCreateOperation::new(step_anchor(session.cache_key(), &root)).unwrap();
+            operation.prepare(&[], "Upload").unwrap();
+            let stop = async {
+                tokio::time::timeout(Duration::from_secs(3), ready_rx).await.unwrap().unwrap();
+                if revoke {
+                    session.revoke();
+                } else {
+                    cancelled.store(true, Ordering::Release);
+                }
+            };
+            let (result, ()) = tokio::join!(
+                create_folder_step_from(
+                    &client, &session, &mut operation, &cancelled,
+                    "synthetic-token", preflight_deadline(), &base,
+                ),
+                stop,
+            );
+            assert!(matches!(result, Err(StrictFolderCreateError::Unconfirmed)));
+            assert_eq!(operation.phase, FolderCreatePhase::Terminal);
+            assert!(operation.receipts.is_empty());
+            assert!(operation.prepare(&[], "Upload").is_err());
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn strict_folder_preflight_reads_only_exact_channel_and_fixed_id_paths() {
         let (request, root, child) = two_folder_request();
         let (result, observed) = run_original_fixture(
