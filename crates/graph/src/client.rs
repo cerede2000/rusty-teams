@@ -12,6 +12,15 @@ pub const MESSAGE_PAGE_SIZE: usize = 50;
 pub const BATCH_SIZE: usize = 20;
 const PEOPLE_PAGE_SIZE: usize = 10;
 
+/// A single, verified channel history page. Its continuation is opaque and
+/// deliberately not included in Debug or UI-facing values.
+pub struct ChannelHistoryPage {
+    pub items: Vec<Message>,
+    pub next_cursor: Option<session::ChannelHistoryCursor>,
+    /// Reply pagination is not followed by this reader.
+    pub replies_partial: bool,
+}
+
 pub struct Graph {
     session: Session,
     home_drive: Option<Session>,
@@ -243,6 +252,36 @@ impl Graph {
             .await
     }
 
+    /// One explicit older channel page, using only the original session and
+    /// validated collection. The normal channel sync remains unchanged.
+    pub async fn channel_history_page_once(
+        &self,
+        expected_key: (u64, u64),
+        team_id: &str,
+        channel_id: &str,
+        next_link: &str,
+        stopped: &std::sync::atomic::AtomicBool,
+    ) -> std::result::Result<ChannelHistoryPage, session::ChannelHistoryError> {
+        let cursor = session::ChannelHistoryCursor::parse(team_id, channel_id, next_link)?;
+        let body = self
+            .session
+            .read_channel_history_once(expected_key, &cursor, stopped)
+            .await?;
+        let current = || {
+            !stopped.load(std::sync::atomic::Ordering::Acquire)
+                && self.session.cache_key() == expected_key
+                && !self.session.is_revoked()
+        };
+        if !current() {
+            return Err(session::ChannelHistoryError::Stopped);
+        }
+        let page = project_channel_history_page(team_id, channel_id, &cursor, body)?;
+        if !current() {
+            return Err(session::ChannelHistoryError::Stopped);
+        }
+        Ok(page)
+    }
+
     async fn channel_message_page(
         &self,
         team_id: &str,
@@ -314,112 +353,8 @@ impl Graph {
     }
 }
 
-const MAX_CHANNEL_HISTORY_LINK_BYTES: usize = 16 * 1024;
-
-fn valid_percent_escapes(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    !bytes.iter().enumerate().any(|(i, b)| {
-        *b == b'%'
-            && !bytes
-                .get(i + 1..i + 3)
-                .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
-    })
-}
-
-fn decoded_segment(raw: &str) -> Option<String> {
-    if !valid_percent_escapes(raw) {
-        return None;
-    }
-    let decoded = percent_encoding::percent_decode_str(raw)
-        .decode_utf8()
-        .ok()?;
-    if decoded.is_empty()
-        || matches!(decoded.as_ref(), "." | "..")
-        || decoded.chars().any(|c| {
-            c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '%' | '?' | '#')
-        })
-    {
-        return None;
-    }
-    Some(decoded.into_owned())
-}
-
-/// The Graph channel message continuation is an opaque service cursor, not
-/// authority to access another collection. Compare decoded team/channel
-/// identities, preserving exactly the original URL/token when accepted.
 fn same_channel_message_collection(team: &str, channel: &str, link: &str) -> bool {
-    if link.len() > MAX_CHANNEL_HISTORY_LINK_BYTES
-        || link.contains(['#', '\\'])
-        || link.chars().any(|c| c.is_control() || c.is_whitespace())
-    {
-        return false;
-    }
-    let Some((path, query)) = link
-        .strip_prefix(GRAPH)
-        .and_then(|s| s.strip_prefix("/v1.0/"))
-        .and_then(|s| s.split_once('?'))
-    else {
-        return false;
-    };
-    let parts: Vec<_> = path.split('/').collect();
-    if !matches!(parts.as_slice(), ["teams", t, "channels", c, "messages"] if decoded_segment(t).as_deref()==Some(team) && decoded_segment(c).as_deref()==Some(channel))
-    {
-        return false;
-    }
-    let mut keys = std::collections::HashSet::new();
-    let mut continuation = false;
-    for pair in query.split('&') {
-        let Some((key, value)) = pair.split_once('=') else {
-            return false;
-        };
-        let Some(key) = decoded_segment(key) else {
-            return false;
-        };
-        let key = key.strip_prefix('$').unwrap_or(&key).to_ascii_lowercase();
-        if key.is_empty()
-            || !keys.insert(key.clone())
-            || value.is_empty()
-            || !valid_percent_escapes(value)
-        {
-            return false;
-        }
-        match key.as_str() {
-            "skiptoken" => {
-                if continuation {
-                    return false;
-                }
-                continuation = true;
-            }
-            // Some service builds preserve a numeric cursor. It still cannot
-            // change the already checked channel or request another expansion.
-            "skip" => {
-                if continuation
-                    || !value.bytes().all(|b| b.is_ascii_digit())
-                    || value.parse::<u64>().is_err()
-                {
-                    return false;
-                }
-                continuation = true;
-            }
-            "top" => {
-                if !value.bytes().all(|b| b.is_ascii_digit())
-                    || !value
-                        .parse::<usize>()
-                        .ok()
-                        .is_some_and(|n| (1..=MESSAGE_PAGE_SIZE).contains(&n))
-                {
-                    return false;
-                }
-            }
-            "expand" => {
-                if decoded_segment(value).as_deref() != Some("replies") {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-    }
-    continuation
+    session::channel_history_collection_matches(team, channel, link)
 }
 
 fn valid_channel_message_identity(team: &str, channel: &str, raw: &Value) -> bool {
@@ -479,6 +414,77 @@ fn validate_channel_message_page(team: &str, channel: &str, body: &Value) -> Res
         _ => return Err(Error::ForeignNextLink),
     }
     Ok(())
+}
+
+/// Verify all rows before projecting them into the typed message model. No raw
+/// invalid payload or continuation is included in any error.
+fn project_channel_history_page(
+    team: &str,
+    channel: &str,
+    cursor: &session::ChannelHistoryCursor,
+    body: Value,
+) -> std::result::Result<ChannelHistoryPage, session::ChannelHistoryError> {
+    use session::ChannelHistoryError;
+    validate_channel_message_page(team, channel, &body)
+        .map_err(|_| ChannelHistoryError::InvalidResponse)?;
+    if body.get("@odata.deltaLink").is_some_and(|v| !v.is_null()) {
+        return Err(ChannelHistoryError::InvalidResponse);
+    }
+
+    let roots = body["value"]
+        .as_array()
+        .ok_or(ChannelHistoryError::InvalidResponse)?;
+    const MAX_RECORDS: usize = 2000;
+    let mut ids = std::collections::HashSet::new();
+    let mut replies_partial = false;
+    for root in roots {
+        if root.get("replies").is_none()
+            || root
+                .get("replies@odata.nextLink")
+                .is_some_and(|v| !v.is_null())
+        {
+            replies_partial = true;
+        }
+        let rows = std::iter::once(root).chain(
+            root.get("replies")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten(),
+        );
+        for row in rows {
+            let id = row
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= 512
+                        && !id.chars().any(|c| c.is_control() || c.is_whitespace())
+                })
+                .ok_or(ChannelHistoryError::InvalidResponse)?;
+            if ids.len() == MAX_RECORDS {
+                return Err(ChannelHistoryError::Limit);
+            }
+            if !ids.insert(id) {
+                return Err(ChannelHistoryError::InvalidResponse);
+            }
+        }
+    }
+    let next_cursor = match body.get("@odata.nextLink").and_then(Value::as_str) {
+        Some(link) => {
+            if link == cursor.as_str() {
+                return Err(ChannelHistoryError::InvalidCursor);
+            }
+            Some(session::ChannelHistoryCursor::parse(team, channel, link)?)
+        }
+        None => None,
+    };
+    let page = Page::<Message>::parse(body, Scope::graph("ChannelMessage.Read.All"))
+        .map_err(|_| ChannelHistoryError::InvalidResponse)?;
+    Ok(ChannelHistoryPage {
+        items: page.items,
+        next_cursor,
+        replies_partial,
+    })
 }
 
 pub(crate) fn ensure_graph_url(url: &str) -> Result<()> {
@@ -610,5 +616,81 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn strict_channel_history_projects_one_page_without_following_replies() {
+        use serde_json::json;
+        let current = session::ChannelHistoryCursor::parse(
+            TEAM,
+            CHANNEL,
+            &format!("{ROOT}?$skiptoken=first"),
+        )
+        .unwrap();
+        let reply = json!({"id":"reply","replyToId":"root"});
+        let page = json!({
+            "value":[{"id":"root","replies":[reply],
+                "replies@odata.nextLink":"https://untrusted.invalid/never-follow"}],
+            "@odata.nextLink":format!("{ROOT}?$skiptoken=second")
+        });
+        let result = project_channel_history_page(TEAM, CHANNEL, &current, page.clone()).unwrap();
+        assert_eq!(result.items[0].id, "root");
+        assert_eq!(result.items[0].replies[0].id, "reply");
+        assert!(result.replies_partial);
+        assert_eq!(
+            result.next_cursor.unwrap().as_str(),
+            format!("{ROOT}?$skiptoken=second")
+        );
+
+        let mut cycle = page.clone();
+        cycle["@odata.nextLink"] = json!(current.as_str());
+        assert!(matches!(
+            project_channel_history_page(TEAM, CHANNEL, &current, cycle),
+            Err(session::ChannelHistoryError::InvalidCursor)
+        ));
+        let duplicate = json!({"value":[{"id":"root"},{"id":"root"}]});
+        assert!(matches!(
+            project_channel_history_page(TEAM, CHANNEL, &current, duplicate),
+            Err(session::ChannelHistoryError::InvalidResponse)
+        ));
+        let duplicate_reply =
+            json!({"value":[{"id":"root","replies":[{"id":"root","replyToId":"root"}]}]});
+        assert!(matches!(
+            project_channel_history_page(TEAM, CHANNEL, &current, duplicate_reply),
+            Err(session::ChannelHistoryError::InvalidResponse)
+        ));
+        let malformed = json!({"value":[{"id":"root","attachments":"private response"}]});
+        assert!(matches!(
+            project_channel_history_page(TEAM, CHANNEL, &current, malformed),
+            Err(session::ChannelHistoryError::InvalidResponse)
+        ));
+        let delta = json!({"value":[], "@odata.deltaLink":"https://untrusted.invalid/"});
+        assert!(matches!(
+            project_channel_history_page(TEAM, CHANNEL, &current, delta),
+            Err(session::ChannelHistoryError::InvalidResponse)
+        ));
+    }
+
+    #[test]
+    fn strict_channel_history_bounds_aggregate_records() {
+        use serde_json::json;
+        let current = session::ChannelHistoryCursor::parse(
+            TEAM,
+            CHANNEL,
+            &format!("{ROOT}?$skiptoken=first"),
+        )
+        .unwrap();
+        let roots: Vec<Value> = (0..2)
+            .map(|r| {
+                let root = format!("root-{r}");
+                let replies: Vec<Value> = (0..1000)
+                    .map(|i| json!({"id":format!("reply-{r}-{i}"),"replyToId":root}))
+                    .collect();
+                json!({"id":root,"replies":replies})
+            })
+            .collect();
+        assert!(matches!(
+            project_channel_history_page(TEAM, CHANNEL, &current, json!({"value":roots})),
+            Err(session::ChannelHistoryError::Limit)
+        ));
     }
 }

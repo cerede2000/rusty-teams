@@ -13,6 +13,7 @@ mod request;
 mod request_count;
 mod scope;
 mod session;
+mod strict_channel_history;
 mod strict_content;
 #[cfg(test)]
 mod test_tab;
@@ -45,6 +46,9 @@ pub use scope::{GRAPH, IC3, NestedApp, PRESENCE, SPACES, Scope};
 pub use session::{
     ASKS_FOR_SIGN_IN_SCRIPT, DEFAULT_ENDPOINT, PERSONAL_SESSION_WITHDRAWN, Session, SessionConfig,
     SessionEpochGuard, SessionLifetime, TabHold, UNSEAL_SCRIPT,
+};
+pub use strict_channel_history::{
+    ChannelHistoryCursor, ChannelHistoryError, channel_history_collection_matches,
 };
 pub use strict_content::{GraphContentError, GraphContentRead, VerifiedLibraryFile};
 pub use token_plane::{CONSUMER_TENANT_ID, CONSUMERS_AUTHORITY, TokenPlane, TokenTransport};
