@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: c47f7b063d6d2357e5c7372402aeb014324870bc
+  SOURCE_SHA: 6f2ca3b1cf029c925318f2febf83b0284b60e8af
 jobs:
   demo:
     name: Linux strict native small Office create validation
@@ -40,6 +40,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           grep -E 'channel_upload_target_requires_same_site_and_pre_authenticated_exact_endpoint .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'small_library_create_refuses_before_native_token_lookup .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'small_library_create_cancelled_in_write_queue_never_looks_up_token .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'small_create_pins_valid_office_name_and_package_bounds .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'small_create_projection_requires_exact_parent_and_new_file_identity .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'small_create_requires_single_final_put_and_independent_verified_get .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
