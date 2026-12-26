@@ -14,6 +14,9 @@ mod request_count;
 mod scope;
 mod session;
 mod strict_content;
+// Unwired pure prep; native transport will use these validators.
+#[allow(dead_code)]
+mod strict_folder_create;
 mod strict_permissions;
 #[cfg(test)]
 mod test_tab;
@@ -48,6 +51,9 @@ pub use session::{
     SessionEpochGuard, SessionLifetime, TabHold, UNSEAL_SCRIPT,
 };
 pub use strict_content::{GraphContentError, GraphContentRead, VerifiedLibraryFile};
+pub use strict_folder_create::{
+    FolderCreateAnchor, StrictCreatedFolder, StrictFolderCreateError, StrictFolderCreateTarget,
+};
 pub use strict_permissions::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
     AccessPermission, AccessPrincipal, AccessPrincipalKind, AccessRole, LibraryAccessOverview,

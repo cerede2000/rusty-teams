@@ -112,7 +112,7 @@ fn is_websocket_to(raw: &str, rules: &[HostRule]) -> bool {
     })
 }
 
-fn library_sharepoint_url(raw: &str) -> Option<Url> {
+pub(crate) fn library_sharepoint_url(raw: &str) -> Option<Url> {
     if raw.len() > 16 * 1024
         || raw
             .chars()
