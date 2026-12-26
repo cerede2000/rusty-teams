@@ -1,17 +1,17 @@
-name: Selected library files deletion demo evidence
+name: Folder ZIP actual demo evidence
 on:
   push:
-    branches: [ci/1127-bulk-delete-screenshots]
+    branches: [ci/1127-folder-download-screenshots]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-bulk-delete-demo
+  group: library-folder-download-demo
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 032d456701b9ce187681be505a2949934d053d8d
+  SOURCE_SHA: 020f42bfe6e7c1c59d05a7121a72de21581f1c8f
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -48,7 +48,7 @@ jobs:
       - name: Build exact PR code
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          cargo build -p app
+          cargo build --locked -p app
       - name: Capture the actual demo window
         env:
           LANG: en_US.UTF-8
@@ -72,7 +72,7 @@ jobs:
           sleep 1
           export TMPDIR="$RUNNER_TEMP/bulk-delete-tmp"
           mkdir -p "$TMPDIR"
-          cargo run -p app -- --demo --open-conversation demo-channel-1-1 > "$RUNNER_TEMP/folder-demo.log" 2>&1 &
+          cargo run --locked -p app -- --demo --open-conversation demo-channel-1-1 > "$RUNNER_TEMP/folder-demo.log" 2>&1 &
           app_pid=$!
           window="$(timeout 90 xdotool search --sync --onlyvisible --name '^Rusty Teams$' | head -n 1)"
           for _ in 1 2 3 4 5; do
@@ -185,52 +185,52 @@ jobs:
           fi
           locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Demo folder listing not visible"; exit 1; }
 
-          select_file() {
-            local png="$1" label="$2" point px py
-            shot "$png"
-            point="$(locate "$png" "$label" 420 210 850 780)" || { echo "::error::Row not found: $label"; return 1; }
-            read -r px py <<<"$point"
-            xdotool mousemove 400 "$py" click 1
-            sleep 0.6
+          # The folder ZIP is a real synthetic demo archive, not a screenshot
+          # mock or a manually generated archive. Seed a competing local name.
+          mkdir -p "$TMPDIR/rusty-teams-demo"
+          printf '%s' 'existing-name-preserved' > "$TMPDIR/rusty-teams-demo/Specs.zip"
+          point="$(locate screenshots/demo-theme-folders.png "Specs" 420 210 850 780)"
+          read -r px py <<<"$point"
+          xdotool mousemove "$px" "$py" click 3
+          sleep 1
+          shot screenshots/demo-folder-zip-menu.png
+          click_label screenshots/demo-folder-zip-menu.png "Download folder ZIP" 300 130 1270 790
+          for _ in $(seq 1 80); do
+            if [[ -s "$TMPDIR/rusty-teams-demo/Specs 1.zip" ]]; then break; fi
+            sleep 0.25
+          done
+          test -s "$TMPDIR/rusty-teams-demo/Specs 1.zip"
+          test "$(cat "$TMPDIR/rusty-teams-demo/Specs.zip")" = existing-name-preserved
+          test -z "$(find "$TMPDIR/rusty-teams-demo" -maxdepth 1 -name '*.part' -print)"
+          shot screenshots/demo-folder-zip-saved.png
+          python3 - "$TMPDIR/rusty-teams-demo/Specs 1.zip" <<'PY' > screenshots/ARCHIVE-CHECKS.txt
+          import sys, zipfile
+          expected = {
+              'Specs/': 0,
+              'Specs/2026/': 0,
+              'Specs/2026/Settings-spec-v3.docx': 120500,
+              'Specs/API-Design.pdf': 812000,
+              'Specs/Data-model.xlsx': 64300,
           }
-          select_file screenshots/demo-select-first.png "Roadmap-Q4.pptx"
-          select_file screenshots/demo-select-second.png "Screenshots.zip"
-          shot screenshots/demo-delete-selected.png
-          locate screenshots/demo-delete-selected.png "Delete 2" 350 145 1270 245 >/dev/null
-          click_label screenshots/demo-delete-selected.png "Delete 2" 350 145 1270 245
-          shot screenshots/demo-bulk-delete-confirm.png
-          locate screenshots/demo-bulk-delete-confirm.png "Delete 2" 400 70 875 155 >/dev/null
-          # OCR the actual modal separately (small light/danger buttons).
-          click_dialog() {
-            local png="$1" label="$2" point px py
-            local x
-            case "$label" in
-              Cancel) x=717 ;;
-              Delete) x=786 ;;
-              *) return 2 ;;
-            esac
-            convert "$png" -crop "64x34+${x}+169" +repage -resize 800% -colorspace gray -auto-level -negate "$RUNNER_TEMP/delete-dialog.png"
-            local recognized
-            recognized="$(tesseract "$RUNNER_TEMP/delete-dialog.png" stdout --psm 7 2>/dev/null | tr -d '[:space:]')"
-            test "$recognized" = "$label" || { echo "::error::Dialog button mismatch: $recognized versus $label"; return 1; }
-            xdotool mousemove "$((x+32))" 186 click 1
-            sleep 2
-          }
-          click_dialog screenshots/demo-bulk-delete-confirm.png "Cancel"
-          shot screenshots/demo-bulk-delete-cancelled.png
-          check_rows screenshots/demo-bulk-delete-cancelled.png "Meeting notes" "Specs" "Postmortem-Draft.docx" "Release-Checklist-Q4.xlsx" "Roadmap-Q4.pptx" "Rollout-Plan.pdf" "Screenshots.zip" "Staging-dashboard.png"
-          click_label screenshots/demo-bulk-delete-cancelled.png "Delete 2" 350 145 1270 245
-          shot screenshots/demo-bulk-delete-again.png
-          locate screenshots/demo-bulk-delete-again.png "Delete 2" 400 70 875 155 >/dev/null
-          click_dialog screenshots/demo-bulk-delete-again.png "Delete"
-          shot screenshots/demo-bulk-delete-result.png
-          check_rows screenshots/demo-bulk-delete-result.png "Meeting notes" "Specs" "Postmortem-Draft.docx" "Release-Checklist-Q4.xlsx" "Rollout-Plan.pdf" "Staging-dashboard.png"
-          printf '%s\n' "Synthetic demo selected two files, used actual Delete (2) confirmation, cancelled and verified both rows remained, then confirmed and verified both chosen rows absent while unrelated file and folder remained. No live SharePoint data used." > screenshots/UI-CHECKS.txt
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              actual = {entry.filename: entry.file_size for entry in archive.infolist()}
+              assert len(archive.infolist()) == len(expected), actual
+              assert actual == expected, actual
+              assert archive.testzip() is None
+              for name, size in actual.items():
+                  if not name.endswith('/'):
+                      body = archive.read(name)
+                      assert body.startswith(b'Rusty Teams synthetic demo file'), name
+                      assert len(body) == size
+                  print(f'{name} {size} bytes')
+          print('CRC valid; no overwrite; verified archive saved by the demo UI.')
+          PY
+          printf '%s\n' "Synthetic demo actual folder row menu Download folder (ZIP) used. Real application wrote Specs 1.zip with two nested folders, three expected files and exact sizes, CRC verified; existing Specs.zip preserved, no staging file left. No live SharePoint data used." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: library-bulk-delete-demo
+          name: library-folder-download-demo
           path: screenshots/
           if-no-files-found: warn
           retention-days: 7
