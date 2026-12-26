@@ -1,20 +1,20 @@
-name: Folder download core interface validation
+name: Folder download work and demo adapter
 on:
   push:
-    branches: [ci/1127-folder-download-core-interface]
+    branches: [ci/1127-folder-download-work-demo-adapter]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-folder-download-core-interface
+  group: library-folder-download-work-demo-adapter
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 1828ad78cedcbdeb9235e3bab87bb3ab4418b8cb
+  SOURCE_SHA: ad4f34e875f38e7ad8b0163ba66925f57c1a9e8b
 jobs:
   demo:
-    name: Linux folder core interface validation
+    name: Linux folder archive adapter validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs crates/ui/state/src/folder_archive.rs crates/ui/state/src/lib.rs
       - name: Validate manifest and full libraries
         run: |
           set -o pipefail
@@ -83,6 +83,13 @@ jobs:
           grep -E 'folder_zip_bridge_deadline_and_cancellation_wake_blocking_reader .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_bridge_late_publication_timeout_is_typed .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_bridge_channel_close_is_not_eof .*ok' "$RUNNER_TEMP/folder-zip.log"
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Validate actual demo tree through archive adapter
+        run: |
+          set -o pipefail
+          cargo test --locked --lib -p app-state folder_archive 2>&1 | tee "$RUNNER_TEMP/folder-adapter.log"
+          grep -E 'folder_archive_demo_actual_nested_library_uses_verified_bridge .*ok' "$RUNNER_TEMP/folder-adapter.log"
+          grep -E 'folder_archive_demo_refuses_changed_backend_and_stale_selection .*ok' "$RUNNER_TEMP/folder-adapter.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
