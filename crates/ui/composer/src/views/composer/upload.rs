@@ -1168,7 +1168,13 @@ impl Composer {
 
 #[cfg(test)]
 mod admission_tests {
-    use super::*;
+    use super::{
+        AppState, AttachmentOwnerProof, Composer, Destination, DoneFile, EditPreview,
+        JobKind, LoadedFile, UploadEvent, UploadHandle, UploadJob, UploadResult,
+        UploadWorkflow, UploadedFile, refused_file_job, runtime,
+    };
+    use gpui_kit::{AppContext as _, Context, TestAppContext, WindowOptions};
+    use std::sync::Arc;
     struct NoAttachmentNetwork;
     impl session::Transport for NoAttachmentNetwork {
         fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
