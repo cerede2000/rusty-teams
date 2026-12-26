@@ -649,21 +649,21 @@ mod tests {
         assert_eq!((page0.matched, page0.pages, page0.page), (410, 3, 0));
         assert_eq!(
             page0.groups,
-            vec![(SharedGroup::ThisWeek, (0..200).collect())]
+            vec![(SharedGroup::ThisWeek, (0..200).collect::<Vec<usize>>())]
         );
         let page1 = shared_result_page(&items, MessageFilter::Links, "", today, offset, 1);
         assert_eq!(
             page1.groups,
             vec![
-                (SharedGroup::ThisWeek, (200..205).collect()),
-                (SharedGroup::Earlier, (205..400).collect()),
+                (SharedGroup::ThisWeek, (200..205).collect::<Vec<usize>>()),
+                (SharedGroup::Earlier, (205..400).collect::<Vec<usize>>()),
             ]
         );
         let page2 = shared_result_page(&items, MessageFilter::All, "", today, offset, usize::MAX);
         assert_eq!(page2.page, 2);
         assert_eq!(
             page2.groups,
-            vec![(SharedGroup::Earlier, (400..410).collect())]
+            vec![(SharedGroup::Earlier, (400..410).collect::<Vec<usize>>())]
         );
         let filtered = shared_result_page(&items, MessageFilter::Links, "even", today, offset, 1);
         assert_eq!((filtered.matched, filtered.pages), (205, 2));
