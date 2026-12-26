@@ -1,20 +1,20 @@
-name: Linux no-follow upload source metadata validation
+name: Strict create-only folder identity validation
 on:
   push:
-    branches: [ci/1127-local-folder-upload-linux]
+    branches: [ci/1127-strict-folder-create-plan]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-local-folder-upload-linux
+  group: library-strict-folder-create-plan
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 101df70ceed274295e2d8a692b7cee818e7b6f19
+  SOURCE_SHA: f440b29ed1c37a1a65d0d2aec4d899be84a450f6
 jobs:
   demo:
-    name: Linux folder ZIP validation
+    name: Native Session folder creation validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -35,32 +35,17 @@ jobs:
         with:
           key: library-actions-demo
           cache-on-failure: true
-      - name: Verify source and format
+      - name: Verify source and formatting
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          rustfmt --edition 2024 --config skip_children=true --check crates/session/src/lib.rs crates/session/src/trusted_url.rs crates/session/src/strict_folder_create.rs
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/ui/base/src/lib.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/folder_upload_plan.rs crates/ui/base/src/folder_upload_ledger.rs crates/ui/base/src/folder_upload_plan/linux_source.rs
-      - name: Validate pure folder upload model
+      - name: Validate strict native folder creation and existing session
         run: |
           set -o pipefail
-          cargo test --locked --lib -p app-base folder_upload 2>&1 | tee "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'folder_upload_plan_preserves_exact_hierarchy_empty_directories_and_counts .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'folder_upload_plan_refuses_invalid_names_aliases_and_missing_parents .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'folder_upload_plan_refuses_unsafe_source_metadata_and_unknown_identity .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'folder_upload_plan_limits_total_size_count_depth_and_cancellation .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'folder_upload_ledger_uses_only_confirmed_parent_ids_and_reports_exact_complete_counts .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'folder_upload_ledger_conflict_retains_confirmed_partial_tree_without_replay .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'folder_upload_ledger_bad_identity_duplicate_or_mismatched_result_stops_unconfirmed .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'folder_upload_ledger_duplicate_confirmed_id_never_reuses_previous_folder .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'folder_upload_ledger_cancel_and_double_admission_never_retry .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'linux_folder_upload_collects_exact_nested_metadata_and_keeps_empty_folder .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'linux_folder_upload_refuses_symlink_root_child_and_ancestor .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'linux_folder_upload_refuses_hardlinks_fifo_hidden_and_nonutf8 .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'linux_folder_upload_revalidation_refuses_root_replacement_and_changed_tree .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'linux_folder_upload_refuses_unsafe_root_and_scan_limits .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'linux_folder_upload_revalidation_refuses_same_size_new_inode .*ok' "$RUNNER_TEMP/folder-upload.log"
-          grep -E 'linux_folder_upload_revalidation_refuses_intermediate_symlink_swap_and_cancel .*ok' "$RUNNER_TEMP/folder-upload.log"
-      - name: Preserve existing archive validation
-        run: |
-          cargo test --locked --lib -p app-base downloads::folder_zip
+          cargo test --locked --lib -p session 2>&1 | tee "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_folder_create_fixed_fail_request_and_absence_classification .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_folder_create_requires_exact_ordinary_ancestry_and_fresh_initial_tag .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_folder_create_verified_receipt_requires_distinct_exact_empty_folder .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          cargo t --locked --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
