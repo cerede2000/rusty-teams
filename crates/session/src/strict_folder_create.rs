@@ -461,7 +461,7 @@ async fn get_original_json(
     remaining: &mut usize,
 ) -> Result<Value> {
     check(session, key, cancelled, deadline)?;
-    let mut response = client
+    let response = client
         .get(url)
         .bearer_auth(token)
         .header(ACCEPT, "application/json")
@@ -478,6 +478,17 @@ async fn get_original_json(
         404 => return Err(StrictFolderCreateError::Changed),
         _ => return Err(StrictFolderCreateError::Unavailable),
     }
+    read_metadata_json(response, session, key, cancelled, deadline, remaining).await
+}
+
+async fn read_metadata_json(
+    mut response: reqwest::Response,
+    session: &Session,
+    key: (u64, u64),
+    cancelled: &AtomicBool,
+    deadline: Instant,
+    remaining: &mut usize,
+) -> Result<Value> {
     let headers = response.headers();
     let encodings = headers.get_all(CONTENT_ENCODING);
     let mut encodings = encodings.iter();
@@ -845,11 +856,10 @@ fn post_status(status: u16, raw: Option<&Value>) -> Result<()> {
 /// actual native transport must also reobserve the original ancestry after
 /// the POST before exposing this receipt. Missing/mismatched identity is
 /// unconfirmed; never delete, replay or adopt an existing item.
-fn verify_creation(
+fn admit_creation_response<'a>(
     target: &StrictFolderCreateTarget,
-    post: &Value,
-    fresh: &Value,
-) -> Result<StrictCreatedFolder> {
+    post: &'a Value,
+) -> Result<(&'a str, &'a str)> {
     let invalid = || StrictFolderCreateError::Unconfirmed;
     let item = post
         .get("id")
@@ -896,6 +906,16 @@ fn verify_creation(
     }) {
         return Err(invalid());
     }
+    Ok((item, tag))
+}
+
+fn verify_creation(
+    target: &StrictFolderCreateTarget,
+    post: &Value,
+    fresh: &Value,
+) -> Result<StrictCreatedFolder> {
+    let invalid = || StrictFolderCreateError::Unconfirmed;
+    let (item, tag) = admit_creation_response(target, post)?;
     exact_folder(
         fresh,
         &target.anchor.drive,
@@ -1094,6 +1114,210 @@ impl FolderCreateOperation {
         self.phase = FolderCreatePhase::Terminal;
         self.pending = None;
         error
+    }
+}
+
+/// Fresh strict observations are transient and never logged or exported.
+struct FolderStepObservation {
+    channel_root: Value,
+    original_fixed: Vec<Value>,
+    ancestors: Vec<Value>,
+}
+
+async fn observe_step_ancestry(
+    client: &reqwest::Client,
+    session: &Session,
+    key: (u64, u64),
+    target: &StrictFolderCreateTarget,
+    revision: OriginalRevision,
+    cancelled: &AtomicBool,
+    token: &str,
+    deadline: Instant,
+    base: &str,
+    remaining: &mut usize,
+) -> Result<FolderStepObservation> {
+    let request = &target.anchor.original.request;
+    let channel_root = get_original_json(
+        client, &format!("{base}{}", request.channel_path()), token,
+        session, key, cancelled, deadline, remaining,
+    ).await?;
+    let initial = revision == OriginalRevision::Initial;
+    request.folders[0].verify(&channel_root, &request.origin_host, initial)?;
+    let mut original_fixed = Vec::with_capacity(request.folders.len());
+    for (expected, path) in request.folders.iter().zip(request.fixed_paths()) {
+        let item = get_original_json(
+            client, &format!("{base}{path}"), token,
+            session, key, cancelled, deadline, remaining,
+        ).await?;
+        expected.verify(&item, &request.origin_host, initial)?;
+        original_fixed.push(item);
+    }
+    let mut ancestors = Vec::with_capacity(target.ancestors.len());
+    for expected in &target.ancestors {
+        let path = fixed_item_path(&target.anchor.drive, &expected.item);
+        let item = get_original_json(
+            client, &format!("{base}{path}"), token,
+            session, key, cancelled, deadline, remaining,
+        ).await?;
+        exact_folder(
+            &item, &target.anchor.drive, &expected.item, &expected.parent,
+            &expected.name, &target.anchor.origin_host,
+        )?;
+        ancestors.push(item);
+    }
+    verify_ancestry(target, &channel_root, &original_fixed, &ancestors, revision)?;
+    Ok(FolderStepObservation { channel_root, original_fixed, ancestors })
+}
+
+fn fixed_item_path(drive: &str, item: &str) -> String {
+    format!("/v1.0/drives/{}/items/{}", encode(drive), encode(item))
+}
+
+/// Name absence is only admitted for a documented itemNotFound response,
+/// never a redirect, arbitrary 404 page, denied or malformed response.
+/// The conflictBehavior=fail POST is still the actual collision guard.
+async fn observe_name_absence(
+    client: &reqwest::Client,
+    session: &Session,
+    key: (u64, u64),
+    target: &StrictFolderCreateTarget,
+    cancelled: &AtomicBool,
+    token: &str,
+    deadline: Instant,
+    base: &str,
+    remaining: &mut usize,
+) -> Result<()> {
+    check(session, key, cancelled, deadline)?;
+    let response = client.get(format!("{base}{}", target.named_path()))
+        .bearer_auth(token)
+        .header(ACCEPT, "application/json")
+        .header(ACCEPT_ENCODING, "identity")
+        .header(CACHE_CONTROL, "no-store")
+        .send().await.map_err(|_| StrictFolderCreateError::Unavailable)?;
+    check(session, key, cancelled, deadline)?;
+    let status = response.status().as_u16();
+    admit_absent_name(status).map_err(|error| {
+        if status == 401 { StrictFolderCreateError::Unauthorized } else { error }
+    })?;
+    let value = read_metadata_json(response, session, key, cancelled, deadline, remaining).await?;
+    if !value.pointer("/error/code").and_then(Value::as_str)
+        .is_some_and(|code| code.eq_ignore_ascii_case("itemNotFound")) {
+        return Err(StrictFolderCreateError::Changed);
+    }
+    Ok(())
+}
+
+enum FolderStepEvidence {
+    Conflict(Value),
+    Confirmed {
+        post: Value,
+        fresh: Value,
+        ancestry: FolderStepObservation,
+    },
+}
+
+/// Private fixed Graph wrapper, deliberately without a production caller.
+/// The future Session entry point must own the write lane and the original
+/// bounded token acquisition before invoking it, and enforce the immutable
+/// selected local ledger. There is no public writer or enabled UI.
+async fn create_folder_step(
+    session: &Session,
+    operation: &mut FolderCreateOperation,
+    cancelled: &AtomicBool,
+    token: &str,
+    deadline: Instant,
+) -> Result<StrictCreatedFolder> {
+    let client = strict_content::client().ok_or_else(|| operation.stop())?;
+    create_folder_step_from(&client, session, operation, cancelled, token, deadline, GRAPH).await
+}
+
+/// A single write step. The arbitrary-client/base seam is private and used
+/// only by the synthetic loopback tests. Check original ancestry before
+/// the name observation, then again immediately before dispatch. All reads,
+/// including post verification, share one absolute deadline and body budget.
+async fn create_folder_step_from(
+    client: &reqwest::Client,
+    session: &Session,
+    operation: &mut FolderCreateOperation,
+    cancelled: &AtomicBool,
+    token: &str,
+    deadline: Instant,
+    base: &str,
+) -> Result<StrictCreatedFolder> {
+    let key = operation.anchor.key;
+    let mut remaining = MAX_METADATA_TOTAL;
+    let before = {
+        let Some((target, revision)) = operation.prepared() else {
+            return Err(operation.stop());
+        };
+        bounded(session, key, cancelled, deadline, async {
+            observe_step_ancestry(client, session, key, target, revision, cancelled,
+                token, deadline, base, &mut remaining).await?;
+            observe_name_absence(client, session, key, target, cancelled, token,
+                deadline, base, &mut remaining).await?;
+            observe_step_ancestry(client, session, key, target, revision, cancelled,
+                token, deadline, base, &mut remaining).await
+        }).await
+    };
+    let before = match before {
+        Ok(before) => before,
+        Err(error) => {
+            operation.stop();
+            return Err(error);
+        }
+    };
+    if let Err(error) = check(session, key, cancelled, deadline) {
+        operation.stop();
+        return Err(error);
+    }
+
+    // From here even a lost response or cancellation is unconfirmed.
+    // The operation is marked Dispatched before issuing the sole POST.
+    let outcome = {
+        let target = operation.begin_dispatch(
+            &before.channel_root, &before.original_fixed, &before.ancestors, 404,
+        )?;
+        bounded(session, key, cancelled, deadline, async {
+            let response = client.post(format!("{base}{}", target.create_path()))
+                .bearer_auth(token)
+                .header(ACCEPT, "application/json")
+                .header(ACCEPT_ENCODING, "identity")
+                .header(CACHE_CONTROL, "no-store")
+                .json(&target.body())
+                .send().await.map_err(|_| StrictFolderCreateError::Unconfirmed)?;
+            check(session, key, cancelled, deadline)?;
+            let status = response.status().as_u16();
+            if !matches!(status, 201 | 409) {
+                return Err(StrictFolderCreateError::Unconfirmed);
+            }
+            let post = read_metadata_json(response, session, key, cancelled,
+                deadline, &mut remaining).await?;
+            if status == 409 {
+                return match post_status(status, Some(&post)) {
+                    Err(StrictFolderCreateError::Conflict) => Ok(FolderStepEvidence::Conflict(post)),
+                    _ => Err(StrictFolderCreateError::Unconfirmed),
+                };
+            }
+            let (id, _) = admit_creation_response(target, &post)?;
+            let fresh = get_original_json(client,
+                &format!("{base}{}", fixed_item_path(&target.anchor.drive, id)),
+                token, session, key, cancelled, deadline, &mut remaining).await?;
+            verify_creation(target, &post, &fresh)?;
+            let ancestry = observe_step_ancestry(client, session, key, target,
+                OriginalRevision::Later, cancelled, token, deadline,
+                base, &mut remaining).await?;
+            Ok(FolderStepEvidence::Confirmed { post, fresh, ancestry })
+        }).await
+    };
+    match outcome {
+        Ok(FolderStepEvidence::Conflict(post)) => operation.finish(
+            409, Some(&post), None, None, &[], &[],
+        ),
+        Ok(FolderStepEvidence::Confirmed { post, fresh, ancestry }) => operation.finish(
+            201, Some(&post), Some(&fresh), Some(&ancestry.channel_root),
+            &ancestry.original_fixed, &ancestry.ancestors,
+        ),
+        Err(_) => Err(operation.stop()),
     }
 }
 
@@ -1748,8 +1972,17 @@ mod tests {
             assert!(count > 0);
             request.extend_from_slice(&buf[..count]);
             assert!(request.len() < 16384);
-            if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                break;
+            if let Some(header_end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                let headers = std::str::from_utf8(&request[..header_end]).unwrap();
+                let body_length = headers.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap())
+                }).unwrap_or(0);
+                assert!(body_length <= 8192);
+                if request.len() >= header_end + 4 + body_length {
+                    assert_eq!(request.len(), header_end + 4 + body_length);
+                    break;
+                }
             }
         }
         String::from_utf8(request).unwrap()
@@ -1802,6 +2035,144 @@ mod tests {
         )
         .await;
         (result, task.await.unwrap())
+    }
+
+    fn status_json(status: &str, value: &Value) -> String {
+        let body = value.to_string();
+        format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    }
+
+    fn step_anchor(key: (u64, u64), root: &Value) -> FolderCreateAnchor {
+        let chain = verified_chain(
+            TEAM, CHANNEL,
+            &[identity("original", "channel-parent", "Documents", "v1")],
+            root, std::slice::from_ref(root),
+        ).unwrap();
+        FolderCreateAnchor::new(key, chain)
+    }
+
+    fn step_before(root: &Value) -> Vec<String> {
+        vec![
+            json_response(root), json_response(root),
+            status_json("404 Not Found", &json!({"error":{"code":"itemNotFound"}})),
+            json_response(root), json_response(root),
+        ]
+    }
+
+    async fn run_step_fixture(responses: Vec<String>) -> (Result<StrictCreatedFolder>, FolderCreateOperation, Vec<String>) {
+        let (base, task) = original_fixture(responses).await;
+        let session = test_session().await;
+        let stopped = AtomicBool::new(false);
+        let root = folder("original", "channel-parent", "Documents", "v1");
+        let mut operation = FolderCreateOperation::new(step_anchor(session.cache_key(), &root)).unwrap();
+        operation.prepare(&[], "Upload").unwrap();
+        let result = create_folder_step_from(
+            &strict_content::client().unwrap(), &session, &mut operation,
+            &stopped, "synthetic-token", preflight_deadline(), &base,
+        ).await;
+        (result, operation, task.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn strict_folder_native_step_dispatches_one_fixed_create_after_ancestry_and_confirms_exact_receipt() {
+        let root = folder("original", "channel-parent", "Documents", "v1");
+        let created = folder("created", "original", "Upload", "new1");
+        let later = folder("original", "channel-parent", "Documents", "v2");
+        let mut responses = step_before(&root);
+        responses.extend([
+            status_json("201 Created", &created),
+            json_response(&created), json_response(&later), json_response(&later),
+        ]);
+        let (result, operation, observed) = run_step_fixture(responses).await;
+        assert_eq!(result.unwrap().item_id(), "created");
+        assert_eq!(operation.phase, FolderCreatePhase::Ready(OriginalRevision::Later));
+        assert_eq!(operation.receipts.len(), 1);
+        assert_eq!(observed.len(), 9);
+        let channel_path = format!("/v1.0/teams/{TEAM}/channels/19%3Aabc_def-123%40thread.tacv2/filesFolder");
+        let fixed = "/v1.0/drives/b%21drive/items/original";
+        for (index, path) in [(0,channel_path.as_str()),(1,fixed),(2,"/v1.0/drives/b%21drive/items/original:/Upload"),(3,channel_path.as_str()),(4,fixed),(6,"/v1.0/drives/b%21drive/items/created"),(7,channel_path.as_str()),(8,fixed)] {
+            assert!(observed[index].starts_with(&format!("GET {path} HTTP/1.1\r\n")));
+        }
+        let post = &observed[5];
+        assert!(post.starts_with("POST /v1.0/drives/b%21drive/items/original/children?@microsoft.graph.conflictBehavior=fail HTTP/1.1\r\n"));
+        let body: Value = serde_json::from_str(post.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, json!({"name":"Upload","folder":{},"@microsoft.graph.conflictBehavior":"fail"}));
+        for request in &observed {
+            let lower = request.to_ascii_lowercase();
+            assert!(lower.contains("authorization: bearer synthetic-token\r\n"));
+            assert!(lower.contains("accept-encoding: identity\r\n"));
+            assert!(!lower.contains("cookie:") && !lower.contains("referer:"));
+        }
+        assert_eq!(observed.iter().filter(|request| request.starts_with("POST ")).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn strict_folder_native_step_refuses_occupied_wrong_absence_or_changed_ancestry_before_post() {
+        let root = folder("original", "channel-parent", "Documents", "v1");
+        for (name, error) in [
+            (json_response(&root), StrictFolderCreateError::Conflict),
+            (status_json("404 Not Found", &json!({"error":{"code":"accessDenied"}})), StrictFolderCreateError::Changed),
+            (status_json("401 Unauthorized", &json!({})), StrictFolderCreateError::Unauthorized),
+        ] {
+            let (result, operation, requests) = run_step_fixture(vec![
+                json_response(&root), json_response(&root), name,
+            ]).await;
+            assert!(matches!(result, Err(actual) if actual == error));
+            assert_eq!(operation.phase, FolderCreatePhase::Terminal);
+            assert!(requests.iter().all(|request| request.starts_with("GET ")));
+        }
+        let mut changed = step_before(&root);
+        changed.truncate(3);
+        changed.push(json_response(&folder("original", "channel-parent", "Documents", "changed")));
+        let (result, operation, requests) = run_step_fixture(changed).await;
+        assert!(matches!(result, Err(StrictFolderCreateError::Changed)));
+        assert_eq!(operation.phase, FolderCreatePhase::Terminal);
+        assert_eq!(requests.len(), 4);
+        assert!(requests.iter().all(|request| request.starts_with("GET ")));
+    }
+
+    #[tokio::test]
+    async fn strict_folder_native_step_never_replays_conflict_redirect_or_unverified_post() {
+        let root = folder("original", "channel-parent", "Documents", "v1");
+        for (response, expected) in [
+            (status_json("409 Conflict", &json!({"error":{"code":"nameAlreadyExists"}})), StrictFolderCreateError::Conflict),
+            (status_json("409 Conflict", &json!({"error":{"code":"other"}})), StrictFolderCreateError::Unconfirmed),
+            ("HTTP/1.1 302 Found\r\nLocation: https://example.invalid/never\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), StrictFolderCreateError::Unconfirmed),
+            (status_json("201 Created", &folder("created","wrong","Upload","new1")), StrictFolderCreateError::Unconfirmed),
+            (status_json("500 Error", &json!({})), StrictFolderCreateError::Unconfirmed),
+        ] {
+            let mut responses = step_before(&root);
+            responses.push(response);
+            let (result, mut operation, requests) = run_step_fixture(responses).await;
+            assert!(matches!(result, Err(error) if error == expected), "{expected}");
+            assert_eq!(operation.phase, FolderCreatePhase::Terminal);
+            assert!(operation.receipts.is_empty());
+            assert!(operation.prepare(&[], "Upload").is_err());
+            assert_eq!(requests.len(), 6);
+            assert_eq!(requests.iter().filter(|request| request.starts_with("POST ")).count(), 1);
+        }
+        // A valid 201 followed by a wrong independent GET must not produce a
+        // receipt or try cleanup; no further GET or POST is sent.
+        let mut responses = step_before(&root);
+        responses.extend([
+            status_json("201 Created", &folder("created","original","Upload","new1")),
+            json_response(&folder("created","wrong","Upload","new1")),
+        ]);
+        let (result, operation, requests) = run_step_fixture(responses).await;
+        assert!(matches!(result, Err(StrictFolderCreateError::Unconfirmed)));
+        assert!(operation.receipts.is_empty());
+        assert_eq!(requests.len(), 7);
+
+        let created = folder("created","original","Upload","new1");
+        let mut responses = step_before(&root);
+        responses.extend([
+            status_json("201 Created", &created), json_response(&created),
+            json_response(&folder("original","wrong","Documents","v2")),
+        ]);
+        let (result, operation, requests) = run_step_fixture(responses).await;
+        assert!(matches!(result, Err(StrictFolderCreateError::Unconfirmed)));
+        assert!(operation.receipts.is_empty());
+        assert_eq!(requests.len(), 8);
     }
 
     #[tokio::test]
