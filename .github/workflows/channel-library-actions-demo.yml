@@ -1,17 +1,17 @@
-name: Shared explicit remote history UI validation
+name: Shared remote history demo validation
 on:
   push:
-    branches: [ci/1127-shared-remote-ui]
+    branches: [ci/1127-shared-remote-demo]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: shared-remote-ui
+  group: shared-remote-demo
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 577c61adbdf6f53246a203faa379c9b78e0a3d49
+  SOURCE_SHA: 1186e212c18fc38236ef03cd0d44119b7513afae
 jobs:
   demo:
     name: Linux explicit remote Shared history validation
@@ -63,7 +63,8 @@ jobs:
           set -o pipefail
           cargo test --locked --lib -p app-conversation shared_cache_expands_paginates 2>&1 | tee "$RUNNER_TEMP/shared-cache-ui.log"
           grep -E 'shared_cache_expands_paginates_and_rejects_stale_rows .*ok' "$RUNNER_TEMP/shared-cache-ui.log"
-          cargo test --locked --lib -p app-conversation shared_remote_history_is_scoped 2>&1 | tee "$RUNNER_TEMP/remote-ui.log"
+          cargo test --locked --lib -p app-conversation shared_remote_history_ 2>&1 | tee "$RUNNER_TEMP/remote-ui.log"
+          grep -E 'shared_remote_history_demo_is_explicit_idempotent_and_local .*ok' "$RUNNER_TEMP/remote-ui.log"
           grep -E 'shared_remote_history_is_scoped_and_rescans_without_a_read_event .*ok' "$RUNNER_TEMP/remote-ui.log"
           cargo test --locked --lib -p app-conversation access_overview
           cargo test --locked --lib -p app-conversation shared_message_actions
