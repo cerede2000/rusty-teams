@@ -2,6 +2,7 @@ pub mod app_icon;
 pub mod app_quit;
 pub mod autostart;
 pub mod avatar_image;
+pub mod blank_office;
 pub mod crash_log;
 pub mod diagnostics;
 pub mod downloads;
