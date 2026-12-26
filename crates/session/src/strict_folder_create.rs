@@ -214,13 +214,7 @@ pub struct OriginalFolderIdentity {
     e_tag: String,
 }
 impl OriginalFolderIdentity {
-    pub fn new(
-        drive: &str,
-        item: &str,
-        parent: &str,
-        name: &str,
-        e_tag: &str,
-    ) -> Result<Self> {
+    pub fn new(drive: &str, item: &str, parent: &str, name: &str, e_tag: &str) -> Result<Self> {
         if ![drive, item, parent].into_iter().all(path_id)
             || item == parent
             || !safe_name(name)
