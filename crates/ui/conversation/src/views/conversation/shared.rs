@@ -3218,6 +3218,7 @@ mod tests {
         cx.update_window(handle, |_, _, cx| {
             view.update(cx, |view, cx| {
                 let app = view.app.clone();
+                let original_store = app.read(cx).store.clone();
                 app.update(cx, |state, _| {
                     let engine = teams_core::SyncEngine::new(graph::Graph::new(session.clone()), state.store.clone());
                     state.mode.demo = false;
@@ -3230,7 +3231,7 @@ mod tests {
                 let fresh = view.library_upload_context(cx).unwrap();
                 app.update(cx, |state, _| { state.store = Arc::new(Store::open_in_memory().unwrap()); });
                 assert!(!view.library_upload_context_current(&fresh, cx));
-                app.update(cx, |state, _| { state.mode.demo = true; state.engine = None; });
+                app.update(cx, |state, _| { state.store = original_store; state.mode.demo = true; state.engine = None; });
             });
         }).unwrap();
     }
