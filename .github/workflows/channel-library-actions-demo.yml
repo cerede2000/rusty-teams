@@ -1,17 +1,17 @@
-name: Bounded copy validation on current strict library base
+name: Strict copy metadata and bounded observation validation
 on:
   push:
-    branches: [ci/1127-copy-current-base]
+    branches: [ci/1127-copy-strict-reads]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-copy-current-base
+  group: library-copy-strict-reads
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 29c639a6c93d1e3cdbce8a15e0a07c6d32c65c59
+  SOURCE_SHA: 5450c7aba5673a1634b184f2f9f9dd14d3868d47
 jobs:
   demo:
     name: Linux bounded Copy state machine tests
@@ -39,11 +39,14 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/copy.rs crates/graph/src/lib.rs crates/session/src/trusted_url.rs crates/session/src/strict_copy.rs crates/session/src/native.rs crates/session/src/session.rs crates/session/src/lib.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/copy.rs crates/graph/src/lib.rs crates/session/src/trusted_url.rs crates/session/src/strict_copy.rs crates/session/src/strict_permissions.rs crates/session/src/native.rs crates/session/src/session.rs crates/session/src/lib.rs
       - name: Run copy validation regressions and full library tests
         run: |
           set -o pipefail
           cargo test --lib -p graph -p session -p teams-core 2>&1 | tee "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_metadata_only_exact_ordinary_expected_item_and_origin .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_metadata_exact_native_read_only_origin_and_no_redirect .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_metadata_page_only_stale_or_invalid_before_token_lookup .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'library_copy_requires_fresh_ordinary_direct_children .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'library_copy_monitor_never_treats_acceptance_or_progress_as_success .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'library_copy_result_requires_exact_distinct_new_file_at_destination .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
