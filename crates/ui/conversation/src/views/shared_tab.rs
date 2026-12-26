@@ -1892,6 +1892,93 @@ mod tests {
         assert_eq!(&*commands.borrow(), &[SharedCommand::CloseAccessOverview]);
     }
 
+    struct VersionPanelHarness {
+        commands: Rc<RefCell<Vec<SharedCommand>>>,
+    }
+    impl Render for VersionPanelHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let commands = self.commands.clone();
+            let run: SharedRun = Rc::new(move |command, _, _| commands.borrow_mut().push(command));
+            div()
+                .size_full()
+                .tab_group()
+                .child(super::render_version_history(
+                    "Report.docx",
+                    false,
+                    super::VersionHistoryView::Loading,
+                    &run,
+                ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn library_version_history_close_is_keyboard_reachable(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let commands = commands.clone();
+            move |_, _| VersionPanelHarness { commands }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(window.focused(cx).is_some());
+            window.draw(cx).clear(cx);
+        });
+        let keystroke = gpui_kit::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui_kit::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+        cx.run_until_parked();
+        assert_eq!(&*commands.borrow(), &[SharedCommand::CloseVersionHistory]);
+    }
+
+    struct VersionMenuHarness {
+        commands: Rc<RefCell<Vec<SharedCommand>>>,
+    }
+    impl Render for VersionMenuHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use gpui_kit::component::menu::DropdownMenu as _;
+            let commands = self.commands.clone();
+            let run: SharedRun = Rc::new(move |command, _, _| commands.borrow_mut().push(command));
+            div().size_full().tab_group().child(
+                super::Button::new("version-menu")
+                    .label("More actions")
+                    .tab_stop(true)
+                    .dropdown_menu(move |popup, _, _| {
+                        super::library_row_menu(popup, false, false, false, true, 0, 42, None, &run)
+                    }),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn library_version_history_menu_is_keyboard_reachable(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let commands = commands.clone();
+            move |_, _| VersionMenuHarness { commands }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(commands.borrow().is_empty());
+        cx.simulate_keystrokes("down down down down enter");
+        cx.run_until_parked();
+        assert_eq!(&*commands.borrow(), &[SharedCommand::VersionHistory(0, 42)]);
+    }
+
     struct MessageRowHarness {
         item: crate::channel_files::SharedItem,
         commands: Rc<RefCell<Vec<SharedCommand>>>,

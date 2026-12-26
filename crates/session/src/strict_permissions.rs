@@ -398,6 +398,34 @@ pub(crate) async fn get_json(
     token: &str,
 ) -> Result<Value> {
     check(session, key, cancelled, deadline)?;
+    // Token acquisition already completed; no credential lookup gate is
+    // held here. Closing the pane or changing epoch can drop a stalled GET
+    // (headers or body) without waiting for its full deadline.
+    let stopped = async {
+        loop {
+            if !strict_content::current(session, key, cancelled) {
+                return Err(AccessOverviewError::Stopped);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        result = stopped => result,
+        result = get_json_inner(client, session, key, cancelled, deadline, url, token) => result,
+    }
+}
+
+async fn get_json_inner(
+    client: &reqwest::Client,
+    session: &Session,
+    key: (u64, u64),
+    cancelled: &AtomicBool,
+    deadline: Instant,
+    url: &str,
+    token: &str,
+) -> Result<Value> {
+    check(session, key, cancelled, deadline)?;
     let mut response = timeout_at(
         deadline,
         client
@@ -653,6 +681,78 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn access_metadata_cancel_stalled_headers_and_body_promptly() {
+        use std::sync::atomic::Ordering;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            sync::oneshot,
+        };
+        for partial_body in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (started_tx, started_rx) = oneshot::channel();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0; 4096];
+                loop {
+                    let n = stream.read(&mut buffer).await.unwrap();
+                    assert!(n > 0);
+                    request.extend_from_slice(&buffer[..n]);
+                    if request.windows(4).any(|p| p == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                if partial_body {
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{",
+                        )
+                        .await
+                        .unwrap();
+                }
+                started_tx.send(()).unwrap();
+                // The cancelled HTTP/1.1 request must not keep this
+                // deliberately stalled response alive until the deadline.
+                let closed = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buffer))
+                    .await
+                    .unwrap();
+                assert!(matches!(closed, Ok(0) | Err(_)));
+            });
+            let session = session().await;
+            let flag = AtomicBool::new(false);
+            let url = format!("http://{addr}/v1.0/drives/b!drive/items/file/permissions");
+            let client = strict_content::client().unwrap();
+            let cancel = async {
+                tokio::time::timeout(Duration::from_secs(3), started_rx)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                flag.store(true, Ordering::Release);
+            };
+            let (result, ()) = tokio::join!(
+                tokio::time::timeout(
+                    Duration::from_secs(3),
+                    get_json(
+                        &client,
+                        &session,
+                        session.cache_key(),
+                        &flag,
+                        deadline(),
+                        &url,
+                        "synthetic-token"
+                    )
+                ),
+                cancel
+            );
+            assert_eq!(result.unwrap(), Err(AccessOverviewError::Stopped));
+            server.await.unwrap();
+        }
     }
 
     #[tokio::test]
