@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 044f30e007cd02c70cc90ac1fb3c7f344a2f34ce
+  SOURCE_SHA: b4fe53e141c0b975244a5b4a9d5502fad2526706
 jobs:
   demo:
     name: Linux blank Office package validation
@@ -35,7 +35,7 @@ jobs:
         with:
           key: library-actions-demo
           cache-on-failure: true
-      - name: Validate exact blank Word and Excel package generation
+      - name: Validate exact blank Word, Excel and PowerPoint package generation
         run: |
           set -o pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
