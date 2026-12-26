@@ -1199,7 +1199,8 @@ impl ConversationView {
     }
 
     fn demo_remote_history_loaded(&self, cx: &App) -> Option<bool> {
-        crate::demo::shared_history_demo_loaded(&self.demo_remote_history_context(cx)?).ok()
+        let store = self.demo_remote_history_context(cx)?;
+        crate::demo::shared_history_demo_loaded(&store).ok()
     }
 
     fn load_demo_remote_history(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
