@@ -471,10 +471,11 @@ fn project_channel_history_page(
     }
     let next_cursor = match body.get("@odata.nextLink").and_then(Value::as_str) {
         Some(link) => {
-            if link == cursor.as_str() {
+            let next = session::ChannelHistoryCursor::parse(team, channel, link)?;
+            if next.equivalent_position(cursor) {
                 return Err(ChannelHistoryError::InvalidCursor);
             }
-            Some(session::ChannelHistoryCursor::parse(team, channel, link)?)
+            Some(next)
         }
         None => None,
     };

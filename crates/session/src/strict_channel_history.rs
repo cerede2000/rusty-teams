@@ -67,6 +67,15 @@ impl ChannelHistoryCursor {
     pub fn as_str(&self) -> &str {
         self.url.as_str()
     }
+
+    /// Compare positions within the same already pinned channel collection.
+    /// Escape variations, numeric spellings and query presentation do not
+    /// turn a previously seen position into a new one.
+    pub fn equivalent_position(&self, other: &Self) -> bool {
+        continuation_position(&self.url)
+            .zip(continuation_position(&other.url))
+            .is_some_and(|(left, right)| left == right)
+    }
 }
 
 const MAX_CHANNEL_HISTORY_LINK_BYTES: usize = 16 * 1024;
@@ -81,7 +90,7 @@ fn valid_percent_escapes(raw: &str) -> bool {
     })
 }
 
-fn decoded_segment(raw: &str) -> Option<String> {
+fn decoded_bytes(raw: &str) -> Option<Vec<u8>> {
     if !valid_percent_escapes(raw) {
         return None;
     }
@@ -96,6 +105,35 @@ fn decoded_segment(raw: &str) -> Option<String> {
             bytes.push(byte);
         }
     }
+    Some(bytes)
+}
+
+#[derive(PartialEq, Eq)]
+enum Position {
+    Skip(u64),
+    Token(Vec<u8>),
+}
+
+fn continuation_position(url: &url::Url) -> Option<Position> {
+    for pair in url.query()?.split('&') {
+        let (key, value) = pair.split_once('=')?;
+        let key = decoded_segment(key)?;
+        match key
+            .strip_prefix('$')
+            .unwrap_or(&key)
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "skip" => return Some(Position::Skip(value.parse().ok()?)),
+            "skiptoken" => return Some(Position::Token(decoded_bytes(value)?)),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn decoded_segment(raw: &str) -> Option<String> {
+    let bytes = decoded_bytes(raw)?;
     let decoded = String::from_utf8(bytes).ok()?;
     if decoded.is_empty()
         || matches!(decoded.as_str(), "." | "..")
@@ -346,6 +384,19 @@ mod tests {
             String::from_utf8(head).unwrap()
         });
         (url, task)
+    }
+
+    #[test]
+    fn strict_channel_history_equivalent_opaque_positions() {
+        let cursor = |query: &str| {
+            ChannelHistoryCursor::parse(TEAM, CHANNEL, &format!("{ROOT}?{query}")).unwrap()
+        };
+        assert!(
+            cursor("$skiptoken=first&$top=20").equivalent_position(&cursor("%24skiptoken=%66irst"))
+        );
+        assert!(cursor("$skiptoken=a%2Bb").equivalent_position(&cursor("$skiptoken=a+b")));
+        assert!(cursor("$skip=01").equivalent_position(&cursor("$skip=1&$expand=replies")));
+        assert!(!cursor("$skiptoken=first").equivalent_position(&cursor("$skiptoken=second")));
     }
 
     #[tokio::test]

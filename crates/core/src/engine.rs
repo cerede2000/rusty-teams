@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use chatsvc::{ChatApp, ConversationState, TrouterEndpoint};
 use chrono::{DateTime, Duration, Utc};
@@ -204,6 +204,9 @@ pub struct SyncEngine<R: Remote = Graph> {
     /// yields a message): the same link refused again is an error, not another drop and walk from
     /// the newest page. A different link (from a later catch-up or walk) can be dropped again.
     older_links_dropped: Mutex<HashMap<String, String>>,
+    /// Serialize older channel pages with an explicit Shared-history read.
+    /// Weak gates don't retain an unused conversation or a session.
+    older_channel_claims: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     /// One chat list line fill at a time ([`Self::fill_unknown_lines`]).
     pub(crate) line_fill_running: AtomicBool,
     /// Folder conversation ids that could not be fetched individually or from a fallback page.
@@ -270,6 +273,7 @@ impl<R: Remote> SyncEngine<R> {
             bot_partners: Mutex::default(),
             older_links_read: Mutex::default(),
             older_links_dropped: Mutex::default(),
+            older_channel_claims: Mutex::default(),
             line_fill_running: AtomicBool::new(false),
             folder_chat_misses: Mutex::default(),
         }
@@ -413,8 +417,25 @@ impl<R: Remote> SyncEngine<R> {
         Ok(delta)
     }
 
+    pub(crate) fn older_channel_claim(&self, channel_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut claims = self.older_channel_claims.lock().unwrap();
+        claims.retain(|_, claim| claim.strong_count() > 0);
+        if let Some(claim) = claims.get(channel_id).and_then(Weak::upgrade) {
+            return claim;
+        }
+        let claim = Arc::new(tokio::sync::Mutex::new(()));
+        claims.insert(channel_id.to_owned(), Arc::downgrade(&claim));
+        claim
+    }
+
     pub async fn load_older(&self, conversation_id: &str) -> Result<Vec<MessageRecord>> {
         let conversation = self.resolve(conversation_id).await?;
+        let channel_claim = matches!(&conversation, Conversation::Channel { .. })
+            .then(|| self.older_channel_claim(conversation_id));
+        let _channel_guard = match &channel_claim {
+            Some(claim) => Some(claim.lock().await),
+            None => None,
+        };
         if self.store.sync_state(conversation_id)?.is_none() {
             self.fetch_newer(conversation_id).await?;
         }
