@@ -1,21 +1,27 @@
-//! Pure validation for a future native Graph create-only folder transport.
+//! Strict validation and read-only native preflight for future folder creation.
 //!
-//! No transport, UI, or cloud write is invoked here. Before use, a separate
+//! No UI or cloud write is invoked here. Before use, a separate
 //! native core path must prove the original channel's filesFolder and all
 //! visible ordinary folder crumbs (no linked-library alias), freeze that
 //! exact anchor/session before consent, then reobserve every ancestor under
 //! the one-shot write lane. Only a fixed Graph POST and independent GET can
 //! produce the creation receipt. No caller-supplied request URL or headers.
 
-use crate::{strict_content::path_id, trusted_url::library_sharepoint_url};
+use crate::{Session, scope::GRAPH, strict_content::{self, path_id}, trusted_url::library_sharepoint_url};
+use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE};
 use serde_json::{Value, json};
-use std::{collections::HashSet, fmt, fmt::Write as _, sync::Arc};
+use std::{collections::HashSet, fmt, fmt::Write as _, future::Future, sync::{Arc, atomic::AtomicBool}, time::Duration};
+use tokio::time::{Instant, sleep, sleep_until};
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 
 const MAX_ANCESTORS: usize = 16;
 const MAX_USED_IDS: usize = 500;
 const MAX_ORIGINAL_CRUMBS: usize = 17;
+const MAX_METADATA_BODY: usize = 1024 * 1024;
+const MAX_METADATA_TOTAL: usize = 4 * MAX_METADATA_BODY;
+const PREFLIGHT_LIMIT: Duration = Duration::from_secs(30);
+const CANCEL_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum StrictFolderCreateError {
@@ -25,6 +31,12 @@ pub enum StrictFolderCreateError {
     Changed,
     #[error("a folder or file with the same name already exists")]
     Conflict,
+    #[error("folder preflight authorization expired")]
+    Unauthorized,
+    #[error("folder preflight metadata or deadline limit reached")]
+    Limit,
+    #[error("folder preflight is unavailable for this account or transport")]
+    Unsupported,
     #[error("folder creation denied")]
     Denied,
     #[error("folder creation unavailable")]
@@ -180,7 +192,7 @@ fn valid_origin_host(host: &str) -> bool {
 /// navigation). The eventual native caller must bind them to its original
 /// account, engine and epoch, in addition to the fresh Graph observations.
 #[derive(Clone)]
-struct OriginalFolderIdentity {
+pub(crate) struct OriginalFolderIdentity {
     drive: String,
     item: String,
     parent: String,
@@ -188,7 +200,7 @@ struct OriginalFolderIdentity {
     e_tag: String,
 }
 impl OriginalFolderIdentity {
-    fn new(drive: &str, item: &str, parent: &str, name: &str, e_tag: &str) -> Result<Self> {
+    pub(crate) fn new(drive: &str, item: &str, parent: &str, name: &str, e_tag: &str) -> Result<Self> {
         if ![drive, item, parent].into_iter().all(path_id)
             || item == parent
             || !safe_name(name)
@@ -251,7 +263,7 @@ fn channel_id_ok(channel: &str) -> bool {
 /// the channel root. A linked alias can never be made safe by fresh metadata
 /// alone: the caller must additionally prove its original UI provenance.
 #[derive(Clone)]
-struct OriginalFolderRequest {
+pub(crate) struct OriginalFolderRequest {
     team: String,
     channel: String,
     folders: Vec<OriginalFolderIdentity>,
@@ -259,7 +271,7 @@ struct OriginalFolderRequest {
     excluded: HashSet<String>,
 }
 impl OriginalFolderRequest {
-    fn new(
+    pub(crate) fn new(
         team: &str,
         channel: &str,
         expected: &[OriginalFolderIdentity],
@@ -372,6 +384,163 @@ impl FolderCreateAnchor {
             original,
         }
     }
+}
+
+pub(crate) fn preflight_deadline() -> Instant {
+    Instant::now() + PREFLIGHT_LIMIT
+}
+
+fn check(session: &Session, key: (u64, u64), cancelled: &AtomicBool, deadline: Instant) -> Result<()> {
+    if !strict_content::current(session, key, cancelled) {
+        return Err(StrictFolderCreateError::Stopped);
+    }
+    if Instant::now() >= deadline {
+        return Err(StrictFolderCreateError::Limit);
+    }
+    Ok(())
+}
+
+async fn stopped(session: &Session, key: (u64, u64), cancelled: &AtomicBool) {
+    while strict_content::current(session, key, cancelled) {
+        sleep(CANCEL_POLL).await;
+    }
+}
+
+/// Race the original epoch/cancel flag and the absolute deadline against
+/// both token lookup and the complete read. No request is retried.
+pub(crate) async fn bounded<T>(
+    session: &Session,
+    key: (u64, u64),
+    cancelled: &AtomicBool,
+    deadline: Instant,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    check(session, key, cancelled, deadline)?;
+    let result = tokio::select! {
+        biased;
+        _ = stopped(session, key, cancelled) => Err(StrictFolderCreateError::Stopped),
+        _ = sleep_until(deadline) => Err(StrictFolderCreateError::Limit),
+        result = work => result,
+    };
+    check(session, key, cancelled, deadline)?;
+    result
+}
+
+async fn get_original_json(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    session: &Session,
+    key: (u64, u64),
+    cancelled: &AtomicBool,
+    deadline: Instant,
+    remaining: &mut usize,
+) -> Result<Value> {
+    check(session, key, cancelled, deadline)?;
+    let mut response = client
+        .get(url)
+        .bearer_auth(token)
+        .header(ACCEPT, "application/json")
+        .header(ACCEPT_ENCODING, "identity")
+        .header(CACHE_CONTROL, "no-store")
+        .send()
+        .await
+        .map_err(|_| StrictFolderCreateError::Unavailable)?;
+    check(session, key, cancelled, deadline)?;
+    match response.status().as_u16() {
+        200 => {}
+        401 => return Err(StrictFolderCreateError::Unauthorized),
+        403 => return Err(StrictFolderCreateError::Denied),
+        404 => return Err(StrictFolderCreateError::Changed),
+        _ => return Err(StrictFolderCreateError::Unavailable),
+    }
+    let headers = response.headers();
+    let encodings = headers.get_all(CONTENT_ENCODING);
+    let mut encodings = encodings.iter();
+    if encodings.next().is_some_and(|value| {
+        value.to_str().ok().is_none_or(|value| !value.eq_ignore_ascii_case("identity"))
+    }) || encodings.next().is_some() || headers.contains_key(CONTENT_RANGE) {
+        return Err(StrictFolderCreateError::Unavailable);
+    }
+    let lengths = headers.get_all(CONTENT_LENGTH);
+    let mut lengths = lengths.iter();
+    let length = if let Some(value) = lengths.next() {
+        let digits = value.to_str().ok()
+            .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+            .ok_or(StrictFolderCreateError::Unavailable)?;
+        if lengths.next().is_some() {
+            return Err(StrictFolderCreateError::Unavailable);
+        }
+        let length = digits.parse::<usize>().map_err(|_| StrictFolderCreateError::Limit)?;
+        if length > MAX_METADATA_BODY || length > *remaining {
+            return Err(StrictFolderCreateError::Limit);
+        }
+        Some(length)
+    } else {
+        None
+    };
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| StrictFolderCreateError::Unavailable)? {
+        check(session, key, cancelled, deadline)?;
+        if chunk.len() > MAX_METADATA_BODY.saturating_sub(bytes.len()) || chunk.len() > *remaining {
+            return Err(StrictFolderCreateError::Limit);
+        }
+        if length.is_some_and(|length| chunk.len() > length.saturating_sub(bytes.len())) {
+            return Err(StrictFolderCreateError::Unavailable);
+        }
+        *remaining -= chunk.len();
+        bytes.extend_from_slice(&chunk);
+    }
+    check(session, key, cancelled, deadline)?;
+    if length.is_some_and(|length| length != bytes.len()) {
+        return Err(StrictFolderCreateError::Unavailable);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| StrictFolderCreateError::Unavailable)
+}
+
+/// The external production entry point cannot supply a URL or HTTP client.
+/// The private loopback seam is exercised only by synthetic tests.
+pub(crate) async fn read_original_chain(
+    session: &Session,
+    key: (u64, u64),
+    request: OriginalFolderRequest,
+    cancelled: &AtomicBool,
+    token: &str,
+    deadline: Instant,
+) -> Result<FolderCreateAnchor> {
+    let client = strict_content::client().ok_or(StrictFolderCreateError::Unavailable)?;
+    read_original_chain_from(&client, session, key, request, cancelled, token, deadline, GRAPH).await
+}
+
+async fn read_original_chain_from(
+    client: &reqwest::Client,
+    session: &Session,
+    key: (u64, u64),
+    request: OriginalFolderRequest,
+    cancelled: &AtomicBool,
+    token: &str,
+    deadline: Instant,
+    base: &str,
+) -> Result<FolderCreateAnchor> {
+    bounded(session, key, cancelled, deadline, async {
+        let mut remaining = MAX_METADATA_TOTAL;
+        let root = get_original_json(
+            client, &format!("{base}{}", request.channel_path()), token, session, key, cancelled, deadline, &mut remaining,
+        ).await?;
+        // Never follow a wrong channel anchor with further ID requests.
+        request.folders[0].verify(&root, &request.origin_host, true)?;
+        let mut fixed = Vec::with_capacity(request.folders.len());
+        for (expected, path) in request.folders.iter().zip(request.fixed_paths()) {
+            let item = get_original_json(
+                client, &format!("{base}{path}"), token, session, key, cancelled, deadline, &mut remaining,
+            ).await?;
+            expected.verify(&item, &request.origin_host, true)?;
+            fixed.push(item);
+        }
+        let proof = OriginalFolderChain::new(request, &root, &fixed)?;
+        check(session, key, cancelled, deadline)?;
+        Ok(FolderCreateAnchor::new(key, proof))
+    }).await
 }
 
 /// A verified receipt is only constructed by the module's response projector.
@@ -1086,4 +1255,209 @@ mod tests {
         alias["remoteItem"] = json!({});
         assert!(verified_chain(TEAM, CHANNEL, &expected, &alias, &fixed).is_err());
     }
+    async fn test_session() -> Session {
+        Session::with_transport(
+            crate::test_tab::ScriptedTab::answering(vec![]),
+            crate::SessionConfig::default(),
+        ).await.unwrap()
+    }
+
+    fn two_folder_request() -> (OriginalFolderRequest, Value, Value) {
+        let root = folder("channelroot", "libraryroot", "General", "r1");
+        let child = folder("child", "channelroot", "Projects", "c1");
+        let request = OriginalFolderRequest::new(TEAM, CHANNEL, &[
+            identity("channelroot", "libraryroot", "General", "r1"),
+            identity("child", "channelroot", "Projects", "c1"),
+        ], ROOT_WEB).unwrap();
+        (request, root, child)
+    }
+
+    fn json_response(value: &Value) -> String {
+        let body = value.to_string();
+        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    }
+
+    async fn read_http_request(stream: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut request = Vec::new();
+        let mut buf = [0; 4096];
+        loop {
+            let count = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await.unwrap().unwrap();
+            assert!(count > 0);
+            request.extend_from_slice(&buf[..count]);
+            assert!(request.len() < 16384);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8(request).unwrap()
+    }
+
+    async fn original_fixture(responses: Vec<String>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let mut observed = Vec::new();
+            for response in responses {
+                let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await.unwrap().unwrap();
+                observed.push(read_http_request(&mut stream).await);
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+            assert!(tokio::time::timeout(Duration::from_millis(150), listener.accept()).await.is_err());
+            observed
+        });
+        (format!("http://{addr}"), task)
+    }
+
+    async fn run_original_fixture(
+        request: OriginalFolderRequest,
+        responses: Vec<String>,
+    ) -> (Result<FolderCreateAnchor>, Vec<String>) {
+        let (base, task) = original_fixture(responses).await;
+        let session = test_session().await;
+        let stopped = AtomicBool::new(false);
+        let result = read_original_chain_from(
+            &strict_content::client().unwrap(), &session, session.cache_key(),
+            request, &stopped, "synthetic-token", preflight_deadline(), &base,
+        ).await;
+        (result, task.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn strict_folder_preflight_reads_only_exact_channel_and_fixed_id_paths() {
+        let (request, root, child) = two_folder_request();
+        let (result, observed) = run_original_fixture(request, vec![
+            json_response(&root), json_response(&root), json_response(&child),
+        ]).await;
+        let anchor = result.unwrap();
+        assert_eq!(anchor.item, "child");
+        assert_eq!(anchor.drive, "b!drive");
+        assert_eq!(observed.len(), 3);
+        for (request, path) in observed.iter().zip([
+            format!("/v1.0/teams/{TEAM}/channels/19%3Aabc_def-123%40thread.tacv2/filesFolder"),
+            "/v1.0/drives/b%21drive/items/channelroot".into(),
+            "/v1.0/drives/b%21drive/items/child".into(),
+        ]) {
+            assert!(request.starts_with(&format!("GET {path} HTTP/1.1\r\n")));
+            let lower = request.to_ascii_lowercase();
+            assert!(lower.contains("authorization: bearer synthetic-token\r\n"));
+            assert!(lower.contains("accept-encoding: identity\r\n"));
+            assert!(!lower.contains("cookie:") && !lower.contains("referer:"));
+        }
+    }
+
+    #[tokio::test]
+    async fn strict_folder_preflight_refuses_wrong_root_and_changed_fixed_crumb() {
+        let (request, root, mut child) = two_folder_request();
+        let other = folder("different", "libraryroot", "General", "r1");
+        let (wrong, observed) = run_original_fixture(request.clone(), vec![json_response(&other)]).await;
+        assert!(matches!(wrong, Err(StrictFolderCreateError::Changed)));
+        assert_eq!(observed.len(), 1);
+        child["parentReference"]["id"] = json!("elsewhere");
+        let (moved, observed) = run_original_fixture(request, vec![
+            json_response(&root), json_response(&root), json_response(&child),
+        ]).await;
+        assert!(matches!(moved, Err(StrictFolderCreateError::Changed)));
+        assert_eq!(observed.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn strict_folder_preflight_rejects_redirect_auth_compression_ranges_and_limits() {
+        for (response, expected) in [
+            ("HTTP/1.1 302 Found\r\nLocation: /other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), StrictFolderCreateError::Unavailable),
+            ("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), StrictFolderCreateError::Unauthorized),
+            ("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), StrictFolderCreateError::Denied),
+            ("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), StrictFolderCreateError::Changed),
+            ("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), StrictFolderCreateError::Unavailable),
+            ("HTTP/1.1 200 OK\r\nContent-Range: bytes 0-1/2\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into(), StrictFolderCreateError::Unavailable),
+            (format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", MAX_METADATA_BODY + 1), StrictFolderCreateError::Limit),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{}".into(), StrictFolderCreateError::Unavailable),
+        ] {
+            let (request, _, _) = two_folder_request();
+            let (result, observed) = run_original_fixture(request, vec![response]).await;
+            assert!(matches!(result, Err(error) if error == expected), "{expected}");
+            assert_eq!(observed.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn strict_folder_preflight_aggregate_budget_stops_before_next_body() {
+        let mut expected = Vec::new();
+        let mut response = Vec::new();
+        let mut previous = "libraryroot".to_owned();
+        for index in 0..5 {
+            let id = format!("node{index}");
+            let name = format!("Folder{index}");
+            let mut raw = folder(&id, &previous, &name, "v1");
+            raw["padding"] = json!("x".repeat(MAX_METADATA_BODY - 700));
+            expected.push(identity(&id, &previous, &name, "v1"));
+            if index == 0 { response.push(json_response(&raw)); }
+            response.push(json_response(&raw));
+            previous = id;
+        }
+        // Root first plus three fixed IDs fit just under four MiB. The
+        // fifth body is refused by the aggregate budget; no sixth GET.
+        response.truncate(5);
+        let request = OriginalFolderRequest::new(TEAM, CHANNEL, &expected, ROOT_WEB).unwrap();
+        let (result, observed) = run_original_fixture(request, response).await;
+        assert!(matches!(result, Err(StrictFolderCreateError::Limit)));
+        assert_eq!(observed.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn strict_folder_preflight_cancels_stalled_headers_and_body() {
+        use std::sync::atomic::Ordering;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (partial_body, revoke) in [(false, false), (true, false), (true, true)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await.unwrap().unwrap();
+                read_http_request(&mut stream).await;
+                if partial_body {
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{").await.unwrap();
+                }
+                ready_tx.send(()).unwrap();
+                let mut buf = [0; 1];
+                let result = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await.unwrap();
+                assert!(matches!(result, Ok(0) | Err(_)));
+            });
+            let session = test_session().await;
+            let (request, _, _) = two_folder_request();
+            let cancelled = AtomicBool::new(false);
+            let client = strict_content::client().unwrap();
+            let stop = async {
+                tokio::time::timeout(Duration::from_secs(3), ready_rx).await.unwrap().unwrap();
+                if revoke {
+                    session.revoke();
+                } else {
+                    cancelled.store(true, Ordering::Release);
+                }
+            };
+            let (result, ()) = tokio::join!(
+                read_original_chain_from(&client, &session, session.cache_key(), request, &cancelled, "synthetic-token", preflight_deadline(), &base),
+                stop,
+            );
+            assert!(matches!(result, Err(StrictFolderCreateError::Stopped)));
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn strict_folder_preflight_refuses_page_stale_and_exhausted_deadline_before_dispatch() {
+        let session = test_session().await;
+        let (request, _, _) = two_folder_request();
+        let cancelled = AtomicBool::new(false);
+        let page = session.preflight_original_folder_once(session.cache_key(), request.clone(), &cancelled).await;
+        assert!(matches!(page, Err(StrictFolderCreateError::Unsupported)));
+        let stale_key = (session.cache_key().0, session.cache_key().1 + 1);
+        let stale = session.preflight_original_folder_once(stale_key, request, &cancelled).await;
+        assert!(matches!(stale, Err(StrictFolderCreateError::Stopped)));
+        let expired: Result<()> = bounded(&session, session.cache_key(), &cancelled, Instant::now(), async { panic!("expired work must not start") }).await;
+        assert_eq!(expired, Err(StrictFolderCreateError::Limit));
+    }
+
 }
