@@ -61,7 +61,8 @@ impl AttachmentOwnerProof {
         let store = self.store.upgrade()?;
         // Never issue a discard from an engine belonging to a now-hidden
         // or different account. Its proven original store can queue it.
-        if state.mode.context != state::account_context::TeamsContext::Work
+        if !state.shown || state.mode.demo || state.mode.read_only
+            || state.mode.context != state::account_context::TeamsContext::Work
             || self.account.as_deref() != state.account.name()
             || !Arc::ptr_eq(&store, &state.store)
         {
@@ -124,7 +125,7 @@ impl UploadWorkflow {
     }
 
     fn matches_current_owner(&self, state: &AppState) -> bool {
-        self.same_account_store(state)
+        state.shown && !state.mode.read_only && self.same_account_store(state)
             && self.live_session()
             && state.engine.as_ref().is_some_and(|engine| Arc::ptr_eq(engine, &self.engine))
     }
@@ -898,7 +899,6 @@ impl Composer {
         };
         let workflow = Arc::new(UploadWorkflow { engine: engine.clone(), ordinary, session: session_guard, account, store });
         let worker_workflow = workflow.clone();
-        let original_identity = self.attachment_picker_identity.clone();
         let id = job.id;
         let (event_sender, mut event_receiver) =
             tokio::sync::mpsc::unbounded_channel::<UploadEvent>();
@@ -906,6 +906,9 @@ impl Composer {
         let (_, handle) = runtime::spawn_abortable(async move {
             let _ordinary_workflow = worker_workflow;
             let result = async {
+                if !_ordinary_workflow.live_session() {
+                    return refused_file_job(&job);
+                }
                 let uploaded = match job.kind {
                     JobKind::Upload => {
                         let progress_sender = event_sender.clone();
@@ -974,26 +977,7 @@ impl Composer {
             while let Some(event) = event_receiver.recv().await {
                 let known_remote = Self::event_has_remote(&event);
                 let updated = this.update(cx, |this, cx| {
-                    let state = this.app.read(cx);
-                    if !Arc::ptr_eq(&original_identity, &this.attachment_picker_identity)
-                        || !workflow.same_account_store(state)
-                    {
-                        return (None, false, false);
-                    }
-                    let live_owner = workflow.matches_current_owner(state);
-                    let orphan = match event {
-                        UploadEvent::Progress(percent) => {
-                            this.tray.set_progress(id, percent);
-                            None
-                        }
-                        UploadEvent::Uploaded(uploaded) => this.tray.mark_uploaded(id, uploaded),
-                        UploadEvent::Finished(result) => this.finish_upload(id, result),
-                    };
-                    if let Some(file) = this.tray.uploaded_file(id) {
-                        this.remember_attachment_owner(&file, &workflow);
-                    }
-                    cx.notify();
-                    (orphan, true, live_owner)
+                    this.receive_network_upload_event(id, &workflow, event, cx)
                 });
                 match updated {
                     Ok((Some(orphan), true, live_owner)) => workflow.discard_known(orphan, live_owner),
@@ -1013,9 +997,67 @@ impl Composer {
                     }
                 }
             }
+            // If the worker exits without delivering Finished, never let an
+            // exact old handle pin the admission lease forever. A retained
+            // item in the original account may retry the known share only.
+            let _ = this.update(cx, |this, cx| this.end_network_upload(id, &workflow, cx));
         })
         .detach();
     }
+
+    fn exact_network_upload(&self, id: u64, workflow: &Arc<UploadWorkflow>) -> bool {
+        matches!(self.uploads.get(&id),
+            Some(UploadHandle::Network { workflow: active, .. }) if Arc::ptr_eq(active, workflow))
+    }
+
+    fn end_network_upload(&mut self, id: u64, workflow: &Arc<UploadWorkflow>, cx: &mut Context<Self>) {
+        if !self.exact_network_upload(id, workflow) {
+            return;
+        }
+        let same_owner = workflow.same_account_store(self.app.read(cx));
+        if let Some(handle) = self.uploads.remove(&id) {
+            handle.cancel();
+        }
+        if same_owner {
+            let result = self.tray.uploaded_file(id).map(UploadResult::ShareFailed)
+                .unwrap_or(UploadResult::Failed);
+            self.tray.finish_upload(id, result);
+            cx.notify();
+        }
+    }
+
+    // Picker identity is deliberately not consulted here. Editing can
+    // invalidate a picker while the exact upload and retained tray survive.
+    fn receive_network_upload_event(
+        &mut self, id: u64, workflow: &Arc<UploadWorkflow>,
+        event: UploadEvent, cx: &mut Context<Self>,
+    ) -> (Option<UploadedFile>, bool, bool) {
+        if !self.exact_network_upload(id, workflow) {
+            return (None, false, false);
+        }
+        let state = self.app.read(cx);
+        if !workflow.same_account_store(state)
+            || !self.tray.items().iter().any(|item| item.id == id)
+        {
+            // Remove only this original handle; never mutate a foreign tray.
+            if let Some(handle) = self.uploads.remove(&id) {
+                handle.cancel();
+            }
+            return (None, false, false);
+        }
+        let live_owner = workflow.matches_current_owner(state);
+        let orphan = match event {
+            UploadEvent::Progress(percent) => { self.tray.set_progress(id, percent); None }
+            UploadEvent::Uploaded(uploaded) => self.tray.mark_uploaded(id, uploaded),
+            UploadEvent::Finished(result) => self.finish_upload(id, result),
+        };
+        if let Some(file) = self.tray.uploaded_file(id) {
+            self.remember_attachment_owner(&file, workflow);
+        }
+        cx.notify();
+        (orphan, true, live_owner)
+    }
+
     fn event_has_remote(event: &UploadEvent) -> bool {
         match event {
             UploadEvent::Uploaded(_) | UploadEvent::Finished(UploadResult::ShareFailed(_)) => true,
