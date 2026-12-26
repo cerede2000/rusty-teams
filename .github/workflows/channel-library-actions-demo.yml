@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 919ecedb6ab3f4dc97c5a9bee6a9b836c72239b9
+  SOURCE_SHA: 2a6ed389a855cc33f79d3e0487fdc4d286242e32
 jobs:
   demo:
     name: Linux channel history cursor validation
@@ -53,6 +53,8 @@ jobs:
           grep -E 'strict_channel_history_equivalent_opaque_positions .*ok' "$RUNNER_TEMP/channel-history.log"
           grep -E 'private_shared_history_cursor_rejects_long_cycles_and_keeps_empty_progress .*ok' "$RUNNER_TEMP/channel-history.log"
           grep -E 'private_shared_history_cursor_limits_pages_and_records .*ok' "$RUNNER_TEMP/channel-history.log"
+          grep -E 'shared_channel_history_plan_refuses_busy_stale_and_page_only_without_remote .*ok' "$RUNNER_TEMP/channel-history.log"
+          grep -E 'shared_channel_history_commits_only_cache_and_never_emits_read_trigger .*ok' "$RUNNER_TEMP/channel-history.log"
           cargo test --locked --lib -p store
           cargo test --locked -p teams-core --test engine
           git diff --exit-code HEAD -- Cargo.lock
