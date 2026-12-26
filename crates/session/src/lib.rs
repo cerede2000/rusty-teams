@@ -14,7 +14,7 @@ mod request_count;
 mod scope;
 mod session;
 mod strict_content;
-// Unwired folder-create prep; only private read-only native preflight is implemented.
+// Folder-create prep; only read-only native preflight is exposed.
 #[allow(dead_code)]
 mod strict_folder_create;
 mod strict_permissions;
@@ -52,7 +52,8 @@ pub use session::{
 };
 pub use strict_content::{GraphContentError, GraphContentRead, VerifiedLibraryFile};
 pub use strict_folder_create::{
-    FolderCreateAnchor, StrictCreatedFolder, StrictFolderCreateError, StrictFolderCreateTarget,
+    FolderCreateAnchor, OriginalFolderIdentity, OriginalFolderRequest, StrictCreatedFolder,
+    StrictFolderCreateError, StrictFolderCreateTarget,
 };
 pub use strict_permissions::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
