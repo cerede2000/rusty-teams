@@ -23,6 +23,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod staging;
+pub use staging::StagedLinuxFolderUpload;
+
 use super::{
     FolderUploadPlanError, LocalChangeStamp, LocalFingerprint, LocalFolderUploadCandidate,
     LocalFolderUploadKind, LocalFolderUploadPlan, LocalObjectIdentity, MAX_FOLDER_UPLOAD_DEPTH,
@@ -354,7 +357,8 @@ struct PinnedNode {
 
 /// Owns the observed O_PATH handles. Names/counts are exposed only via the
 /// pure immutable plan. No absolute root path, descriptors or bytes are
-/// exposed. There is deliberately no source reader or picker wiring yet.
+/// exposed. A separate post-confirmation stage may reopen them; there is
+/// deliberately no picker or remote upload wiring yet.
 pub struct LinuxFolderUploadSource {
     root: PathBuf,
     plan: LocalFolderUploadPlan,
