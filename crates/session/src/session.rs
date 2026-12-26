@@ -168,10 +168,17 @@ pub struct Session {
     holds: Arc<AtomicUsize>,
 }
 
+/// Non-owning identity of the original page/strict write queue. Independent
+/// page connections retain a cache key but have a different queue. This is
+/// not a global native mutation lock and exposes no mutex or credentials.
+#[derive(Clone)]
+pub(crate) struct FolderQueueIdentity(Weak<Mutex<()>>);
+
 /// Private authority for exactly one folder create step. Only the Session
-/// constructs this after owning its ordinary write lane and obtaining the
-/// original Work-native Files.ReadWrite token. The native step cannot be
-/// invoked by another crate module with a caller-provided token or deadline.
+/// constructs this after owning its original page/strict queue and obtaining
+/// the Work-native Files.ReadWrite token. Ordinary native requests do not
+/// acquire this mutex; separate product-wide mutation admission is required
+/// before activation. A caller cannot supply a raw token or deadline.
 pub(crate) struct FolderCreateWritePermit<'a> {
     session: &'a Session,
     key: (u64, u64),
@@ -487,11 +494,19 @@ impl Session {
         folder::read_original_chain(self, key, request, cancelled, &token, deadline).await
     }
 
-    /// Dormant native create step: retain the existing session write lane
-    /// during the bounded original token acquisition, fresh verification,
-    /// single dispatch and independent receipt. No caller can construct a
-    /// production operation yet; the selected local plan and UI admission
-    /// must be bound before feature activation or any real tenant write.
+    pub(crate) fn original_folder_queue_identity(&self) -> FolderQueueIdentity {
+        FolderQueueIdentity(Arc::downgrade(&self.writes))
+    }
+
+    pub(crate) fn matches_original_folder_queue(&self, identity: &FolderQueueIdentity) -> bool {
+        identity.0.upgrade().is_some_and(|queue| Arc::ptr_eq(&queue, &self.writes))
+    }
+
+    /// Dormant native create step: retain the original page/strict queue
+    /// during bounded token acquisition, verification, dispatch and receipt.
+    /// Ordinary native mutations bypass this queue. No production operation
+    /// is constructible yet; immutable plan and separately audited shared
+    /// product-wide mutation admission must be bound before activation.
     pub(crate) async fn strict_folder_create_step_once(
         &self,
         operation: &mut crate::strict_folder_create::FolderCreateOperation,
@@ -507,7 +522,9 @@ impl Session {
             if !lifecycle.operation().is_prepared() {
                 return Err(lifecycle.operation().stop());
             }
-            if !strict_content::current(self, key, cancelled) {
+            if !strict_content::current(self, key, cancelled)
+                || !lifecycle.operation().matches_original_queue(self)
+            {
                 return Err(E::Stopped);
             }
             if self.config.apps != &App::ALL {
@@ -517,8 +534,9 @@ impl Session {
             if native.is_down(crate::scope::GRAPH) {
                 return Err(E::Unavailable);
             }
-            // Same lane as ordinary Session writes; never obtain a token
-            // ahead of a queued earlier write or after cancellation.
+            // Same queue as page writes and strict steps sharing this queue.
+            // Legacy native mutations bypass it. Never obtain a token ahead
+            // of an earlier queued step or after cancellation.
             let lane = folder::bounded(self, key, cancelled, deadline, async {
                 Ok(self.writes.lock().await)
             }).await?;
@@ -1612,20 +1630,38 @@ mod tests {
         let native = native_session(tab.clone()).await;
         let cancelled = AtomicBool::new(false);
         for session in [&page, &restricted] {
-            let mut operation = synthetic_prepared_folder_operation(session.cache_key());
+            let mut operation = synthetic_prepared_folder_operation(session, session.cache_key());
             assert!(matches!(session.strict_folder_create_step_once(&mut operation, &cancelled).await, Err(E::Unsupported)));
             assert_eq!(operation.stop(), E::Unsupported);
         }
         let key = native.cache_key();
-        let mut stale = synthetic_prepared_folder_operation((key.0, key.1 + 1));
+        let mut stale = synthetic_prepared_folder_operation(&native, (key.0, key.1 + 1));
         assert!(matches!(native.strict_folder_create_step_once(&mut stale, &cancelled).await, Err(E::Stopped)));
         cancelled.store(true, Ordering::Release);
-        let mut stopped = synthetic_prepared_folder_operation(key);
+        let mut stopped = synthetic_prepared_folder_operation(&native, key);
         assert!(matches!(native.strict_folder_create_step_once(&mut stopped, &cancelled).await, Err(E::Stopped)));
         cancelled.store(false, Ordering::Release);
         native.revoke();
-        let mut revoked = synthetic_prepared_folder_operation(key);
+        let mut revoked = synthetic_prepared_folder_operation(&native, key);
         assert!(matches!(native.strict_folder_create_step_once(&mut revoked, &cancelled).await, Err(E::Stopped)));
+        assert!(tab.expressions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn private_folder_create_session_rejects_independent_same_key_queue_before_token() {
+        use crate::{strict_folder_create::synthetic_prepared_folder_operation, StrictFolderCreateError as E};
+        let tab = ScriptedTab::answering(vec![]);
+        let session = native_session(tab.clone()).await;
+        let independent = session.with_independent_page_queue();
+        assert_eq!(independent.cache_key(), session.cache_key());
+        let identity = session.original_folder_queue_identity();
+        assert!(session.matches_original_folder_queue(&identity));
+        assert!(session.clone().matches_original_folder_queue(&identity));
+        assert!(!independent.matches_original_folder_queue(&identity));
+        let cancelled = AtomicBool::new(false);
+        let mut operation = synthetic_prepared_folder_operation(&session, session.cache_key());
+        assert!(matches!(independent.strict_folder_create_step_once(&mut operation, &cancelled).await, Err(E::Stopped)));
+        assert_eq!(operation.stop(), E::Stopped);
         assert!(tab.expressions().is_empty());
     }
 
@@ -1634,6 +1670,8 @@ mod tests {
         let tab = ScriptedTab::answering(vec![]);
         let session = native_session(tab.clone()).await;
         let other = native_session(tab.clone()).await;
+        let independent = session.with_independent_page_queue();
+        let same_queue_clone = session.clone();
         let key = session.cache_key();
         let permit = FolderCreateWritePermit {
             session: &session, key,
@@ -1643,6 +1681,8 @@ mod tests {
         };
         assert!(permit.original_credentials(&session, key).is_some());
         assert!(permit.original_credentials(&other, key).is_none());
+        assert!(permit.original_credentials(&independent, key).is_none());
+        assert!(permit.original_credentials(&same_queue_clone, key).is_none());
         assert!(permit.original_credentials(&session, (key.0, key.1 + 1)).is_none());
         session.end_token_cooldowns();
         assert!(permit.original_credentials(&session, key).is_none());
@@ -1657,7 +1697,7 @@ mod tests {
         let tab = ScriptedTab::answering(vec![]);
         let session = native_session(tab.clone()).await;
         let cancelled = AtomicBool::new(false);
-        let mut operation = synthetic_prepared_folder_operation(session.cache_key());
+        let mut operation = synthetic_prepared_folder_operation(&session, session.cache_key());
         let held = session.writes.lock().await;
         let stop = async {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1674,7 +1714,7 @@ mod tests {
         // An actual dropped outer future waiting on the same lane must also
         // stop the operation, without even acquiring a token.
         cancelled.store(false, Ordering::Release);
-        let mut dropped = synthetic_prepared_folder_operation(session.cache_key());
+        let mut dropped = synthetic_prepared_folder_operation(&session, session.cache_key());
         {
             let mut future = Box::pin(session.strict_folder_create_step_once(&mut dropped, &cancelled));
             tokio::select! {
