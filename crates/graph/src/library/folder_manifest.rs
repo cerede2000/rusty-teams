@@ -20,6 +20,7 @@ use crate::urls;
 // A bounded read-only preparation, deliberately smaller than SharePoint's
 // browser ZIP limits. No file content, signed URLs, or local filesystem paths.
 const MAX_NODES: usize = 500;
+const MAX_SELECTED_ROOTS: usize = 50;
 const MAX_PAGES: usize = 100;
 const MAX_FOLDER_PAGES: usize = 10;
 const MAX_DEPTH: usize = 16;
@@ -56,6 +57,7 @@ pub struct LibraryFolderManifest {
     total_file_bytes: u64,
     session_key: (u64, u64),
     parent_id: String,
+    roots: HashSet<String>,
 }
 
 impl LibraryFolderManifest {
@@ -71,15 +73,11 @@ impl LibraryFolderManifest {
         self.total_file_bytes
     }
 
-    // Only the immutable manifest from prepare_folder_download can supply the
-    // requested identity. Walk to its selected root, not an arbitrary path.
+    // Only the immutable manifest can supply the requested identity. Walk
+    // to its explicitly approved root, not an arbitrary path.
     fn chain(&self, id: &str) -> Result<Vec<&LibraryManifestItem>> {
-        let root = self
-            .entries
-            .first()
-            .ok_or(LibraryManifestError::InvalidEntry)?;
         let mut current = id;
-        let mut chain = Vec::new();
+        let mut chain: Vec<&LibraryManifestItem> = Vec::new();
         loop {
             let item = self
                 .entries
@@ -89,15 +87,26 @@ impl LibraryFolderManifest {
             if chain.len() >= MAX_DEPTH || chain.contains(&item) {
                 return Err(LibraryManifestError::InvalidEntry);
             }
-            if !chain.is_empty() && item.kind != LibraryManifestKind::Folder {
-                return Err(LibraryManifestError::InvalidEntry);
+            if let Some(child) = chain.last() {
+                if item.kind != LibraryManifestKind::Folder
+                    || child.components.len() != item.components.len() + 1
+                    || !child.components.starts_with(&item.components)
+                {
+                    return Err(LibraryManifestError::InvalidEntry);
+                }
             }
             chain.push(item);
-            if item.id == root.id {
-                if item.parent_id != self.parent_id || item.kind != LibraryManifestKind::Folder {
+            if self.roots.contains(&item.id) {
+                if item.parent_id != self.parent_id
+                    || item.components.len() != 1
+                    || (chain.len() > 1 && item.kind != LibraryManifestKind::Folder)
+                {
                     return Err(LibraryManifestError::InvalidEntry);
                 }
                 break;
+            }
+            if item.parent_id == self.parent_id {
+                return Err(LibraryManifestError::InvalidEntry);
             }
             current = &item.parent_id;
         }
@@ -628,6 +637,74 @@ fn same_collection(drive: &str, folder: &str, link: &str) -> bool {
     keys.contains("$skiptoken")
 }
 
+/// Frozen listed identity with no URL, author, or other unneeded fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RootExpectation {
+    id: String,
+    name: String,
+    e_tag: String,
+    kind: LibraryManifestKind,
+}
+
+/// Validate every root before making any request. This private helper also
+/// prepares the bounded selection shape for a future strict read-only
+/// multi-root API, without exposing or activating that API here.
+fn selected_root_expectations(
+    parent: &DriveFolder,
+    listed: &[DriveEntry],
+) -> Result<Vec<RootExpectation>> {
+    if listed.len() > MAX_SELECTED_ROOTS {
+        return Err(LibraryManifestError::Limit);
+    }
+    if listed.is_empty()
+        || !listed.iter().any(DriveEntry::is_folder)
+        || !path_id(&parent.drive_id)
+        || !path_id(&parent.item_id)
+    {
+        return Err(LibraryManifestError::Changed);
+    }
+    let mut ids = HashSet::new();
+    let mut names = HashSet::new();
+    let mut bytes = 0u64;
+    let mut roots = Vec::with_capacity(listed.len());
+    for entry in listed {
+        if !entry.can_modify_in(parent)
+            || !path_id(&entry.id)
+            || !valid_name(&entry.name)
+            || !ids.insert(entry.id.as_str())
+            || !names.insert(entry.name.to_lowercase())
+        {
+            return Err(LibraryManifestError::Changed);
+        }
+        let e_tag = entry
+            .e_tag
+            .as_ref()
+            .filter(|tag| {
+                !tag.trim().is_empty()
+                    && tag.trim() != "*"
+                    && tag.len() <= 1024
+                    && !tag.chars().any(char::is_control)
+            })
+            .ok_or(LibraryManifestError::Changed)?;
+        let kind = if entry.is_folder() {
+            LibraryManifestKind::Folder
+        } else {
+            bytes = bytes
+                .checked_add(entry.size)
+                .filter(|sum| *sum <= MAX_BYTES)
+                .ok_or(LibraryManifestError::Limit)?;
+            LibraryManifestKind::File { size: entry.size }
+        };
+        roots.push(RootExpectation {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            e_tag: e_tag.clone(),
+            kind,
+        });
+    }
+    Ok(roots)
+}
+
 struct Builder {
     manifest: LibraryFolderManifest,
     ids: HashSet<String>,
@@ -644,11 +721,38 @@ impl Builder {
                 total_file_bytes: 0,
                 session_key,
                 parent_id: parent.into(),
+                roots: HashSet::new(),
             },
             ids: HashSet::from([parent.into()]),
             siblings: HashSet::new(),
             pending: VecDeque::new(),
         }
+    }
+
+    fn insert_root(&mut self, item: LibraryManifestItem) -> Result<()> {
+        if self.manifest.roots.len() >= MAX_SELECTED_ROOTS {
+            return Err(LibraryManifestError::Limit);
+        }
+        if item.parent_id != self.manifest.parent_id || item.components.len() != 1 {
+            return Err(LibraryManifestError::InvalidEntry);
+        }
+        let id = item.id.clone();
+        self.insert(item)?;
+        self.manifest.roots.insert(id);
+        Ok(())
+    }
+
+    fn insert_verified_root(&mut self, expected: &RootExpectation, raw: &Value) -> Result<()> {
+        let item = parse_item(raw, &self.manifest.drive_id, &self.manifest.parent_id, &[])?;
+        if item.id != expected.id
+            || item.components.len() != 1
+            || item.components.first().map(String::as_str) != Some(expected.name.as_str())
+            || item.e_tag != expected.e_tag
+            || item.kind != expected.kind
+        {
+            return Err(LibraryManifestError::Changed);
+        }
+        self.insert_root(item)
     }
 
     fn insert(&mut self, item: LibraryManifestItem) -> Result<()> {
@@ -728,15 +832,8 @@ impl Graph {
         listed: &DriveEntry,
         cancelled: &AtomicBool,
     ) -> Result<Option<LibraryFolderManifest>> {
-        if !listed.is_folder()
-            || !listed.can_modify_in(parent)
-            || !path_id(&parent.drive_id)
-            || !path_id(&parent.item_id)
-            || !path_id(&listed.id)
-            || !valid_name(&listed.name)
-        {
-            return Err(LibraryManifestError::Changed);
-        }
+        let roots = selected_root_expectations(parent, std::slice::from_ref(listed))?;
+        let expected = roots.first().ok_or(LibraryManifestError::Changed)?;
         let session = self.session();
         let key = session.cache_key();
         let stopped = || {
@@ -764,16 +861,8 @@ impl Graph {
         if root.status != 200 {
             return Err(LibraryManifestError::Unavailable);
         }
-        let item = parse_item(&root.body, &parent.drive_id, &parent.item_id, &[])?;
-        if item.kind != LibraryManifestKind::Folder
-            || item.id != listed.id
-            || item.components != [listed.name.clone()]
-            || Some(item.e_tag.as_str()) != listed.e_tag.as_deref()
-        {
-            return Err(LibraryManifestError::Changed);
-        }
         let mut builder = Builder::new(&parent.drive_id, &parent.item_id, key);
-        builder.insert(item)?;
+        builder.insert_verified_root(expected, &root.body)?;
         let mut total_pages = 0;
         while let Some((folder, path)) = builder.pending.pop_front() {
             let mut url = format!(
@@ -931,6 +1020,170 @@ mod tests {
     }
 
     #[test]
+    fn selected_archive_roots_are_explicit_and_independently_revalidated() {
+        let (parent, first, _) = fixture();
+        let other_raw = item("other", "parent", "Other", true);
+        let file_raw = item("direct", "parent", "Report.docx", false);
+        let listed = vec![
+            first,
+            serde_json::from_value(other_raw.clone()).unwrap(),
+            serde_json::from_value(file_raw.clone()).unwrap(),
+        ];
+        let roots = selected_root_expectations(&parent, &listed).unwrap();
+        let mut builder = Builder::new(&parent.drive_id, &parent.item_id, (0, 0));
+        builder
+            .insert_verified_root(&roots[0], &fixture().2)
+            .unwrap();
+        builder.insert_verified_root(&roots[1], &other_raw).unwrap();
+        let mut changed = file_raw.clone();
+        changed["size"] = json!(43);
+        assert_eq!(
+            builder.insert_verified_root(&roots[2], &changed),
+            Err(LibraryManifestError::Changed)
+        );
+        builder.insert_verified_root(&roots[2], &file_raw).unwrap();
+        builder
+            .insert(
+                parse_item(
+                    &item("nested", "other", "Nested.docx", false),
+                    "b!drive",
+                    "other",
+                    &["Other".into()],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(builder.manifest.total_file_bytes(), 84);
+        assert_eq!(
+            builder
+                .manifest
+                .chain("direct")
+                .unwrap()
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            ["direct"]
+        );
+        assert_eq!(
+            builder
+                .manifest
+                .chain("nested")
+                .unwrap()
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            ["other", "nested"]
+        );
+        assert_eq!(builder.manifest.chain("selected").unwrap().len(), 1);
+        assert_eq!(operation_request_budget(&builder.manifest), Ok(16));
+        assert_eq!(
+            builder.insert(
+                parse_item(
+                    &item("direct", "other", "Alias", false),
+                    "b!drive",
+                    "other",
+                    &["Other".into()]
+                )
+                .unwrap()
+            ),
+            Err(LibraryManifestError::InvalidEntry)
+        );
+        builder
+            .insert(
+                parse_item(
+                    &item("unselected", "parent", "Unselected", false),
+                    "b!drive",
+                    "parent",
+                    &[],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            builder.manifest.chain("unselected"),
+            Err(LibraryManifestError::InvalidEntry)
+        );
+    }
+
+    #[test]
+    fn selected_archive_budget_is_global_across_individually_valid_roots() {
+        let mut builder = Builder::new("b!drive", "parent", (0, 0));
+        for root in ["one", "two"] {
+            builder
+                .insert_root(
+                    parse_item(&item(root, "parent", root, true), "b!drive", "parent", &[])
+                        .unwrap(),
+                )
+                .unwrap();
+            for index in 0..200 {
+                let id = format!("{root}{index}");
+                builder
+                    .insert(
+                        parse_item(
+                            &item(&id, root, &id, false),
+                            "b!drive",
+                            root,
+                            &[root.into()],
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
+            }
+            if root == "one" {
+                assert!(operation_request_budget(&builder.manifest).is_ok());
+            }
+        }
+        assert_eq!(
+            operation_request_budget(&builder.manifest),
+            Err(FolderDownloadError::Limit)
+        );
+        assert_eq!(builder.manifest.entries.len(), 402);
+    }
+
+    #[test]
+    fn selected_archive_roots_reject_duplicates_foreign_items_and_limits() {
+        let (parent, first, _) = fixture();
+        assert_eq!(
+            selected_root_expectations(&parent, &[first.clone(), first.clone()]),
+            Err(LibraryManifestError::Changed)
+        );
+        let mut alias = first.clone();
+        alias.id = "other".into();
+        alias.name = "ARCHIVE".into();
+        assert_eq!(
+            selected_root_expectations(&parent, &[first.clone(), alias]),
+            Err(LibraryManifestError::Changed)
+        );
+        let mut foreign: DriveEntry =
+            serde_json::from_value(item("direct", "parent", "Report.docx", false)).unwrap();
+        foreign.parent_item_id = Some("different".into());
+        assert_eq!(
+            selected_root_expectations(&parent, &[first.clone(), foreign.clone()]),
+            Err(LibraryManifestError::Changed)
+        );
+        foreign.parent_item_id = Some("parent".into());
+        foreign.size = MAX_BYTES + 1;
+        assert_eq!(
+            selected_root_expectations(&parent, &[first.clone(), foreign]),
+            Err(LibraryManifestError::Limit)
+        );
+        let mut many = vec![first];
+        for i in 1..MAX_SELECTED_ROOTS {
+            let id = format!("root{i}");
+            many.push(serde_json::from_value(item(&id, "parent", &id, false)).unwrap());
+        }
+        assert_eq!(
+            selected_root_expectations(&parent, &many).unwrap().len(),
+            MAX_SELECTED_ROOTS
+        );
+        many.push(many[0].clone());
+        assert_eq!(
+            selected_root_expectations(&parent, &many),
+            Err(LibraryManifestError::Limit)
+        );
+    }
+
+    #[test]
     fn folder_download_sequence_rejects_reuse_and_incomplete_archive() {
         let mut builder = Builder::new("b!drive", "parent", (0, 0));
         let root = parse_item(
@@ -940,7 +1193,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        builder.insert(root).unwrap();
+        builder.insert_root(root).unwrap();
         builder
             .insert(
                 parse_item(
@@ -1002,7 +1255,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        builder.insert(root).unwrap();
+        builder.insert_root(root).unwrap();
         builder
             .insert(
                 parse_item(
@@ -1047,7 +1300,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut builder = Builder::new("b!drive", "parent", session.cache_key());
         builder
-            .insert(
+            .insert_root(
                 parse_item(
                     &item("selected", "parent", "Archive", true),
                     "b!drive",
@@ -1093,7 +1346,7 @@ mod tests {
             let mut builder = Builder::new("b!drive", "parent", session.cache_key());
             let root = item("selected", "parent", "Archive", true);
             builder
-                .insert(parse_item(&root, "b!drive", "parent", &[]).unwrap())
+                .insert_root(parse_item(&root, "b!drive", "parent", &[]).unwrap())
                 .unwrap();
             let mut operation = FolderDownloadOperation {
                 graph: &graph,
@@ -1229,7 +1482,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        builder.insert(root).unwrap();
+        builder.insert_root(root).unwrap();
         let path = vec!["Archive".to_owned()];
         let first = parse_item(
             &item("one", "selected", "Report", false),
