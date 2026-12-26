@@ -1,17 +1,17 @@
-name: Access overview Unicode name validation
+name: Access overview latest main sync validation
 on:
   push:
-    branches: [ci/1127-access-name-joiners]
+    branches: [ci/1127-access-main-sync-dec26-b]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-access-name-joiners
+  group: library-access-main-sync-dec26-b
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 2b7b1e9e21e57c278b46d7bd2224502f4be6a5f4
+  SOURCE_SHA: 0b0bf694dd11b667b8015148b02c24e19e61f9d6
 jobs:
   demo:
     name: Linux access overview UI validation
