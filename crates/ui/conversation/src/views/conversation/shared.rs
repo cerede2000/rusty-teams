@@ -1978,7 +1978,13 @@ impl ConversationView {
             && !self.covered
             && self.shared.scope == SharedScope::Library
             && self.channel_id().as_deref().is_some_and(|channel| {
-                LibraryOrigin::capture(self.app.read(cx), channel).is_some()
+                let state = self.app.read(cx);
+                let Some(origin) = LibraryOrigin::capture(state, channel) else {
+                    return false;
+                };
+                state.engine.as_ref().and_then(|engine| engine.original_folder_preflight_guard())
+                    .is_some_and(|guard| guard.is_current()
+                        && guard.expected_key() == origin.session.expected_key())
             })
             && !matches!(&self.shared.listing, Listing::Loading)
             && self.shared.pending_library_origin.is_none()
@@ -3378,7 +3384,7 @@ mod tests {
     fn folder_upload_input_is_bound_to_exact_ready_origin_and_idle_mutation_context(
         cx: &mut gpui_kit::TestAppContext,
     ) {
-        use super::{ChannelPane, ConversationView, LibraryOrigin, PendingLibraryOrigin};
+        use super::{AccessPanel, AccessPanelState, BulkDeleteCancellation, ChannelPane, ConversationView, FolderArchiveContext, LibraryOrigin, PendingFolderArchive, PendingLibraryOrigin};
         use crate::app_state::Selection;
         use gpui_kit::{AppContext as _, WindowOptions};
         use store::{ChannelRecord, TeamRecord};
@@ -3397,6 +3403,17 @@ mod tests {
         state.selection = Some(Selection::Channel(CHANNEL.into()));
         state.sidebar.teams = state.store.sidebar().unwrap().teams;
         let engine = state.engine.take().unwrap();
+        let restricted = crate::runtime::handle().block_on(session::Session::with_transport(
+            Arc::new(NoLibraryNetwork),
+            session::SessionConfig {
+                native_http: true,
+                apps: &[session::App::Teams],
+                ..Default::default()
+            },
+        )).unwrap();
+        let restricted_engine = Arc::new(teams_core::SyncEngine::new(
+            graph::Graph::new(restricted), state.store.clone(),
+        ));
         state.mode.demo = true;
         let (handle, view) = cx.update(|cx| {
             let app = cx.new(|_| state);
@@ -3434,6 +3451,13 @@ mod tests {
                     });
                     view.finish_library_load(generation, Ok((Some(root.clone()), vec![])), cx);
                 };
+                app.update(cx, |state, _| state.engine = Some(restricted_engine));
+                finish_root(view, cx);
+                // General native provenance is not enough: the same
+                // Work-native guard as Core must admit the original scope.
+                assert!(view.bound_original_library_path(cx).is_some());
+                assert!(view.capture_folder_upload_input(cx).is_none());
+                app.update(cx, |state, _| state.engine = Some(engine.clone()));
                 finish_root(view, cx);
                 let input = view.capture_folder_upload_input(cx).unwrap();
                 assert_eq!(input.strict_chain.len(), 1);
@@ -3459,6 +3483,36 @@ mod tests {
                 view.shared.bulk_delete_progress = Some((0, 1));
                 assert!(!view.folder_upload_input_current(&input, cx));
                 view.shared.bulk_delete_progress = None;
+                view.shared.bulk_delete_cancel = Some(BulkDeleteCancellation {
+                    flag: Arc::new(AtomicBool::new(false)),
+                    engine: Arc::downgrade(&engine),
+                });
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.bulk_delete_cancel = None;
+                view.shared.pending_folder_archive = Some(PendingFolderArchive {
+                    flag: Arc::new(AtomicBool::new(false)),
+                    permit: None,
+                    preparation: None,
+                });
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.pending_folder_archive = None;
+                view.shared.access_overview = Some(AccessPanel {
+                    context: FolderArchiveContext {
+                        conversation: CHANNEL.into(),
+                        folder: root.folder(),
+                        entry: root.clone(),
+                        index: 0,
+                        generation: view.shared.generation,
+                        org_epoch: view.app.read(cx).org_visibility_epoch(),
+                        demo: false,
+                        engine: Some(Arc::downgrade(&engine)),
+                    },
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    session_guard: None,
+                    state: AccessPanelState::Loading,
+                });
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.access_overview = None;
                 view.shared.selected.insert(0);
                 assert!(!view.folder_upload_input_current(&input, cx));
                 view.shared.selected.clear();
@@ -3475,6 +3529,7 @@ mod tests {
                 view.shared.uploads_running = 0;
                 assert!(view.reset_folder_upload_path(cx));
                 assert!(view.shared.path.is_none());
+                assert!(!view.reset_folder_upload_path(cx));
                 assert!(!view.folder_upload_input_current(&next, cx));
                 assert!(view.capture_folder_upload_input(cx).is_none());
                 // Only another fresh root callback can establish eligibility.
