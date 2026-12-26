@@ -14,7 +14,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use state::download_actions::{folder_archive_error_message, try_folder_archive_permit};
 use state::folder_archive::{FolderArchiveError, PreparedFolderArchive};
-use store::ChannelTabRecord;
+use store::{ChannelTabRecord, Store};
 use teams_core::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
     AccessPermission, AccessPrincipal, AccessPrincipalKind, AccessRole, DriveEntry, DriveFolder,
@@ -23,10 +23,10 @@ use teams_core::{
 
 use super::ConversationView;
 use crate::active_locale::localized_input;
-use crate::app_state::Selection;
+use crate::app_state::{AppState, Selection};
 use crate::backend::Engine;
 use crate::channel_files::{
-    Crumb, DownloadSource, LibraryPath, LibrarySort, MessageFilter, SharedContent, SharedItem,
+    Crumb, DirectLibraryFolder, DownloadSource, LibraryPath, LibrarySort, MessageFilter, SharedContent, SharedItem,
     file_card, library_file, library_name_matches, shared_items, sorted_entries,
     visible_library_indices,
 };
@@ -120,6 +120,90 @@ struct BulkDeletePlan {
     engine: Option<Weak<Engine>>,
 }
 
+/// Non-owning origin for navigation metadata. Matching IDs alone never
+/// reauthorize a previous path on another engine, account or organization.
+#[derive(Clone)]
+struct LibraryOrigin {
+    identity: Arc<()>,
+    engine: Weak<Engine>,
+    store: Weak<Store>,
+    session: teams_core::SessionEpochGuard,
+    account: Option<String>,
+    channel: String,
+    team: String,
+    org_epoch: usize,
+}
+
+impl LibraryOrigin {
+    fn eligible(state: &AppState, channel: &str) -> bool {
+        state.shown && !state.mode.demo && !state.mode.read_only
+            && state.mode.context == state::account_context::TeamsContext::Work
+            && matches!(&state.selection, Some(Selection::Channel(current)) if current == channel)
+    }
+
+    fn capture(state: &AppState, channel: &str) -> Option<Self> {
+        if !Self::eligible(state, channel) {
+            return None;
+        }
+        let engine = state.engine.as_ref()?;
+        if !Arc::ptr_eq(engine.store(), &state.store) {
+            return None;
+        }
+        let session = engine.remote().session();
+        if !session.is_native() {
+            return None;
+        }
+        let guard = session.epoch_guard(session.cache_key())?;
+        let team = state.store.channel(channel).ok()??.team_id;
+        if team.is_empty() {
+            return None;
+        }
+        Some(Self {
+            identity: Arc::new(()),
+            engine: Arc::downgrade(engine),
+            store: Arc::downgrade(&state.store),
+            session: guard,
+            account: state.account.name().map(str::to_owned),
+            channel: channel.into(),
+            team,
+            org_epoch: state.org_visibility_epoch(),
+        })
+    }
+
+    fn matches(&self, state: &AppState) -> bool {
+        if !Self::eligible(state, &self.channel)
+            || state.org_visibility_epoch() != self.org_epoch
+            || state.account.name() != self.account.as_deref()
+            || !self.session.is_current()
+            || !self.store.upgrade().is_some_and(|store| Arc::ptr_eq(&store, &state.store))
+        {
+            return false;
+        }
+        let Some(engine) = state.engine.as_ref() else { return false; };
+        if !self.engine.upgrade().is_some_and(|previous| Arc::ptr_eq(&previous, engine))
+            || !Arc::ptr_eq(engine.store(), &state.store)
+        {
+            return false;
+        }
+        let session = engine.remote().session();
+        session.is_native() && !session.is_revoked()
+            && session.cache_key() == self.session.expected_key()
+            && state.store.channel(&self.channel).ok().flatten().is_some_and(|channel| channel.team_id == self.team)
+    }
+}
+
+struct PendingLibraryOrigin {
+    origin: LibraryOrigin,
+    generation: u64,
+    folder: Option<DriveFolder>,
+}
+
+struct LibraryListingOrigin {
+    identity: Arc<()>,
+    generation: u64,
+    folder: DriveFolder,
+}
+
 pub(super) struct SharedState {
     scope: SharedScope,
     filter: MessageFilter,
@@ -127,6 +211,9 @@ pub(super) struct SharedState {
     sort: LibrarySort,
     search: Option<(Entity<InputState>, Subscription)>,
     path: Option<LibraryPath>,
+    original_library_origin: Option<LibraryOrigin>,
+    pending_library_origin: Option<PendingLibraryOrigin>,
+    listing_library_origin: Option<LibraryListingOrigin>,
     listing: Listing,
     selected: BTreeSet<usize>,
     generation: u64,
@@ -153,6 +240,9 @@ impl Default for SharedState {
             sort: LibrarySort::default(),
             search: None,
             path: None,
+            original_library_origin: None,
+            pending_library_origin: None,
+            listing_library_origin: None,
             listing: Listing::Loading,
             selected: BTreeSet::new(),
             generation: 0,
@@ -176,7 +266,70 @@ impl SharedState {
     fn invalidate_library_generation(&mut self) {
         self.pending_folder_archive = None;
         self.access_overview = None;
+        let previous = self.generation;
         self.generation += 1;
+        // A purely local presentation change keeps the same listed entries.
+        // New loads clear the listing observation before dispatch.
+        if matches!(&self.listing, Listing::Ready(_))
+            && let Some(origin) = self.listing_library_origin.as_mut()
+            && origin.generation == previous
+        {
+            origin.generation = self.generation;
+        }
+    }
+
+    fn clear_original_library_origin(&mut self) {
+        self.original_library_origin = None;
+        self.pending_library_origin = None;
+        self.listing_library_origin = None;
+        if let Some(path) = self.path.as_mut() {
+            path.clear_original_direct_chain();
+        }
+    }
+
+    fn finish_original_library_load(&mut self, generation: u64, root: Option<DriveEntry>, proof: Option<PendingLibraryOrigin>) {
+        self.listing_library_origin = None;
+        let proof = proof.filter(|proof| proof.generation == generation
+            && proof.folder.as_ref() == self.path.as_ref().map(|path| path.current()));
+        if let Some(root) = root {
+            // The original filesFolder observation can only establish a new
+            // prefix for the matching fresh load, never cached or demo crumbs.
+            self.clear_original_library_origin();
+            if let Some(proof) = proof.filter(|proof| proof.folder.is_none()) {
+                let path = LibraryPath::from_channel_root(&root);
+                if path.original_direct_chain().is_some() {
+                    self.original_library_origin = Some(proof.origin);
+                }
+                self.path = Some(path);
+            } else {
+                self.path = Some(LibraryPath::new(Crumb {
+                    name: root.name.clone(),
+                    folder: root.folder(),
+                    web_url: root.web_url,
+                }));
+            }
+        } else if proof.is_none_or(|proof| {
+            proof.folder.is_none() || !self.original_library_origin.as_ref().is_some_and(|current| {
+                Arc::ptr_eq(&current.identity, &proof.origin.identity)
+            })
+        }) {
+            self.clear_original_library_origin();
+        }
+        if let Some((origin, path)) = self.original_library_origin.as_ref().zip(self.path.as_ref()) {
+            self.listing_library_origin = Some(LibraryListingOrigin {
+                identity: origin.identity.clone(), generation, folder: path.current().clone(),
+            });
+        }
+    }
+
+    fn original_listing_matches(&self) -> bool {
+        let Some(((origin, listed), path)) = self.original_library_origin.as_ref()
+            .zip(self.listing_library_origin.as_ref()).zip(self.path.as_ref())
+        else { return false; };
+        matches!(&self.listing, Listing::Ready(_))
+            && Arc::ptr_eq(&origin.identity, &listed.identity)
+            && listed.generation == self.generation
+            && &listed.folder == path.current()
     }
 
     fn owns_folder_archive(&self, flag: &Arc<AtomicBool>) -> bool {
@@ -210,6 +363,7 @@ impl SharedState {
 
     pub(super) fn cover_bulk_delete_context(&mut self) {
         self.cancel_bulk_delete();
+        self.clear_original_library_origin();
         // An open confirmation may predate the cover even if no batch is
         // running yet. Invalidate its generation without stranding a load.
         if matches!(&self.listing, Listing::Ready(_)) {
@@ -235,6 +389,7 @@ impl SharedState {
         };
         if index == 0 {
             self.path = None;
+            self.clear_original_library_origin();
         } else {
             path.go_to(index - 1);
         }
@@ -654,6 +809,7 @@ impl ConversationView {
             return;
         }
         self.shared.cancel_bulk_delete();
+        self.shared.clear_original_library_origin();
         self.pane = pane;
         self.shared.message_generation += 1;
         self.shared.close_search();
@@ -878,6 +1034,7 @@ impl ConversationView {
             SharedCommand::Scope(scope) => {
                 if self.shared.scope != scope {
                     self.shared.cancel_bulk_delete();
+                    self.shared.clear_original_library_origin();
                     self.shared.message_generation += 1;
                     self.shared.close_search();
                     self.shared.selected.clear();
@@ -909,6 +1066,9 @@ impl ConversationView {
                 cx.notify();
             }
             SharedCommand::Crumb(index) => {
+                if !self.shared.original_library_origin.as_ref().is_some_and(|origin| self.library_origin_current(origin, cx)) {
+                    self.shared.clear_original_library_origin();
+                }
                 self.shared.close_search();
                 if let Some(path) = self.shared.path.as_mut() {
                     path.go_to(index);
@@ -961,6 +1121,9 @@ impl ConversationView {
                     return;
                 };
                 if entry.is_folder() {
+                    if !self.original_library_listing_current(cx) {
+                        self.shared.clear_original_library_origin();
+                    }
                     self.shared.close_search();
                     if let Some(path) = self.shared.path.as_mut() {
                         path.enter(&entry);
@@ -1720,6 +1883,29 @@ impl ConversationView {
         }
     }
 
+    fn library_origin_current(&self, origin: &LibraryOrigin, cx: &App) -> bool {
+        self.shared_active() && !self.covered && self.shared.scope == SharedScope::Library
+            && self.channel_id().as_deref() == Some(origin.channel.as_str())
+            && origin.matches(self.app.read(cx))
+    }
+
+    fn original_library_listing_current(&self, cx: &App) -> bool {
+        self.shared.original_listing_matches()
+            && self.shared.original_library_origin.as_ref().is_some_and(|origin| self.library_origin_current(origin, cx))
+    }
+
+    /// The future preflight must use this bound path, never a cached
+    /// LibraryPath prefix alone. This is still only navigation input.
+    #[allow(dead_code)]
+    fn bound_original_library_path(&self, cx: &App) -> Option<(&LibraryOrigin, &[DirectLibraryFolder], &str)> {
+        if !self.original_library_listing_current(cx) {
+            return None;
+        }
+        let origin = self.shared.original_library_origin.as_ref()?;
+        let (chain, web_url) = self.shared.path.as_ref()?.original_direct_chain()?;
+        Some((origin, chain, web_url))
+    }
+
     fn load_library(&mut self, cx: &mut Context<Self>) {
         self.shared.cancel_bulk_delete();
         let Some(channel_id) = self.channel_id() else {
@@ -1730,6 +1916,8 @@ impl ConversationView {
         self.shared.selected.clear();
         let generation = self.shared.generation;
         self.shared.listing = Listing::Loading;
+        self.shared.pending_library_origin = None;
+        self.shared.listing_library_origin = None;
         cx.notify();
         let state = self.app.read(cx);
         let (demo, engine) = (state.mode.demo, state.engine.clone());
@@ -1739,6 +1927,20 @@ impl ConversationView {
             .path
             .as_ref()
             .is_none_or(|path| path.crumbs().len() == 1);
+        let pending_origin = if self.shared_active() && self.shared.scope == SharedScope::Library && !self.covered {
+            if folder.is_none() {
+                LibraryOrigin::capture(state, &channel_id)
+            } else {
+                self.shared.original_library_origin.as_ref()
+                    .filter(|origin| self.library_origin_current(origin, cx)).cloned()
+            }
+        } else { None };
+        if folder.is_none() || pending_origin.is_none() {
+            self.shared.clear_original_library_origin();
+        }
+        self.shared.pending_library_origin = pending_origin.map(|origin| PendingLibraryOrigin {
+            origin, generation, folder: folder.clone(),
+        });
         if demo {
             self.load_demo_library(&channel_id, folder.is_none());
             return;
@@ -1789,18 +1991,24 @@ impl ConversationView {
         if generation != self.shared.generation {
             return;
         }
+        let pending = self.shared.pending_library_origin.take();
+        let proof = pending.filter(|pending| {
+            pending.generation == generation
+                && pending.folder.as_ref() == self.shared.path.as_ref().map(|path| path.current())
+                && self.library_origin_current(&pending.origin, cx)
+        });
         match outcome {
             Ok((root, entries)) => {
-                if let Some(root) = root {
-                    // Only the actual channel filesFolder result can seed the
-                    // direct navigation prefix. It is not a write authorization;
-                    // a future preflight must bind engine/session and generation.
-                    self.shared.path = Some(LibraryPath::from_channel_root(&root));
-                }
+                self.shared.finish_original_library_load(generation, root, proof);
                 self.shared.listing = Listing::Ready(sorted_entries(entries));
                 self.shared.listed_at = Some(Instant::now());
             }
-            Err(reason) => self.shared.listing = Listing::Failed(reason),
+            Err(reason) => {
+                if proof.is_none() {
+                    self.shared.clear_original_library_origin();
+                }
+                self.shared.listing = Listing::Failed(reason);
+            }
         }
         cx.notify();
     }
@@ -1987,6 +2195,11 @@ impl ConversationView {
     }
 
     pub(super) fn cancel_bulk_delete_if_session_changed(&mut self, cx: &App) {
+        if self.shared.original_library_origin.as_ref().is_some_and(|origin| !self.library_origin_current(origin, cx))
+            || self.shared.pending_library_origin.as_ref().is_some_and(|pending| !self.library_origin_current(&pending.origin, cx))
+        {
+            self.shared.clear_original_library_origin();
+        }
         if self
             .shared
             .access_overview
@@ -2633,6 +2846,144 @@ mod tests {
             listing: Listing::Ready(sorted_entries(demo.children(&root.id))),
             ..Default::default()
         }
+    }
+
+    struct NoLibraryNetwork;
+    impl session::Transport for NoLibraryNetwork {
+        fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn open(&self, _: session::App, _: bool) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
+            panic!("library provenance must not open a Teams tab")
+        }
+        fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> {
+            panic!("library provenance must not wake a Teams tab")
+        }
+        fn diagnose(&self, _: &'static [session::App]) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+            panic!("library provenance must not diagnose a Teams tab")
+        }
+    }
+
+    async fn synthetic_work_origin() -> (crate::app_state::AppState, session::Session, super::LibraryOrigin) {
+        use crate::app_state::{AppState, Mode, Selection};
+        use std::sync::Arc;
+        use store::Store;
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        crate::demo::seed(&store);
+        let session = session::Session::with_transport(
+            Arc::new(NoLibraryNetwork),
+            session::SessionConfig { native_http: true, ..Default::default() },
+        ).await.unwrap();
+        let engine = Arc::new(teams_core::SyncEngine::new(graph::Graph::new(session.clone()), store.clone()));
+        let mut state = AppState::new(store, Mode::default());
+        state.shown = true;
+        state.selection = Some(Selection::Channel("demo-channel-1-1".into()));
+        state.engine = Some(engine);
+        let origin = super::LibraryOrigin::capture(&state, "demo-channel-1-1").expect("synthetic original Work context");
+        (state, session, origin)
+    }
+
+    #[tokio::test]
+    async fn library_origin_bound_to_exact_engine_store_account_channel_and_session() {
+        use crate::app_state::Selection;
+        use std::sync::Arc;
+        use store::Store;
+        let (mut state, session, origin) = synthetic_work_origin().await;
+        assert!(origin.matches(&state));
+        let mut wrong_epoch = origin.clone();
+        wrong_epoch.org_epoch = wrong_epoch.org_epoch.wrapping_add(1);
+        assert!(!wrong_epoch.matches(&state));
+        let mut wrong_team = origin.clone();
+        wrong_team.team = "another-team".into();
+        assert!(!wrong_team.matches(&state));
+        assert!(super::LibraryOrigin::capture(&state, "wrong-channel").is_none());
+        state.mode.demo = true;
+        assert!(!origin.matches(&state));
+        state.mode.demo = false;
+        state.mode.read_only = true;
+        assert!(!origin.matches(&state));
+        state.mode.read_only = false;
+        state.mode.context = state::account_context::TeamsContext::Personal;
+        assert!(!origin.matches(&state));
+        state.mode.context = state::account_context::TeamsContext::Work;
+        state.selection = Some(Selection::Channel("different".into()));
+        assert!(!origin.matches(&state));
+        state.selection = Some(Selection::Channel("demo-channel-1-1".into()));
+        state.shown = false;
+        assert!(!origin.matches(&state));
+        state.shown = true;
+        let account = state.account.clone();
+        state.account = store::account::Account::named("provenance-other").unwrap();
+        assert!(!origin.matches(&state));
+        state.account = account;
+        let engine = state.engine.clone();
+        state.engine = Some(Arc::new(teams_core::SyncEngine::new(graph::Graph::new(session.clone()), state.store.clone())));
+        assert!(!origin.matches(&state));
+        state.engine = engine;
+        let original_store = state.store.clone();
+        state.store = Arc::new(Store::open_in_memory().unwrap());
+        crate::demo::seed(&state.store);
+        assert!(!origin.matches(&state));
+        state.store = original_store;
+        assert!(origin.matches(&state));
+        session.revoke();
+        assert!(!origin.matches(&state));
+        assert!(super::LibraryOrigin::capture(&state, "demo-channel-1-1").is_none());
+    }
+
+    #[tokio::test]
+    async fn library_origin_requires_fresh_matching_listing_and_clears_on_cover() {
+        let (state, _session, origin) = synthetic_work_origin().await;
+        let fresh = || super::LibraryOrigin::capture(&state, "demo-channel-1-1").unwrap();
+        let mut demo = DemoLibrary::default();
+        let mut root = demo.root("channel", "General");
+        root.drive_id = "drive".into();
+        root.id = "root".into();
+        root.parent_item_id = Some("parent".into());
+        root.e_tag = Some("v1".into());
+        root.web_url = "https://contoso.sharepoint.com/sites/demo".into();
+        let mut child = root.clone();
+        child.id = "child".into();
+        child.parent_item_id = Some("root".into());
+        child.name = "Child".into();
+        let mut shared = SharedState::default();
+        let pending = super::PendingLibraryOrigin { origin: origin.clone(), generation: 0, folder: None };
+        shared.finish_original_library_load(0, Some(root.clone()), Some(pending));
+        shared.listing = Listing::Ready(vec![child.clone()]);
+        assert!(shared.original_listing_matches());
+        assert_eq!(shared.path.as_ref().unwrap().original_direct_chain().unwrap().0.len(), 1);
+        shared.invalidate_library_generation();
+        // Sort/filter generations may reuse the same actual current listing.
+        assert!(shared.original_listing_matches());
+        shared.path.as_mut().unwrap().enter(&child);
+        assert!(!shared.original_listing_matches());
+        let next = super::PendingLibraryOrigin { origin: origin.clone(), generation: shared.generation, folder: Some(child.folder()) };
+        shared.finish_original_library_load(shared.generation, None, Some(next));
+        assert!(shared.original_listing_matches());
+        assert_eq!(shared.path.as_ref().unwrap().original_direct_chain().unwrap().0.len(), 2);
+
+        // A newly captured origin with the same IDs is not allowed to attach
+        // itself to an already navigated prefix.
+        let rebound = super::PendingLibraryOrigin { origin: fresh(), generation: shared.generation, folder: Some(child.folder()) };
+        shared.finish_original_library_load(shared.generation, None, Some(rebound));
+        assert!(!shared.original_listing_matches());
+        assert!(shared.path.as_ref().unwrap().original_direct_chain().is_none());
+
+        // Cover invalidates a pending original-root observation even when
+        // the legacy loading state and displayed path remain unchanged.
+        let mut loading = SharedState::default();
+        loading.pending_library_origin = Some(super::PendingLibraryOrigin { origin: fresh(), generation: 0, folder: None });
+        loading.cover_bulk_delete_context();
+        assert!(loading.pending_library_origin.is_none());
+        let pending = loading.pending_library_origin.take();
+        loading.finish_original_library_load(0, Some(root.clone()), pending);
+        loading.listing = Listing::Ready(vec![]);
+        assert!(!loading.original_listing_matches());
+        assert!(loading.path.as_ref().unwrap().original_direct_chain().is_none());
+        // A false generation likewise cannot seed a fresh path.
+        let mut stale = SharedState::default();
+        stale.finish_original_library_load(0, Some(root), Some(super::PendingLibraryOrigin { origin: fresh(), generation: 1, folder: None }));
+        assert!(stale.path.as_ref().unwrap().original_direct_chain().is_none());
     }
 
     #[test]
