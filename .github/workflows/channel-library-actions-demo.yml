@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 02ea405360e9c993a4eef21d5cc1e9209962a3ca
+  SOURCE_SHA: 4737a4088e2c913f00bf2812f3b3e12ee8255214
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -38,11 +38,7 @@ jobs:
       - name: Verify source and formatting
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          rustfmt --edition 2024 --config skip_children=true crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs
           rustfmt --edition 2024 --config skip_children=true --check crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs
-          echo FORMATTED_DIFF_BEGIN
-          git diff --no-color -- crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs
-          echo FORMATTED_DIFF_END
           git hash-object crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs
           git diff --exit-code HEAD -- Cargo.lock
       - name: Validate strict native folder creation and existing session
@@ -82,5 +78,6 @@ jobs:
           grep -E 'private_file_mutation_admission_is_shared_across_session_family_and_queue_not_new_session .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'private_file_mutation_requests_refuse_before_native_or_page_token_while_reserved .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'file_mutation_batch_classifies_file_scopes_routes_and_anonymous_chunks_without_blocking_reads .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          cargo test --locked --lib -p app-base -p app-state -p app-conversation 2>&1 | tee "$RUNNER_TEMP/ordinary-ui-regression.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
