@@ -1,20 +1,20 @@
-name: Folder download core interface validation
+name: Sanitized read-only access overview
 on:
   push:
-    branches: [ci/1127-folder-download-core-interface]
+    branches: [ci/1127-access-overview-read-only]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-folder-download-core-interface
+  group: library-access-overview-read-only
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 1828ad78cedcbdeb9235e3bab87bb3ab4418b8cb
+  SOURCE_SHA: e442db449e810b06a52cd863ff5d26f778ba16a2
 jobs:
   demo:
-    name: Linux folder core interface validation
+    name: Linux read-only access validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/session/src/strict_permissions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
       - name: Validate manifest and full libraries
         run: |
           set -o pipefail
@@ -64,25 +64,15 @@ jobs:
           grep -E 'folder_download_final_observation_rejects_changed_empty_folder .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_publication_epoch_guard_is_weak_and_revoked .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_remote_page_transport_refuses_before_reading .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-      - name: Validate local archive and existing downloads
-        run: |
-          set -o pipefail
-          cargo test --locked --lib -p app-base downloads:: 2>&1 | tee "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_preserves_exact_hierarchy_and_never_clobbers .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_rejects_unsafe_names_aliases_and_missing_parents .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_short_long_read_error_or_cancel_never_publish .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_destination_replacement_is_rejected .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_mid_read_failure_never_reaches_gate .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_requires_final_gate_even_for_empty_folder .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_final_gate_cancellation_and_late_target_appearance .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_late_directory_swap_and_bounded_names_fail_closed .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_rechecks_publication_context_at_claim .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_bridge_exact_bytes_multiple_frames_and_final_gate .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_bridge_verified_empty_folder_and_zero_file .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_bridge_rejects_exact_bytes_without_verified_eof_or_final_gate .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_bridge_deadline_and_cancellation_wake_blocking_reader .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_bridge_late_publication_timeout_is_typed .*ok' "$RUNNER_TEMP/folder-zip.log"
-          grep -E 'folder_zip_bridge_channel_close_is_not_eof .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'access_overview_projection_drops_every_secret_and_marks_unknown .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_legacy_only_if_v2_absent .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_requires_exact_ordinary_file .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_next_link_is_fixed_collection .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_native_exact_reads_project_without_secret .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_native_denied_and_redirect_never_follow_or_log .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_native_changed_item_or_foreign_continuation_fails .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_duplicate_ids_and_limit_fail_closed .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_refuses_before_native_token_lookup .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
