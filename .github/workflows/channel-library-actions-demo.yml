@@ -1,17 +1,17 @@
-name: Access overview user interface validation
+name: Access overview review regression validation
 on:
   push:
-    branches: [ci/1127-access-overview-ui]
+    branches: [ci/1127-access-review-fixes]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-access-overview-ui
+  group: library-access-review-fixes
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: e0a8cbd0946c67558c6a700cfcb4ca995d33a808
+  SOURCE_SHA: 759e616b0de536d4a672737ea7ac4778aaf12a8e
 jobs:
   demo:
     name: Linux access overview UI validation
@@ -70,6 +70,9 @@ jobs:
           grep -E 'access_overview_next_link_is_fixed_collection .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_native_exact_reads_project_without_secret .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_native_denied_and_redirect_never_follow_or_log .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_native_oversize_content_length_is_limit .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_401_marks_only_rejected_scope_and_token .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'access_overview_401_refreshes_only_on_the_next_explicit_lookup .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_native_changed_item_or_foreign_continuation_fails .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_duplicate_ids_and_limit_fail_closed .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_refuses_before_native_token_lookup .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
@@ -84,5 +87,7 @@ jobs:
           grep -E 'access_overview_demo_read_only_closes_and_clears_on_org_switch .*ok' "$RUNNER_TEMP/access-panel.log"
           grep -E 'library_access_overview_close_is_keyboard_reachable .*ok' "$RUNNER_TEMP/access-panel.log"
           git diff --exit-code HEAD -- Cargo.lock
+      - name: Verify locale key completeness, placeholders and Swiss spelling
+        run: cargo test --locked --lib -p app-base locale_files_share_placeholders_and_complete_languages_stay_complete
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
