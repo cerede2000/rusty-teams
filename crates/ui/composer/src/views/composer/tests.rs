@@ -4984,7 +4984,9 @@ two https://c.d"
     }
 
     #[gpui_kit::test]
-    fn attachment_picker_context_does_not_rebind_after_chat_roundtrip_or_org_leave(cx: &mut TestAppContext) {
+    fn attachment_picker_context_does_not_rebind_after_chat_roundtrip_or_org_leave(
+        cx: &mut TestAppContext,
+    ) {
         let (handle, composer) = demo_composer(cx);
         cx.update_window(handle, |_, window, cx| {
             composer.update(cx, |composer, cx| {
@@ -5003,7 +5005,8 @@ two https://c.d"
                 assert!(!composer.attachment_picker_context_current(&next, cx));
                 assert!(composer.attachment_picker_context(cx).is_some());
             });
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     fn small_png(directory: &std::path::Path) -> std::path::PathBuf {
