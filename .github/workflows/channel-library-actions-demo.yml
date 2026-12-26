@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: b28a2f70e4ea74469910cda62594290dc1545d5f
+  SOURCE_SHA: 63496d3cb86148db5d1e2f658dbda070ff55b10f
 jobs:
   demo:
     name: Linux folder ZIP UI validation
