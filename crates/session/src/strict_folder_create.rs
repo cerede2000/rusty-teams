@@ -957,7 +957,7 @@ enum FolderCreatePhase {
     Terminal,
 }
 
-struct FolderCreateOperation {
+pub(crate) struct FolderCreateOperation {
     anchor: FolderCreateAnchor,
     phase: FolderCreatePhase,
     terminal_error: Option<StrictFolderCreateError>,
@@ -983,6 +983,14 @@ impl FolderCreateOperation {
             receipts: Vec::new(),
             admitted_names: HashSet::new(),
         })
+    }
+
+    pub(crate) fn expected_key(&self) -> (u64, u64) {
+        self.anchor.key
+    }
+
+    pub(crate) fn is_prepared(&self) -> bool {
+        self.prepared().is_some()
     }
 
     /// The caller names only previously verified folder IDs in outer-to-inner
@@ -1129,7 +1137,7 @@ impl FolderCreateOperation {
         Ok(receipt)
     }
 
-    fn fail_before_dispatch(&mut self, error: StrictFolderCreateError) -> StrictFolderCreateError {
+    pub(crate) fn fail_before_dispatch(&mut self, error: StrictFolderCreateError) -> StrictFolderCreateError {
         // Never replace a previously recorded terminal reason, especially
         // uncertainty after dispatch, with a later preflight error.
         if self.phase == FolderCreatePhase::Dispatched || self.terminal_error.is_some() {
@@ -1141,7 +1149,7 @@ impl FolderCreateOperation {
         error
     }
 
-    fn stop(&mut self) -> StrictFolderCreateError {
+    pub(crate) fn stop(&mut self) -> StrictFolderCreateError {
         let error = self
             .terminal_error
             .unwrap_or(if self.phase == FolderCreatePhase::Dispatched {
@@ -1298,7 +1306,7 @@ enum FolderStepEvidence {
 /// The future Session entry point must own the write lane and the original
 /// bounded token acquisition before invoking it, and enforce the immutable
 /// selected local ledger. There is no public writer or enabled UI.
-async fn create_folder_step(
+pub(crate) async fn create_folder_step(
     session: &Session,
     operation: &mut FolderCreateOperation,
     cancelled: &AtomicBool,
@@ -1317,9 +1325,22 @@ async fn create_folder_step(
 /// only by the synthetic loopback tests. Check original ancestry before
 /// the name observation, then again immediately before dispatch. All reads,
 /// including post verification, share one absolute deadline and body budget.
-struct FolderStepDropGuard<'a> {
+pub(crate) struct FolderStepDropGuard<'a> {
     operation: &'a mut FolderCreateOperation,
     completed: bool,
+}
+impl<'a> FolderStepDropGuard<'a> {
+    pub(crate) fn new(operation: &'a mut FolderCreateOperation) -> Self {
+        Self { operation, completed: false }
+    }
+
+    pub(crate) fn operation(&mut self) -> &mut FolderCreateOperation {
+        &mut *self.operation
+    }
+
+    pub(crate) fn complete(&mut self) {
+        self.completed = true;
+    }
 }
 impl Drop for FolderStepDropGuard<'_> {
     fn drop(&mut self) {
@@ -1509,6 +1530,25 @@ async fn create_folder_step_inner(
         ),
         Err(_) => Err(operation.stop()),
     }
+}
+
+/// Synthetic fixture for the Session's pre-I/O refusal and queue tests.
+/// Not compiled into production and never supplies an actual tenant or token.
+#[cfg(test)]
+pub(crate) fn synthetic_prepared_folder_operation(key: (u64, u64)) -> FolderCreateOperation {
+    let identity = OriginalFolderIdentity::new("b!drive", "original", "parent", "General", "v1").unwrap();
+    let web = "https://contoso.sharepoint.com/sites/demo";
+    let request = OriginalFolderRequest::new(
+        "01234567-89ab-cdef-0123-456789abcdef", "19:abc_def-123@thread.tacv2", &[identity], web,
+    ).unwrap();
+    let root = json!({
+        "id":"original", "name":"General", "eTag":"v1", "folder":{"childCount":0},
+        "parentReference":{"driveId":"b!drive","id":"parent"}, "webUrl":web,
+    });
+    let original = OriginalFolderChain::new(request, &root, std::slice::from_ref(&root)).unwrap();
+    let mut operation = FolderCreateOperation::new(FolderCreateAnchor::new(key, original)).unwrap();
+    operation.prepare(&[], "Upload").unwrap();
+    operation
 }
 
 #[cfg(test)]
