@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: ea32b80f999452174e0df545edbc7851b701e08e
+  SOURCE_SHA: c96b42f5b91b6beb5f2e0f2966424edf6f4b1759
 jobs:
   demo:
     name: Linux strict deletion validation
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/session/src/strict_delete.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/graph/src/library.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/session/src/strict_delete.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
       - name: Validate full libraries and strict deletion
         run: |
           set -o pipefail
@@ -54,6 +54,7 @@ jobs:
           grep -E 'strict_delete_folder_observes_metadata_children_metadata_then_actual_delete .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
           grep -E 'strict_delete_changed_second_observation_and_nonempty_page_do_not_dispatch .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
           grep -E 'strict_delete_cancel_at_each_read_and_precheck_redirect_never_dispatch .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
+          grep -E 'mixed_delete_context_rejects_page_transport_other_tenant_and_stale_epoch .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
           grep -E 'mixed_delete_page_transport_and_stale_session_refuse_before_graph_read .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
