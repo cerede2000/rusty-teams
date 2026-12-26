@@ -981,6 +981,7 @@ shared_tab:
   copy_no_destination: "Geen geschikte directe submappen gevonden."
   copy_destination_limit: "De eerste 100 geschikte mappen worden weergegeven."
   copy_waiting: "Wachten op kopie…"
+  copy_completed: "Kopiëren voltooid."
   copy_not_started: "De kopie is niet gestart."
   copy_unconfirmed: "De kopie kon niet worden bevestigd. Controleer de oorspronkelijke doelmap voordat je het opnieuw probeert."
   access_overview: "Toegangsoverzicht (alleen-lezen)"

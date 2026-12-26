@@ -2976,6 +2976,7 @@ shared_tab:
   copy_no_destination: "Không tìm thấy thư mục con trực tiếp phù hợp."
   copy_destination_limit: "Hiển thị 100 thư mục phù hợp đầu tiên."
   copy_waiting: "Đang chờ sao chép…"
+  copy_completed: "Đã sao chép xong."
   copy_not_started: "Chưa bắt đầu sao chép."
   copy_unconfirmed: "Không thể xác nhận việc sao chép. Hãy kiểm tra thư mục đích ban đầu trước khi thử lại."
   access_overview: "Tổng quan quyền truy cập (chỉ đọc)"

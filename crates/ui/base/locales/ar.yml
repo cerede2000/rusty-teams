@@ -2976,6 +2976,7 @@ shared_tab:
   copy_no_destination: "لم يتم العثور على مجلدات فرعية مباشرة مؤهلة."
   copy_destination_limit: "يتم عرض أول 100 مجلد مؤهل."
   copy_waiting: "جارٍ انتظار النسخ…"
+  copy_completed: "اكتمل النسخ."
   copy_not_started: "لم يبدأ النسخ."
   copy_unconfirmed: "تعذر تأكيد النسخ. تحقق من مجلد الوجهة الأصلي قبل المحاولة مرة أخرى."
   access_overview: "نظرة عامة على الوصول (للقراءة فقط)"

@@ -2976,6 +2976,7 @@ shared_tab:
   copy_no_destination: "Aucun sous-dossier direct admissible n’a été trouvé."
   copy_destination_limit: "Affichage des 100 premiers dossiers admissibles."
   copy_waiting: "Copie en cours…"
+  copy_completed: "Copie terminée."
   copy_not_started: "La copie n’a pas été lancée."
   copy_unconfirmed: "La copie n’a pas pu être confirmée. Vérifiez le dossier de destination d’origine avant de réessayer."
   access_overview: "Aperçu des accès (lecture seule)"

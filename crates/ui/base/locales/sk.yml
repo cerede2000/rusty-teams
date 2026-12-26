@@ -2976,6 +2976,7 @@ shared_tab:
   copy_no_destination: "Nenašli sa vhodné priame podpriečinky."
   copy_destination_limit: "Zobrazuje sa prvých 100 vhodných priečinkov."
   copy_waiting: "Čaká sa na kópiu…"
+  copy_completed: "Kopírovanie dokončené."
   copy_not_started: "Kopírovanie sa nezačalo."
   copy_unconfirmed: "Kopírovanie sa nepodarilo potvrdiť. Pred ďalším pokusom skontrolujte pôvodný cieľový priečinok."
   access_overview: "Prehľad prístupu (iba na čítanie)"

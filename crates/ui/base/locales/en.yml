@@ -2976,6 +2976,7 @@ shared_tab:
   copy_no_destination: "No eligible direct child folders were found."
   copy_destination_limit: "Showing the first 100 eligible folders."
   copy_waiting: "Waiting for copy…"
+  copy_completed: "Copy completed."
   copy_not_started: "The copy was not started."
   copy_unconfirmed: "The copy could not be confirmed. Check the original destination folder before retrying."
   access_overview: "Access overview (read-only)"

@@ -2976,6 +2976,7 @@ shared_tab:
   copy_no_destination: "Nenhuma subpasta direta elegível foi encontrada."
   copy_destination_limit: "Mostrando as primeiras 100 pastas elegíveis."
   copy_waiting: "Aguardando a cópia…"
+  copy_completed: "Cópia concluída."
   copy_not_started: "A cópia não foi iniciada."
   copy_unconfirmed: "Não foi possível confirmar a cópia. Verifique a pasta de destino original antes de tentar novamente."
   access_overview: "Visão geral do acesso (somente leitura)"

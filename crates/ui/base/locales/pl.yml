@@ -2976,6 +2976,7 @@ shared_tab:
   copy_no_destination: "Nie znaleziono odpowiednich bezpośrednich podfolderów."
   copy_destination_limit: "Wyświetlono pierwszych 100 odpowiednich folderów."
   copy_waiting: "Oczekiwanie na kopię…"
+  copy_completed: "Kopiowanie zakończone."
   copy_not_started: "Kopiowanie nie zostało rozpoczęte."
   copy_unconfirmed: "Nie udało się potwierdzić kopiowania. Sprawdź pierwotny folder docelowy przed ponowną próbą."
   access_overview: "Przegląd dostępu (tylko do odczytu)"

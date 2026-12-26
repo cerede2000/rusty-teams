@@ -2645,6 +2645,7 @@ shared_tab:
   copy_no_destination: "対象となる直接のサブフォルダーが見つかりませんでした。"
   copy_destination_limit: "対象となる最初の100フォルダーを表示しています。"
   copy_waiting: "コピーを待機しています…"
+  copy_completed: "コピーが完了しました。"
   copy_not_started: "コピーは開始されませんでした。"
   copy_unconfirmed: "コピーを確認できませんでした。再試行する前に元のコピー先フォルダーを確認してください。"
   access_overview: "アクセス概要 (読み取り専用)"

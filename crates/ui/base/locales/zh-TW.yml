@@ -2976,6 +2976,7 @@ shared_tab:
   copy_no_destination: "找不到符合條件的直接子資料夾。"
   copy_destination_limit: "顯示前 100 個符合條件的資料夾。"
   copy_waiting: "正在等待複製…"
+  copy_completed: "複製完成。"
   copy_not_started: "未開始複製。"
   copy_unconfirmed: "無法確認複製是否完成。重試前請檢查原始目標資料夾。"
   access_overview: "存取權概覽（唯讀）"

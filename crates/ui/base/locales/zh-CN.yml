@@ -2976,6 +2976,7 @@ shared_tab:
   copy_no_destination: "未找到符合条件的直接子文件夹。"
   copy_destination_limit: "显示前 100 个符合条件的文件夹。"
   copy_waiting: "正在等待复制…"
+  copy_completed: "复制完成。"
   copy_not_started: "未开始复制。"
   copy_unconfirmed: "无法确认复制是否完成。重试前请检查原始目标文件夹。"
   access_overview: "访问权限概览（只读）"

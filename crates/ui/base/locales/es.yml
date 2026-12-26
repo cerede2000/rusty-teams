@@ -992,6 +992,7 @@ shared_tab:
   copy_no_destination: "No se encontraron subcarpetas directas válidas."
   copy_destination_limit: "Se muestran las primeras 100 carpetas válidas."
   copy_waiting: "Esperando la copia…"
+  copy_completed: "Copia completada."
   copy_not_started: "No se inició la copia."
   copy_unconfirmed: "No se pudo confirmar la copia. Comprueba la carpeta de destino original antes de volver a intentarlo."
   access_overview: "Resumen de acceso (solo lectura)"

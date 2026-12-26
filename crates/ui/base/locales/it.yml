@@ -2976,6 +2976,7 @@ shared_tab:
   copy_no_destination: "Non sono state trovate sottocartelle dirette idonee."
   copy_destination_limit: "Sono visualizzate le prime 100 cartelle idonee."
   copy_waiting: "Copia in corso…"
+  copy_completed: "Copia completata."
   copy_not_started: "La copia non è stata avviata."
   copy_unconfirmed: "Non è stato possibile confermare la copia. Controlla la cartella di destinazione originale prima di riprovare."
   access_overview: "Panoramica accessi (sola lettura)"

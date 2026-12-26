@@ -2976,6 +2976,7 @@ shared_tab:
   copy_no_destination: "Keine zulässigen direkten Unterordner gefunden."
   copy_destination_limit: "Die ersten 100 zulässigen Ordner werden angezeigt."
   copy_waiting: "Kopiervorgang läuft…"
+  copy_completed: "Kopie abgeschlossen."
   copy_not_started: "Der Kopiervorgang wurde nicht gestartet."
   copy_unconfirmed: "Der Kopiervorgang konnte nicht bestätigt werden. Prüfen Sie vor einem erneuten Versuch den ursprünglichen Zielordner."
   access_overview: "Zugriffsübersicht (schreibgeschützt)"

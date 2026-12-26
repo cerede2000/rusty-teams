@@ -18,7 +18,7 @@ use store::ChannelTabRecord;
 use teams_core::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
     AccessPermission, AccessPrincipal, AccessPrincipalKind, AccessRole, DriveEntry, DriveFolder,
-    LibraryAccessOverview, LibraryCopyContext, LibraryCopyOutcome,
+    LibraryAccessOverview, LibraryCopyOutcome,
 };
 
 use super::ConversationView;
@@ -126,6 +126,7 @@ const MAX_COPY_DESTINATIONS: usize = 100;
 #[derive(Clone)]
 struct CopyUiIdentity {
     conversation: String,
+    team_id: String,
     parent: DriveFolder,
     root: bool,
     source_index: usize,
@@ -1267,7 +1268,7 @@ impl ConversationView {
     }
 
     fn open_access_overview(&mut self, index: usize, generation: u64, cx: &mut Context<Self>) {
-        if self.copy_active() {
+        if self.copy_active(cx) {
             return;
         }
         let Some(entry) = self.library_entry(index, generation) else {
@@ -1433,7 +1434,7 @@ impl ConversationView {
     }
 
     fn download_folder_archive(&mut self, index: usize, generation: u64, cx: &mut Context<Self>) {
-        if self.copy_active() {
+        if self.copy_active(cx) {
             return;
         }
         let Some(entry) = self.library_entry(index, generation) else {
@@ -1979,10 +1980,15 @@ impl ConversationView {
         self.shared.listing = Listing::Ready(sorted_entries(entries));
     }
 
-    pub(super) fn copy_active(&self) -> bool {
+    pub(super) fn copy_active(&self, cx: &App) -> bool {
         self.shared_active()
             && self.shared.scope == SharedScope::Library
-            && (self.shared.copy_picker.is_some() || self.shared.pending_copy.is_some())
+            && (self
+                .shared
+                .copy_picker
+                .as_ref()
+                .is_some_and(|picker| self.copy_identity_current(&picker.identity, cx))
+                || self.shared.pending_copy.is_some())
     }
 
     fn copy_available(&self, cx: &App) -> bool {
@@ -2011,7 +2017,12 @@ impl ConversationView {
     fn copy_same_engine(&self, identity: &CopyUiIdentity, cx: &App) -> bool {
         let state = self.app.read(cx);
         state.shown
-            && state.org_visibility_epoch() == identity.org_epoch
+            && state
+                .store
+                .channel(&identity.conversation)
+                .ok()
+                .flatten()
+                .is_some_and(|channel| channel.team_id == identity.team_id)
             && state.mode.context == state::account_context::TeamsContext::Work
             && state.mode.demo == identity.demo
             && identity
@@ -2035,6 +2046,7 @@ impl ConversationView {
 
     fn copy_same_account(&self, identity: &CopyUiIdentity, cx: &App) -> bool {
         self.copy_same_engine(identity, cx)
+            && self.app.read(cx).org_visibility_epoch() == identity.org_epoch
             && (identity.demo
                 || identity.session.as_ref().is_some_and(|guard| {
                     guard.is_current()
@@ -2105,8 +2117,12 @@ impl ConversationView {
         let generation = self.shared.generation;
         let identity = {
             let state = self.app.read(cx);
+            let Some(channel) = state.store.channel(&conversation).ok().flatten() else {
+                return;
+            };
             CopyUiIdentity {
                 conversation,
+                team_id: channel.team_id,
                 parent,
                 root,
                 source_index: index,
@@ -2159,11 +2175,15 @@ impl ConversationView {
         else {
             return;
         };
-        if !self
-            .library_entry(destination.index, generation)
-            .as_ref()
-            .is_some_and(|entry| copy_identity_only(entry) == destination.entry)
-        {
+        let valid_destination = match &self.shared.listing {
+            Listing::Ready(entries) => entries.get(destination.index).is_some_and(|entry| {
+                entry.is_folder()
+                    && entry.can_modify_in(&picker.identity.parent)
+                    && copy_identity_only(entry) == destination.entry
+            }),
+            _ => false,
+        };
+        if !valid_destination {
             self.shared.copy_picker = None;
             self.show_notice(&tr("shared_tab.item_changed"), cx);
             cx.notify();
@@ -2191,6 +2211,7 @@ impl ConversationView {
                     identity.source.size,
                 );
                 self.load_library(cx);
+                self.show_notice(&tr("shared_tab.copy_completed"), cx);
             }
             cx.notify();
             return;
@@ -2291,7 +2312,7 @@ impl ConversationView {
                     };
                 if same_account {
                     let key = match &outcome {
-                        LibraryCopyOutcome::Verified => None,
+                        LibraryCopyOutcome::Verified => Some("shared_tab.copy_completed"),
                         LibraryCopyOutcome::NotSubmitted => Some("shared_tab.copy_not_started"),
                         _ => Some("shared_tab.copy_unconfirmed"),
                     };
@@ -3713,6 +3734,14 @@ mod tests {
                     .position(|entry| entry.name == "Postmortem-Draft.docx")
                     .unwrap();
                 let source = entries[index].clone();
+                // The selected destination is a separate picker, not a row in the
+                // source filename filter. It must remain valid while hidden there.
+                view.shared.set_query("Postmortem-Draft.docx".into());
+                assert!(
+                    view.shared
+                        .listed_entry(index, view.shared.generation)
+                        .is_some()
+                );
                 let previous = view.shared.generation;
                 view.run_shared(SharedCommand::CopyTo(index, previous), window, cx);
                 let picker = view.shared.copy_picker.as_ref().unwrap();
@@ -3770,6 +3799,24 @@ mod tests {
                     view.demo_library.children(&folder.item_id).len(),
                     before + 1
                 );
+                // A channel's parent team must not be recaptured after the picker opens.
+                view.run_shared(
+                    SharedCommand::CopyTo(index, view.shared.generation),
+                    window,
+                    cx,
+                );
+                let picker = view.shared.copy_picker.as_ref().unwrap();
+                let generation = picker.identity.generation;
+                let identity = picker.identity.clone();
+                let store = view.app.read(cx).store.clone();
+                let original = store.channel(&identity.conversation).unwrap().unwrap();
+                let mut changed = original.clone();
+                changed.team_id = "other-team".into();
+                store.upsert_channels(&[changed]).unwrap();
+                assert!(!view.copy_identity_current(&identity, cx));
+                view.run_shared(SharedCommand::ConfirmCopy(generation), window, cx);
+                assert!(view.shared.copy_picker.is_none());
+                store.upsert_channels(&[original]).unwrap();
                 view.app.update(cx, |state, _| state.mode.read_only = true);
                 assert!(!view.copy_available(cx));
                 view.run_shared(
