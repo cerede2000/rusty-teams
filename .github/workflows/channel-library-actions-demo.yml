@@ -1,17 +1,17 @@
-name: Strict copy dispatch revalidation
+name: Strict Copy typed monitor validation
 on:
   push:
-    branches: [ci/1127-copy-strict-dispatch]
+    branches: [ci/1127-copy-typed-monitor]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-copy-strict-dispatch
+  group: library-copy-typed-monitor
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 2971adcdc85c73792e81b8c8364943acc707cfc4
+  SOURCE_SHA: f8e6ab21cae1347ffb70de6c70f2c1eeea7d770b
 jobs:
   demo:
     name: Linux bounded Copy state machine tests
@@ -44,13 +44,16 @@ jobs:
         run: |
           set -o pipefail
           cargo test --lib -p graph -p session -p teams-core 2>&1 | tee "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_monitor_projects_only_known_states_and_bounded_id .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_monitor_refuses_encoded_or_partial_json .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_monitor_completed_returns_only_bounded_identifier .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_monitor_stops_waiting_for_stalled_response .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'strict_copy_revalidates_both_items_before_submit_and_refuses_changed_destination .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'access_metadata_cancel_stalled_headers_and_body_promptly .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'strict_copy_metadata_only_exact_ordinary_expected_item_and_origin .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'strict_copy_metadata_exact_native_read_only_origin_and_no_redirect .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'strict_copy_metadata_page_only_stale_or_invalid_before_token_lookup .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'library_copy_requires_fresh_ordinary_direct_children .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
-          grep -E 'library_copy_monitor_never_treats_acceptance_or_progress_as_success .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'library_copy_result_requires_exact_distinct_new_file_at_destination .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'library_copy_preflight_reads_only_exact_items_and_honors_cancel .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'library_copy_monitor_url_refuses_origin_and_path_smuggling .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
