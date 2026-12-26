@@ -84,8 +84,14 @@ mod tests {
 
     #[test]
     fn local_file_admission_errors_are_not_classified_as_network_or_login_failures() {
-        assert_eq!(session_failure_kind(&session::Error::FileMutationBusy), "file mutation busy");
-        assert_eq!(session_failure_kind(&session::Error::FileMutationUnavailable), "file mutation admission unavailable");
+        assert_eq!(
+            session_failure_kind(&session::Error::FileMutationBusy),
+            "file mutation busy"
+        );
+        assert_eq!(
+            session_failure_kind(&session::Error::FileMutationUnavailable),
+            "file mutation admission unavailable"
+        );
     }
 
     #[test]
