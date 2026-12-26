@@ -15,7 +15,10 @@ use super::{BulkDestination, PartFile};
 
 const MAX_ENTRIES: usize = 500;
 const MAX_DEPTH: usize = 16;
-const MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+// Initial supported archive size leaves ample room for local/central headers
+// below the ZIP64 threshold. Increase only after actual large-file validation.
+const MAX_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+const MAX_NAMES: usize = 100;
 const MAX_PATH_BYTES: usize = 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +186,7 @@ pub fn write_folder_zip<R: Read>(
     destination: BulkDestination,
     cancelled: &AtomicBool,
     mut open_file: impl FnMut(&FolderZipEntry) -> io::Result<R>,
+    verify_before_publish: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<PathBuf> {
     check_cancel(cancelled)?;
     let name = target
@@ -197,10 +201,10 @@ pub fn write_folder_zip<R: Read>(
     {
         return Err(invalid());
     }
-    let mut part = PartFile::create_bulk(target, destination)?;
+    let mut part = PartFile::create_private_archive(target, destination)?;
     let mut total = 0u64;
     {
-        let mut zip = ZipWriter::new(part.file.as_file_mut()).set_auto_large_file();
+        let mut zip = ZipWriter::new(part.file.as_file_mut());
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         let mut buffer = vec![0u8; 64 * 1024];
         for entry in &plan.entries {
@@ -208,18 +212,14 @@ pub fn write_folder_zip<R: Read>(
             let path = entry.components.join("/");
             match entry.kind {
                 FolderZipKind::Folder => {
-                    zip.add_directory(path, opts.unix_permissions(0o755))
+                    zip.add_directory(path, opts.unix_permissions(0o700))
                         .map_err(|_| invalid())?;
                 }
                 FolderZipKind::File { size } => {
                     let mut reader = open_file(entry)?;
                     check_cancel(cancelled)?;
-                    zip.start_file(
-                        path,
-                        opts.unix_permissions(0o644)
-                            .large_file(size >= u32::MAX as u64),
-                    )
-                    .map_err(|_| invalid())?;
+                    zip.start_file(path, opts.unix_permissions(0o600))
+                        .map_err(|_| invalid())?;
                     let mut remaining = size;
                     while remaining != 0 {
                         check_cancel(cancelled)?;
@@ -253,10 +253,20 @@ pub fn write_folder_zip<R: Read>(
         zip.finish().map_err(|_| invalid())?;
     }
     check_cancel(cancelled)?;
-    // No signed URL is used as origin metadata. This inherits PartFile's
-    // directory identity checks and no-replace semantics, not an atomic
-    // malicious directory-swap guarantee or an fsync durability guarantee.
-    part.finish_bulk_from(None)
+    // The future owning async operation must positively verify the complete
+    // remote manifest after the central directory has been written, even for
+    // an empty folder. Channel closure or failure must return an error.
+    verify_before_publish()?;
+    check_cancel(cancelled)?;
+    // No signed URL as origin metadata. Bound name attempts and recheck
+    // cancellation before each no-replace call. Publication remains cooperative,
+    // not atomic with cancellation or a malicious directory swap.
+    part.finish_with_mark_guarded(
+        true,
+        |path| super::mark_internet(path, None),
+        Some(MAX_NAMES),
+        || check_cancel(cancelled),
+    )
 }
 
 #[cfg(test)]
@@ -264,6 +274,16 @@ mod tests {
     use super::*;
     use std::{fs, io::Cursor};
     use zip::ZipArchive;
+
+    fn write_folder_zip<R: Read>(
+        plan: &FolderZipPlan,
+        target: &Path,
+        destination: BulkDestination,
+        cancelled: &AtomicBool,
+        open_file: impl FnMut(&FolderZipEntry) -> io::Result<R>,
+    ) -> io::Result<PathBuf> {
+        super::write_folder_zip(plan, target, destination, cancelled, open_file, || Ok(()))
+    }
 
     fn entry(id: &str, path: &[&str], kind: FolderZipKind) -> FolderZipEntry {
         FolderZipEntry {
@@ -462,6 +482,167 @@ mod tests {
         );
         assert!(!target.exists());
         no_parts(directory.path());
+    }
+
+    #[test]
+    fn folder_zip_mid_read_failure_never_reaches_gate() {
+        struct Broken(bool);
+        impl Read for Broken {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0 {
+                    return Err(io::Error::other("synthetic read failure"));
+                }
+                self.0 = true;
+                buf[0] = b'a';
+                Ok(1)
+            }
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("Archive.zip");
+        let verified = AtomicBool::new(false);
+        assert!(
+            super::write_folder_zip(
+                &fixture(),
+                &target,
+                BulkDestination::confirm(directory.path()).unwrap(),
+                &AtomicBool::new(false),
+                |_| Ok(Broken(false)),
+                || {
+                    verified.store(true, Ordering::Release);
+                    Ok(())
+                }
+            )
+            .is_err()
+        );
+        assert!(!verified.load(Ordering::Acquire));
+        assert!(!target.exists());
+        no_parts(directory.path());
+    }
+
+    #[test]
+    fn folder_zip_requires_final_gate_even_for_empty_folder() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("Archive.zip");
+        let plan =
+            FolderZipPlan::new(vec![entry("r", &["Archive"], FolderZipKind::Folder)]).unwrap();
+        let mut verified = false;
+        let result = super::write_folder_zip(
+            &plan,
+            &target,
+            BulkDestination::confirm(directory.path()).unwrap(),
+            &AtomicBool::new(false),
+            |_| -> io::Result<Cursor<Vec<u8>>> { panic!("no file") },
+            || {
+                verified = true;
+                assert!(!target.exists());
+                Err(io::Error::other("remote verification failed"))
+            },
+        );
+        assert!(verified && result.is_err());
+        assert!(!target.exists());
+        no_parts(directory.path());
+        let path = write_folder_zip(
+            &plan,
+            &target,
+            BulkDestination::confirm(directory.path()).unwrap(),
+            &AtomicBool::new(false),
+            |_| -> io::Result<Cursor<Vec<u8>>> { panic!("no file") },
+        )
+        .unwrap();
+        let mut zip = ZipArchive::new(fs::File::open(&path).unwrap()).unwrap();
+        assert_eq!(zip.len(), 1);
+        assert!(zip.by_name("Archive/").unwrap().is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
+        }
+    }
+
+    #[test]
+    fn folder_zip_final_gate_cancellation_and_late_target_appearance() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("Archive.zip");
+        let plan =
+            FolderZipPlan::new(vec![entry("r", &["Archive"], FolderZipKind::Folder)]).unwrap();
+        let cancel = AtomicBool::new(false);
+        let result = super::write_folder_zip(
+            &plan,
+            &target,
+            BulkDestination::confirm(directory.path()).unwrap(),
+            &cancel,
+            |_| -> io::Result<Cursor<Vec<u8>>> { panic!("no file") },
+            || {
+                cancel.store(true, Ordering::Release);
+                Ok(())
+            },
+        );
+        assert!(result.is_err() && !target.exists());
+        no_parts(directory.path());
+        cancel.store(false, Ordering::Release);
+        let path = super::write_folder_zip(
+            &plan,
+            &target,
+            BulkDestination::confirm(directory.path()).unwrap(),
+            &cancel,
+            |_| -> io::Result<Cursor<Vec<u8>>> { panic!("no file") },
+            || fs::write(&target, b"competitor"),
+        )
+        .unwrap();
+        assert_ne!(path, target);
+        assert_eq!(fs::read(&target).unwrap(), b"competitor");
+        no_parts(directory.path());
+    }
+
+    #[test]
+    fn folder_zip_late_directory_swap_and_bounded_names_fail_closed() {
+        let directory = tempfile::tempdir().unwrap();
+        let approved_path = directory.path().join("approved");
+        fs::create_dir(&approved_path).unwrap();
+        let target = approved_path.join("Archive.zip");
+        let moved = directory.path().join("moved");
+        let plan =
+            FolderZipPlan::new(vec![entry("r", &["Archive"], FolderZipKind::Folder)]).unwrap();
+        assert!(
+            super::write_folder_zip(
+                &plan,
+                &target,
+                BulkDestination::confirm(&approved_path).unwrap(),
+                &AtomicBool::new(false),
+                |_| -> io::Result<Cursor<Vec<u8>>> { panic!("no file") },
+                || {
+                    fs::rename(&approved_path, &moved)?;
+                    fs::create_dir(&approved_path)
+                }
+            )
+            .is_err()
+        );
+        assert!(!target.exists() && !moved.join("Archive.zip").exists());
+        no_parts(&approved_path);
+        // Existing PartFile limitation: a move of the original directory can
+        // orphan the old .part; never remove a guessed file in a new directory.
+        for n in 0..MAX_NAMES {
+            fs::write(
+                target.with_file_name(super::super::numbered_os_name(
+                    target.file_name().unwrap(),
+                    n,
+                )),
+                b"existing",
+            )
+            .unwrap();
+        }
+        assert!(
+            write_folder_zip(
+                &plan,
+                &target,
+                BulkDestination::confirm(&approved_path).unwrap(),
+                &AtomicBool::new(false),
+                |_| -> io::Result<Cursor<Vec<u8>>> { panic!("no file") }
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_dir(&approved_path).unwrap().count(), MAX_NAMES);
+        no_parts(&approved_path);
     }
 
     #[test]
