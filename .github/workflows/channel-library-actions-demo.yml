@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 9aabb3c7b9011a65c50feb906f50ec3cec6c0dc0
+  SOURCE_SHA: de913232735532db68fcd55cc191edd5e220ccc8
 jobs:
   demo:
     name: Linux access overview UI validation
