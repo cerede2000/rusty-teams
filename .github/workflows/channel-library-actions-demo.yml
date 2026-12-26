@@ -1,20 +1,20 @@
-name: Bounded shared cache window validation
+name: Shared local cache UI validation
 on:
   push:
-    branches: [ci/1127-shared-cache-window]
+    branches: [ci/1127-shared-cache-ui]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: shared-cache-window
+  group: shared-cache-ui
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: ee50cd4aaf148fc0a84e1f3ea4e16252645c5e1c
+  SOURCE_SHA: 62d25ab5f2bc2758a521195f37ef87a51575ea65
 jobs:
   demo:
-    name: Linux cached Shared history validation
+    name: Linux cached Shared history UI validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,11 +39,21 @@ jobs:
         run: |
           set -o pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          rustfmt --edition 2024 --config skip_children=true --check crates/ui/state/src/channel_files.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/conversation/src/views/conversation/shared.rs
           cargo test --locked --lib -p app-state channel_files::tests 2>&1 | tee "$RUNNER_TEMP/shared-cache.log"
           grep -E 'shared_cache_window_finds_older_attachment_and_keeps_timestamp_ties_local .*ok' "$RUNNER_TEMP/shared-cache.log"
           grep -E 'shared_result_page_preserves_indices_across_groups_and_filters .*ok' "$RUNNER_TEMP/shared-cache.log"
           grep -E 'shared_message_copy_uses_original_safe_reference_only .*ok' "$RUNNER_TEMP/shared-cache.log"
           git diff --exit-code HEAD -- Cargo.lock
+      - name: Validate expanded cache UI, stale pages and existing access panel
+        run: |
+          set -o pipefail
+          cargo test --locked --lib -p app-conversation shared_cache_expands_paginates 2>&1 | tee "$RUNNER_TEMP/shared-cache-ui.log"
+          grep -E 'shared_cache_expands_paginates_and_rejects_stale_rows .*ok' "$RUNNER_TEMP/shared-cache-ui.log"
+          cargo test --locked --lib -p app-conversation access_overview
+          cargo test --locked --lib -p app-conversation shared_message_actions
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Verify all locale placeholders and Swiss spelling
+        run: cargo test --locked --lib -p app-base locale_files_share_placeholders_and_complete_languages_stay_complete
       - name: Verify Microsoft host registry
         run: cargo test --locked -p chatsvc --test internal_endpoints
