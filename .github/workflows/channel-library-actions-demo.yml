@@ -1,17 +1,17 @@
-name: Explicit upload conflict current-main regression
+name: Explicit Work library conflict path regression
 on:
   push:
-    branches: [ci/1127-upload-conflicts-current-main]
+    branches: [ci/1127-upload-conflicts-live-safe]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-upload-conflicts-current-main
+  group: library-upload-conflicts-live-safe
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 3533daadd476ff81250c513ec153b476876df8f7
+  SOURCE_SHA: c8c21c619685d3df256d7fb5f3d96c1d3fbacc01
 jobs:
   demo:
     name: Linux demo conflict tests
@@ -39,6 +39,11 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
+          rustfmt --edition 2024 --config skip_children=true crates/ui/conversation/src/views/conversation/shared.rs
+          echo FORMATTED_DIFF_BEGIN
+          git diff --no-color -- crates/ui/conversation/src/views/conversation/shared.rs
+          echo FORMATTED_DIFF_END
+          git hash-object crates/ui/conversation/src/views/conversation/shared.rs
           rustfmt --edition 2024 --config skip_children=true --check crates/ui/conversation/src/views/conversation.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/demo/src/demo_library.rs crates/ui/state/src/notice/errors.rs
       - name: Run explicit demo workflow regressions
         run: |
