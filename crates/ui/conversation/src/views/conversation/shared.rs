@@ -126,6 +126,7 @@ struct BulkDeletePlan {
 struct OfficeCreateIdentity {
     conversation: String,
     folder: DriveFolder,
+    root: bool,
     generation: u64,
     org_epoch: usize,
     demo: bool,
@@ -895,7 +896,14 @@ impl ConversationView {
                                 })
                                 .flatten()
                         }),
-                        office_creating: self.shared.office_pending.is_some(),
+                        office_creating: self.shared.office_pending.as_ref().is_some_and(
+                            |pending| {
+                                self.office_same_account(&pending.identity, cx)
+                                    && self.shared.path.as_ref().is_some_and(|path| {
+                                        path.current() == &pending.identity.folder
+                                    })
+                            },
+                        ),
                         generation: self.shared.generation,
                         status: status.as_deref(),
                         download_states: self.library_download_states(downloads),
@@ -1942,7 +1950,10 @@ impl ConversationView {
         })
     }
 
-    fn office_same_account(&self, identity: &OfficeCreateIdentity, cx: &App) -> bool {
+    // The same engine/store and visible organization may reload its own
+    // cache after a session renewal. The old operation's notice is stricter:
+    // it must also belong to the exact original native session epoch.
+    fn office_same_account_engine(&self, identity: &OfficeCreateIdentity, cx: &App) -> bool {
         let state = self.app.read(cx);
         let same_engine = if identity.demo {
             identity.engine.is_none() && state.engine.is_none() && identity.session.is_none()
@@ -1952,13 +1963,7 @@ impl ConversationView {
                 .as_ref()
                 .and_then(Weak::upgrade)
                 .zip(state.engine.as_ref())
-                .is_some_and(|(previous, current)| {
-                    Arc::ptr_eq(&previous, current)
-                        && identity.session.as_ref().is_some_and(|guard| {
-                            guard.is_current()
-                                && current.remote().session().cache_key() == guard.expected_key()
-                        })
-                })
+                .is_some_and(|(previous, current)| Arc::ptr_eq(&previous, current))
         };
         state.shown
             && state.org_visibility_epoch() == identity.org_epoch
@@ -1969,6 +1974,34 @@ impl ConversationView {
                 .store
                 .upgrade()
                 .is_some_and(|store| Arc::ptr_eq(&store, &state.store))
+    }
+
+    fn office_same_account(&self, identity: &OfficeCreateIdentity, cx: &App) -> bool {
+        self.office_same_account_engine(identity, cx)
+            && (identity.demo
+                || identity.session.as_ref().is_some_and(|guard| {
+                    guard.is_current()
+                        && self.app.read(cx).engine.as_ref().is_some_and(|engine| {
+                            engine.remote().session().cache_key() == guard.expected_key()
+                        })
+                }))
+    }
+
+    fn office_cached_parent_matches(&self, identity: &OfficeCreateIdentity, cx: &App) -> bool {
+        if !self.office_same_account_engine(identity, cx) {
+            return false;
+        }
+        match &self.shared.path {
+            Some(path) => path.current() == &identity.folder,
+            // A root listing may have been requested before the create
+            // completed. Ignore its old result and reload only if the
+            // original target itself was this channel's root.
+            None => {
+                identity.root
+                    && matches!(&self.shared.listing, Listing::Loading)
+                    && self.channel_id().as_deref() == Some(identity.conversation.as_str())
+            }
+        }
     }
 
     fn office_identity_current(&self, identity: &OfficeCreateIdentity, cx: &App) -> bool {
@@ -2021,6 +2054,11 @@ impl ConversationView {
                 OfficeCreateIdentity {
                     conversation,
                     folder,
+                    root: self
+                        .shared
+                        .path
+                        .as_ref()
+                        .is_some_and(|path| path.crumbs().len() == 1),
                     generation,
                     org_epoch: state.org_visibility_epoch(),
                     demo: state.mode.demo,
@@ -2185,12 +2223,7 @@ impl ConversationView {
                 // A local filter/refresh or leave-and-return can change the
                 // generation without changing the exact cached parent. Refresh
                 // that parent only; preserve the current pane and Messages query.
-                let same_folder = same_account
-                    && this
-                        .shared
-                        .path
-                        .as_ref()
-                        .is_some_and(|path| path.current() == &pending.identity.folder);
+                let same_folder = this.office_cached_parent_matches(&pending.identity, cx);
                 let refresh = matches!(&result, Ok(_) | Err(SmallLibraryCreateError::Unconfirmed));
                 if same_account {
                     if let Err(error) = &result {
@@ -3693,6 +3726,7 @@ mod tests {
                 let identity = super::OfficeCreateIdentity {
                     conversation: view.channel_id().unwrap(),
                     folder: view.shared.path.as_ref().unwrap().current().clone(),
+                    root: true,
                     generation: view.shared.generation,
                     org_epoch: state.org_visibility_epoch(),
                     demo: true,
@@ -3700,6 +3734,20 @@ mod tests {
                     store: Arc::downgrade(&state.store),
                     session: None,
                 };
+                // Same cached parent survives a local generation change.
+                assert!(view.office_cached_parent_matches(&identity, cx));
+                let root = view.shared.path.take();
+                let previous_listing =
+                    std::mem::replace(&mut view.shared.listing, Listing::Loading);
+                assert!(view.office_cached_parent_matches(&identity, cx));
+                let mut unrelated = identity.clone();
+                unrelated.conversation = "demo-channel-1-2".into();
+                assert!(!view.office_cached_parent_matches(&unrelated, cx));
+                let mut nested = identity.clone();
+                nested.root = false;
+                assert!(!view.office_cached_parent_matches(&nested, cx));
+                view.shared.path = root;
+                view.shared.listing = previous_listing;
                 let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 view.shared.office_pending = Some(super::PendingOfficeCreate {
                     flag: flag.clone(),
@@ -3713,6 +3761,110 @@ mod tests {
                 assert!(!view.library_mutation_allowed(cx));
                 view.shared.office_pending.take();
                 assert!(view.office_create_available(cx));
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn library_office_cache_refresh_after_session_epoch_change_is_not_an_old_notice(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{ChannelPane, ConversationView, Engine, SharedCommand, SharedScope};
+        use crate::app_state::{AppState, Mode, Selection};
+        use gpui_kit::{AppContext as _, WindowOptions};
+        use std::sync::Arc;
+        use store::Store;
+
+        struct NoReads;
+        impl session::Transport for NoReads {
+            fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn open(
+                &self,
+                _: session::App,
+                _: bool,
+            ) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
+                panic!("no remote request in Office cache identity test")
+            }
+            fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> {
+                panic!("no wake in Office cache identity test")
+            }
+            fn diagnose(
+                &self,
+                _: &'static [session::App],
+            ) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+                panic!("no diagnosis in Office cache identity test")
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        crate::demo::seed(&store);
+        let session = crate::runtime::handle()
+            .block_on(session::Session::with_transport(
+                Arc::new(NoReads),
+                session::SessionConfig {
+                    native_http: true,
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let engine = Arc::new(Engine::new(graph::Graph::new(session), store.clone()));
+        let target = store.clone();
+        let (handle, view) = cx.update(|cx| {
+            let app = cx.new(|_| {
+                let mut state = AppState::new(
+                    target,
+                    Mode {
+                        demo: true,
+                        read_only: true,
+                        ..Default::default()
+                    },
+                );
+                state.sidebar.teams = state.store.sidebar().unwrap().teams;
+                state.selection = Some(Selection::Channel("demo-channel-1-1".into()));
+                state
+            });
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ConversationView::new(app, window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.select_pane(ChannelPane::Shared, cx);
+                view.run_shared(SharedCommand::Scope(SharedScope::Library), window, cx);
+                view.app.update(cx, |state, _| {
+                    state.mode.demo = false;
+                    state.engine = Some(engine.clone());
+                });
+                let native = engine.remote().session();
+                let identity = super::OfficeCreateIdentity {
+                    conversation: view.channel_id().unwrap(),
+                    folder: view.shared.path.as_ref().unwrap().current().clone(),
+                    root: true,
+                    generation: view.shared.generation,
+                    org_epoch: view.app.read(cx).org_visibility_epoch(),
+                    demo: false,
+                    engine: Some(Arc::downgrade(&engine)),
+                    store: Arc::downgrade(&store),
+                    session: native.epoch_guard(native.cache_key()),
+                };
+                assert!(view.office_same_account(&identity, cx));
+                assert!(view.office_cached_parent_matches(&identity, cx));
+                native.end_token_cooldowns();
+                assert!(!view.office_same_account(&identity, cx));
+                assert!(view.office_cached_parent_matches(&identity, cx));
+                let app = view.app.clone();
+                app.update(cx, |state, _| {
+                    state.mode.demo = true;
+                    state.engine = None;
+                });
+                app.update(cx, |state, cx| state.set_shown(false, cx));
+                app.update(cx, |state, cx| state.set_shown(true, cx));
+                assert!(!view.office_cached_parent_matches(&identity, cx));
             });
         })
         .unwrap();
