@@ -716,36 +716,6 @@ pub fn display_name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-pub fn discard_uploaded(engine: Option<Arc<crate::backend::Engine>>, files: Vec<UploadedFile>) {
-    discard_uploaded_with_workflow(engine, files, None);
-}
-
-/// An in-flight attachment may hand its existing ordinary reservation to
-/// cleanup. Unowned completed draft cleanup attempts a fresh reservation;
-/// even if busy, the Core's durable eTag discard queue is still recorded
-/// before the local mutation gate refuses the actual Graph deletion.
-pub(crate) fn discard_uploaded_with_workflow(
-    engine: Option<Arc<crate::backend::Engine>>,
-    files: Vec<UploadedFile>,
-    inherited: Option<Arc<Vec<teams_core::OrdinaryFileLease>>>,
-) {
-    let Some(engine) = engine else {
-        return;
-    };
-    if files.is_empty() {
-        return;
-    }
-    let workflow = inherited.or_else(|| engine.begin_ordinary_file_workflow().ok().map(Arc::new));
-    for file in files {
-        let engine = engine.clone();
-        let workflow = workflow.clone();
-        drop(crate::runtime::spawn(async move {
-            let _ordinary_workflow = workflow;
-            let _ = engine.discard_attachment(&file).await;
-        }));
-    }
-}
-
 pub fn names_of(paths: &[PathBuf]) -> Vec<String> {
     paths.iter().map(|path| display_name(path)).collect()
 }
