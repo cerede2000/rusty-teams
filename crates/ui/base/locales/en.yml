@@ -2973,6 +2973,12 @@ share_bar:
   keep_visible: "Keep the bar visible"
   unpin: "Unpin the bar"
 shared_tab:
+  office_new_document: "New document"
+  office_creating: "Creating document…"
+  office_invalid_name: "Enter a valid document name without the extension."
+  office_create_conflict: "This name already exists. Choose another name."
+  office_create_unconfirmed: "Document creation could not be confirmed. Check the original folder before trying again."
+  office_create_failed: "The document could not be created."
   access_overview: "Access overview (read-only)"
   access_upload_blocked: "Close the access overview before uploading files."
   access_disclaimer: "Showing sharing permissions returned to your account. Results may be incomplete, inherited permissions may be missing, and links may have expired. No changes can be made here."

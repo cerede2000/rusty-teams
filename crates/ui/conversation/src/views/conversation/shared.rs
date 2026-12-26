@@ -18,7 +18,8 @@ use store::ChannelTabRecord;
 use teams_core::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
     AccessPermission, AccessPrincipal, AccessPrincipalKind, AccessRole, DriveEntry, DriveFolder,
-    LibraryAccessOverview,
+    LibraryAccessOverview, SmallLibraryCreateContext, SmallLibraryCreateError,
+    small_library_office_name,
 };
 
 use super::ConversationView;
@@ -120,6 +121,34 @@ struct BulkDeletePlan {
     engine: Option<Weak<Engine>>,
 }
 
+#[derive(Clone)]
+struct OfficeCreateIdentity {
+    conversation: String,
+    folder: DriveFolder,
+    generation: u64,
+    org_epoch: usize,
+    demo: bool,
+    engine: Option<Weak<Engine>>,
+    store: Weak<store::Store>,
+}
+
+struct OfficeCreatePrompt {
+    identity: OfficeCreateIdentity,
+    kind: BlankOfficeKind,
+    native: Option<SmallLibraryCreateContext>,
+}
+
+struct PendingOfficeCreate {
+    flag: Arc<AtomicBool>,
+    identity: OfficeCreateIdentity,
+}
+
+impl Drop for PendingOfficeCreate {
+    fn drop(&mut self) {
+        self.flag.store(true, Ordering::Release);
+    }
+}
+
 pub(super) struct SharedState {
     scope: SharedScope,
     filter: MessageFilter,
@@ -132,6 +161,8 @@ pub(super) struct SharedState {
     generation: u64,
     new_folder_open: bool,
     rename_entry: Option<DriveEntry>,
+    office_prompt: Option<OfficeCreatePrompt>,
+    office_pending: Option<PendingOfficeCreate>,
     mutation_running: Option<u64>,
     bulk_delete_cancel: Option<BulkDeleteCancellation>,
     pending_folder_archive: Option<PendingFolderArchive>,
@@ -158,6 +189,8 @@ impl Default for SharedState {
             generation: 0,
             new_folder_open: false,
             rename_entry: None,
+            office_prompt: None,
+            office_pending: None,
             mutation_running: None,
             bulk_delete_cancel: None,
             pending_folder_archive: None,
@@ -174,6 +207,7 @@ impl Default for SharedState {
 
 impl SharedState {
     fn invalidate_library_generation(&mut self) {
+        self.cancel_office_create();
         self.pending_folder_archive = None;
         self.access_overview = None;
         self.generation += 1;
@@ -202,7 +236,15 @@ impl SharedState {
         pending.permit.take()
     }
 
+    fn cancel_office_create(&mut self) {
+        self.office_prompt = None;
+        if let Some(pending) = &self.office_pending {
+            pending.flag.store(true, Ordering::Release);
+        }
+    }
+
     pub(super) fn cancel_bulk_delete(&mut self) {
+        self.cancel_office_create();
         self.bulk_delete_cancel = None;
         self.access_overview = None;
         self.bulk_delete_progress = None;
@@ -220,6 +262,7 @@ impl SharedState {
     fn clear_edit(&mut self) {
         self.new_folder_open = false;
         self.rename_entry = None;
+        self.office_prompt = None;
     }
 
     fn return_from_changed_folder(&mut self, changed: &DriveFolder) -> bool {
@@ -806,16 +849,18 @@ impl ConversationView {
                                 .shared
                                 .selected_mutable_files(self.shared.generation)
                                 .is_some(),
-                        access_overview_available: state.mode.demo
-                            || state
-                                .engine
-                                .as_ref()
-                                .is_some_and(|engine| engine.can_attempt_access_overview()),
-                        folder_archive_available: state.mode.demo
-                            || state
-                                .engine
-                                .as_ref()
-                                .is_some_and(|engine| engine.can_attempt_folder_download()),
+                        access_overview_available: !self.office_create_active()
+                            && (state.mode.demo
+                                || state
+                                    .engine
+                                    .as_ref()
+                                    .is_some_and(|engine| engine.can_attempt_access_overview())),
+                        folder_archive_available: !self.office_create_active()
+                            && (state.mode.demo
+                                || state
+                                    .engine
+                                    .as_ref()
+                                    .is_some_and(|engine| engine.can_attempt_folder_download())),
                         can_download_selected: self
                             .shared
                             .selected_files(self.shared.generation)
@@ -829,7 +874,21 @@ impl ConversationView {
                             .filter(|_| self.shared.new_folder_open),
                         renaming: self.shared.rename_entry.is_some(),
                         writable: self.library_mutation_allowed(cx),
-                        can_write: !state.mode.read_only && self.shared.mutation_running.is_none(),
+                        can_write: !state.mode.read_only
+                            && self.shared.mutation_running.is_none()
+                            && self.shared.office_prompt.is_none()
+                            && self.shared.office_pending.is_none(),
+                        office_create_available: self.office_create_available(cx),
+                        office_prompt: self.shared.office_prompt.as_ref().and_then(|prompt| {
+                            self.office_identity_current(&prompt.identity, cx)
+                                .then(|| {
+                                    self.office_create_input
+                                        .as_ref()
+                                        .map(|input| (input, prompt.kind))
+                                })
+                                .flatten()
+                        }),
+                        office_creating: self.shared.office_pending.is_some(),
                         generation: self.shared.generation,
                         status: status.as_deref(),
                         download_states: self.library_download_states(downloads),
@@ -1028,6 +1087,19 @@ impl ConversationView {
             }
             SharedCommand::Retry => self.load_library(cx),
             SharedCommand::ToggleNewFolder => self.toggle_new_folder(window, cx),
+            SharedCommand::NewOffice(kind, generation) => {
+                self.open_office_create(kind, generation, window, cx)
+            }
+            SharedCommand::CreateOffice(generation) => self.start_office_create(generation, cx),
+            SharedCommand::CancelOffice(generation) => {
+                if generation == self.shared.generation {
+                    if self.shared.office_prompt.is_some() {
+                        self.shared.generation += 1;
+                    }
+                    self.shared.cancel_office_create();
+                    cx.notify();
+                }
+            }
             SharedCommand::Upload => self.pick_upload(cx),
             SharedCommand::OpenSharePoint => {
                 if let Some(path) = &self.shared.path {
@@ -1121,6 +1193,9 @@ impl ConversationView {
     }
 
     fn open_access_overview(&mut self, index: usize, generation: u64, cx: &mut Context<Self>) {
+        if self.shared.office_prompt.is_some() || self.shared.office_pending.is_some() {
+            return;
+        }
         let Some(entry) = self.library_entry(index, generation) else {
             return;
         };
@@ -1284,6 +1359,9 @@ impl ConversationView {
     }
 
     fn download_folder_archive(&mut self, index: usize, generation: u64, cx: &mut Context<Self>) {
+        if self.office_create_active() {
+            return;
+        }
         let Some(entry) = self.library_entry(index, generation) else {
             return;
         };
@@ -1827,8 +1905,318 @@ impl ConversationView {
         self.shared.listing = Listing::Ready(sorted_entries(entries));
     }
 
+    pub(super) fn office_create_active(&self) -> bool {
+        self.shared_active()
+            && self.shared.scope == SharedScope::Library
+            && (self.shared.office_prompt.is_some() || self.shared.office_pending.is_some())
+    }
+
+    fn office_create_available(&self, cx: &App) -> bool {
+        if !self.library_mutation_allowed(cx)
+            || self.covered
+            || self.shared.path.is_none()
+            || self.shared.pending_folder_archive.is_some()
+            || self.access_overview_active(cx)
+        {
+            return false;
+        }
+        let state = self.app.read(cx);
+        if !state.shown || state.mode.context != state::account_context::TeamsContext::Work {
+            return false;
+        }
+        if state.mode.demo {
+            return state.engine.is_none();
+        }
+        state.engine.as_ref().is_some_and(|engine| {
+            Arc::ptr_eq(engine.store(), &state.store)
+                && engine.remote().session().is_native()
+                && !engine.remote().session().is_revoked()
+        })
+    }
+
+    fn office_same_account(&self, identity: &OfficeCreateIdentity, cx: &App) -> bool {
+        let state = self.app.read(cx);
+        let same_engine = if identity.demo {
+            identity.engine.is_none() && state.engine.is_none()
+        } else {
+            identity
+                .engine
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .zip(state.engine.as_ref())
+                .is_some_and(|(previous, current)| Arc::ptr_eq(&previous, current))
+        };
+        state.shown
+            && state.org_visibility_epoch() == identity.org_epoch
+            && state.mode.context == state::account_context::TeamsContext::Work
+            && state.mode.demo == identity.demo
+            && same_engine
+            && identity
+                .store
+                .upgrade()
+                .is_some_and(|store| Arc::ptr_eq(&store, &state.store))
+    }
+
+    fn office_identity_current(&self, identity: &OfficeCreateIdentity, cx: &App) -> bool {
+        self.office_same_account(identity, cx)
+            && !self.app.read(cx).mode.read_only
+            && !self.covered
+            && self.current_library_generation(identity.generation)
+            && self.channel_id().as_deref() == Some(identity.conversation.as_str())
+            && self
+                .shared
+                .path
+                .as_ref()
+                .is_some_and(|path| path.current() == &identity.folder)
+            && matches!(&self.shared.listing, Listing::Ready(_))
+            && !self.access_overview_active(cx)
+    }
+
+    fn open_office_create(
+        &mut self,
+        kind: BlankOfficeKind,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.current_library_generation(generation) || !self.office_create_available(cx) {
+            return;
+        }
+        let Some(conversation) = self.channel_id() else {
+            return;
+        };
+        let Some(folder) = self.shared.path.as_ref().map(|path| path.current().clone()) else {
+            return;
+        };
+        // Invalidate stale menu/submit commands before opening a fresh prompt.
+        self.shared.invalidate_library_generation();
+        let generation = self.shared.generation;
+        let (identity, native) = {
+            let state = self.app.read(cx);
+            let native = if state.mode.demo {
+                None
+            } else {
+                state.engine.as_ref().and_then(|engine| {
+                    engine
+                        .small_library_create_context(&conversation, &folder)
+                        .ok()
+                        .flatten()
+                })
+            };
+            (
+                OfficeCreateIdentity {
+                    conversation,
+                    folder,
+                    generation,
+                    org_epoch: state.org_visibility_epoch(),
+                    demo: state.mode.demo,
+                    engine: state.engine.as_ref().map(Arc::downgrade),
+                    store: Arc::downgrade(&state.store),
+                },
+                native,
+            )
+        };
+        if !identity.demo && native.is_none() {
+            self.show_notice(&tr("shared_tab.office_create_failed"), cx);
+            return;
+        }
+        self.shared.clear_edit();
+        let input = localized_input(|| tr("shared_tab.name"), window, cx);
+        self.office_create_subscription =
+            Some(cx.subscribe_in(&input, window, Self::on_office_create_event));
+        self.office_create_input = Some(input.clone());
+        self.shared.office_prompt = Some(OfficeCreatePrompt {
+            identity,
+            kind,
+            native,
+        });
+        input.update(cx, |input, cx| {
+            input.set_value(String::new(), window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn on_office_create_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .office_create_input
+            .as_ref()
+            .is_some_and(|active| active.entity_id() == input.entity_id())
+            && matches!(event, InputEvent::PressEnter { .. })
+        {
+            self.start_office_create(self.shared.generation, cx);
+        }
+    }
+
+    fn start_office_create(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let Some(prompt) = self.shared.office_prompt.as_ref() else {
+            return;
+        };
+        if generation != prompt.identity.generation {
+            return;
+        }
+        if !self.office_identity_current(&prompt.identity, cx)
+            || self.shared.office_pending.is_some()
+            || self.shared.mutation_running.is_some()
+            || self.shared.uploads_running != 0
+            || self.shared.creations_running != 0
+            || self.shared.pending_folder_archive.is_some()
+            || prompt
+                .native
+                .as_ref()
+                .is_some_and(|context| !context.is_current())
+        {
+            self.shared.office_prompt = None;
+            self.show_notice(&tr("shared_tab.item_changed"), cx);
+            cx.notify();
+            return;
+        }
+        let Some(input) = self.office_create_input.as_ref() else {
+            return;
+        };
+        let Some(name) =
+            small_library_office_name(input.read(cx).value().as_ref(), prompt.kind.extension())
+        else {
+            self.show_notice(&tr("shared_tab.office_invalid_name"), cx);
+            return;
+        };
+        let Listing::Ready(entries) = &self.shared.listing else {
+            return;
+        };
+        let folded = name.to_lowercase();
+        if entries
+            .iter()
+            .any(|entry| entry.name.to_lowercase() == folded)
+        {
+            self.show_notice(&tr("shared_tab.office_create_conflict"), cx);
+            return;
+        }
+        let Ok(bytes) = blank_office_document(prompt.kind) else {
+            self.show_notice(&tr("shared_tab.office_create_failed"), cx);
+            return;
+        };
+        let prompt = self
+            .shared
+            .office_prompt
+            .take()
+            .expect("validated office prompt");
+        if prompt.identity.demo {
+            self.demo_library
+                .add_file(&prompt.identity.folder.item_id, &name, bytes.len() as u64);
+            self.load_library(cx);
+            return;
+        }
+        let Some(native) = prompt.native else { return };
+        let identity = prompt.identity;
+        let flag = Arc::new(AtomicBool::new(false));
+        if !self.app.update(cx, |state, _| {
+            state.register_org_leave_cancellation(identity.org_epoch, &flag)
+        }) {
+            self.show_notice(&tr("shared_tab.item_changed"), cx);
+            return;
+        }
+        self.shared.office_pending = Some(PendingOfficeCreate {
+            flag: flag.clone(),
+            identity: identity.clone(),
+        });
+        let stopped = flag.clone();
+        let receiver = runtime::spawn(async move { native.create(&name, &bytes, &stopped).await });
+        cx.notify();
+        let watcher = flag.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(200))
+                    .await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        let Some(pending) = this.shared.office_pending.as_ref() else {
+                            return false;
+                        };
+                        if !Arc::ptr_eq(&pending.flag, &watcher) {
+                            return false;
+                        }
+                        if !this.office_identity_current(&pending.identity, cx) {
+                            watcher.store(true, Ordering::Release);
+                        }
+                        !watcher.load(Ordering::Acquire)
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = receiver
+                .await
+                .unwrap_or(Err(SmallLibraryCreateError::Unconfirmed));
+            this.update(cx, |this, cx| {
+                if !this
+                    .shared
+                    .office_pending
+                    .as_ref()
+                    .is_some_and(|pending| Arc::ptr_eq(&pending.flag, &flag))
+                {
+                    // A same-account navigation can discard the view owner after
+                    // a request was sent. Report uncertainty without touching the
+                    // newly selected folder or a different organization.
+                    if matches!(&result, Err(SmallLibraryCreateError::Unconfirmed))
+                        && this.office_same_account(&identity, cx)
+                    {
+                        this.show_notice(&tr("shared_tab.office_create_unconfirmed"), cx);
+                    }
+                    return;
+                }
+                let pending = this
+                    .shared
+                    .office_pending
+                    .take()
+                    .expect("owned office create");
+                let same_account = this.office_same_account(&pending.identity, cx);
+                let current = this.office_identity_current(&pending.identity, cx);
+                let refresh = matches!(&result, Ok(_) | Err(SmallLibraryCreateError::Unconfirmed));
+                if same_account {
+                    if let Err(error) = &result {
+                        let key = match error {
+                            SmallLibraryCreateError::Conflict => {
+                                Some("shared_tab.office_create_conflict")
+                            }
+                            SmallLibraryCreateError::Unconfirmed => {
+                                Some("shared_tab.office_create_unconfirmed")
+                            }
+                            SmallLibraryCreateError::Stopped => None,
+                            SmallLibraryCreateError::Changed => Some("shared_tab.item_changed"),
+                            _ => Some("shared_tab.office_create_failed"),
+                        };
+                        if let Some(key) = key {
+                            this.show_notice(&tr(key), cx);
+                        }
+                    }
+                }
+                if current && refresh {
+                    this.load_library(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn toggle_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.app.read(cx).mode.read_only || self.shared.mutation_running.is_some() {
+        if self.app.read(cx).mode.read_only
+            || self.shared.mutation_running.is_some()
+            || self.shared.office_prompt.is_some()
+            || self.shared.office_pending.is_some()
+        {
             return;
         }
         if self.shared.new_folder_open {
@@ -1881,8 +2269,11 @@ impl ConversationView {
     }
 
     pub(super) fn close_new_folder(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.shared.new_folder_open {
+        if !self.shared.new_folder_open && self.shared.office_prompt.is_none() {
             return false;
+        }
+        if self.shared.office_prompt.is_some() {
+            self.shared.generation += 1;
         }
         self.shared.clear_edit();
         cx.notify();
@@ -1891,6 +2282,8 @@ impl ConversationView {
 
     fn create_folder(&mut self, cx: &mut Context<Self>) {
         if !self.shared.new_folder_open
+            || self.shared.office_prompt.is_some()
+            || self.shared.office_pending.is_some()
             || self.app.read(cx).mode.read_only
             || self.pane != ChannelPane::Shared
             || self.shared.scope != SharedScope::Library
@@ -1965,6 +2358,8 @@ impl ConversationView {
             && self.shared.mutation_running.is_none()
             && self.shared.uploads_running == 0
             && self.shared.creations_running == 0
+            && self.shared.office_prompt.is_none()
+            && self.shared.office_pending.is_none()
             && matches!(&self.shared.listing, Listing::Ready(_))
     }
 
@@ -1988,6 +2383,24 @@ impl ConversationView {
     }
 
     pub(super) fn cancel_bulk_delete_if_session_changed(&mut self, cx: &App) {
+        if self.shared.office_prompt.as_ref().is_some_and(|prompt| {
+            !self.office_identity_current(&prompt.identity, cx)
+                || prompt
+                    .native
+                    .as_ref()
+                    .is_some_and(|context| !context.is_current())
+        }) {
+            self.shared.office_prompt = None;
+            self.shared.generation += 1;
+        }
+        if self
+            .shared
+            .office_pending
+            .as_ref()
+            .is_some_and(|pending| !self.office_identity_current(&pending.identity, cx))
+        {
+            self.shared.cancel_office_create();
+        }
         if self
             .shared
             .access_overview
@@ -2297,7 +2710,11 @@ impl ConversationView {
     }
 
     fn pick_upload(&mut self, cx: &mut Context<Self>) {
-        if self.shared.mutation_running.is_some() || self.app.read(cx).mode.read_only {
+        if self.shared.office_prompt.is_some()
+            || self.shared.office_pending.is_some()
+            || self.shared.mutation_running.is_some()
+            || self.app.read(cx).mode.read_only
+        {
             return;
         }
         let Some(target) = self.shared.path.as_ref().map(|path| path.current().clone()) else {
@@ -2338,7 +2755,10 @@ impl ConversationView {
             self.show_notice(&tr("shared_tab.access_upload_blocked"), cx);
             return;
         }
-        if self.shared.mutation_running.is_some() {
+        if self.shared.office_prompt.is_some()
+            || self.shared.office_pending.is_some()
+            || self.shared.mutation_running.is_some()
+        {
             self.app.update(cx, |state, cx| {
                 state.raise_notice(tr("shared_tab.change_running"), None, cx)
             });
@@ -3150,6 +3570,115 @@ mod tests {
                 assert!(cancel.load(Ordering::Acquire));
                 app.update(cx, |state, cx| state.set_shown(true, cx));
                 assert!(!view.folder_archive_context_matches(&pre_switch, cx));
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn library_office_demo_requires_current_explicit_create_and_never_replaces(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{
+            BlankOfficeKind, ChannelPane, ConversationView, Listing, SharedCommand, SharedScope,
+        };
+        use crate::app_state::{AppState, Mode, Selection};
+        use gpui_kit::{AppContext as _, WindowOptions};
+        use std::sync::Arc;
+        use store::Store;
+
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        crate::demo::seed(&store);
+        let (handle, view) = cx.update(|cx| {
+            let app = cx.new(|_| {
+                let mut state = AppState::new(
+                    store,
+                    Mode {
+                        demo: true,
+                        read_only: false,
+                        ..Default::default()
+                    },
+                );
+                state.sidebar.teams = state.store.sidebar().unwrap().teams;
+                state.selection = Some(Selection::Channel("demo-channel-1-1".into()));
+                state
+            });
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ConversationView::new(app, window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.select_pane(ChannelPane::Shared, cx);
+                view.run_shared(SharedCommand::Scope(SharedScope::Library), window, cx);
+                assert!(view.office_create_available(cx));
+                let count = |view: &ConversationView| match &view.shared.listing {
+                    Listing::Ready(entries) => entries.len(),
+                    _ => panic!("demo library not ready"),
+                };
+                let original = count(view);
+                for (kind, stem, full_name) in [
+                    (BlankOfficeKind::Word, "New Word", "New Word.docx"),
+                    (BlankOfficeKind::Excel, "New Excel", "New Excel.xlsx"),
+                    (BlankOfficeKind::PowerPoint, "New Slides", "New Slides.pptx"),
+                ] {
+                    let before = count(view);
+                    let stale = view.shared.generation;
+                    view.run_shared(SharedCommand::NewOffice(kind, stale), window, cx);
+                    assert!(view.shared.office_prompt.is_some());
+                    assert!(!view.library_mutation_allowed(cx));
+                    let current = view.shared.generation;
+                    assert_ne!(stale, current);
+                    let input = view.office_create_input.as_ref().unwrap().clone();
+                    input.update(cx, |input, cx| input.set_value(stem, window, cx));
+                    view.run_shared(SharedCommand::CreateOffice(stale), window, cx);
+                    assert_eq!(count(view), before);
+                    assert!(view.shared.office_prompt.is_some());
+                    view.run_shared(SharedCommand::CreateOffice(current), window, cx);
+                    assert!(view.shared.office_prompt.is_none());
+                    let Listing::Ready(entries) = &view.shared.listing else {
+                        panic!("ready")
+                    };
+                    let entry = entries
+                        .iter()
+                        .find(|entry| entry.name == full_name)
+                        .unwrap();
+                    assert!(entry.size > 0);
+                    assert_eq!(count(view), before + 1);
+                }
+                assert_eq!(count(view), original + 3);
+                let generation = view.shared.generation;
+                view.run_shared(
+                    SharedCommand::NewOffice(BlankOfficeKind::Word, generation),
+                    window,
+                    cx,
+                );
+                let input = view.office_create_input.as_ref().unwrap().clone();
+                input.update(cx, |input, cx| input.set_value("New Word", window, cx));
+                let generation = view.shared.generation;
+                view.run_shared(SharedCommand::CreateOffice(generation), window, cx);
+                assert!(view.shared.office_prompt.is_some());
+                assert_eq!(count(view), original + 3);
+                view.run_shared(SharedCommand::CancelOffice(generation), window, cx);
+                assert!(view.shared.office_prompt.is_none());
+                view.run_shared(SharedCommand::CreateOffice(generation), window, cx);
+                assert_eq!(count(view), original + 3);
+                let generation = view.shared.generation;
+                view.run_shared(
+                    SharedCommand::NewOffice(BlankOfficeKind::Word, generation),
+                    window,
+                    cx,
+                );
+                let generation = view.shared.generation;
+                view.run_shared(SharedCommand::Scope(SharedScope::Messages), window, cx);
+                view.run_shared(SharedCommand::CreateOffice(generation), window, cx);
+                assert!(view.shared.office_prompt.is_none());
+                view.run_shared(SharedCommand::Scope(SharedScope::Library), window, cx);
+                view.app.update(cx, |state, _| state.mode.read_only = true);
+                assert!(!view.office_create_available(cx));
+                assert_eq!(count(view), original + 3);
             });
         })
         .unwrap();

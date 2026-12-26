@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use app_base::blank_office::BlankOfficeKind;
 use chrono::{Local, Offset as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -77,6 +78,9 @@ pub enum SharedCommand {
     CancelBulkDelete(u64),
     Retry,
     ToggleNewFolder,
+    NewOffice(BlankOfficeKind, u64),
+    CreateOffice(u64),
+    CancelOffice(u64),
     Upload,
     OpenSharePoint,
     OpenItem(usize),
@@ -108,6 +112,9 @@ pub struct LibraryView<'a> {
     pub renaming: bool,
     pub writable: bool,
     pub can_write: bool,
+    pub office_create_available: bool,
+    pub office_prompt: Option<(&'a Entity<InputState>, BlankOfficeKind)>,
+    pub office_creating: bool,
     pub generation: u64,
     pub status: Option<&'a str>,
     pub download_states: Vec<Option<DownloadState>>,
@@ -998,6 +1005,7 @@ fn library_controls(view: &LibraryView, run: &SharedRun) -> Div {
 }
 
 pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
+    let generation = view.generation;
     let entries = match view.listing {
         Listing::Ready(entries) => entries.as_slice(),
         _ => &[],
@@ -1105,6 +1113,32 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                     run,
                 ))
             })
+            .when(view.office_create_available, |bar| {
+                let new_document = run.clone();
+                bar.child(
+                    Button::new("library-new-document")
+                        .ghost()
+                        .compact()
+                        .icon(IconName::Plus)
+                        .label(tr("shared_tab.office_new_document"))
+                        .tab_stop(true)
+                        .dropdown_menu(move |mut popup, _, _| {
+                            for (label, kind) in [
+                                ("Word (.docx)", BlankOfficeKind::Word),
+                                ("Excel (.xlsx)", BlankOfficeKind::Excel),
+                                ("PowerPoint (.pptx)", BlankOfficeKind::PowerPoint),
+                            ] {
+                                let run = new_document.clone();
+                                popup = popup.item(PopupMenuItem::new(label).on_click(
+                                    move |_, window, cx| {
+                                        run(SharedCommand::NewOffice(kind, generation), window, cx)
+                                    },
+                                ));
+                            }
+                            popup
+                        }),
+                )
+            })
             .when(view.can_write, |bar| {
                 bar.child(tool_button(
                     "library-upload",
@@ -1209,6 +1243,57 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
             view.new_folder
                 .map(|input| new_folder_row(input, view.renaming)),
         )
+        .children(view.office_prompt.map(|(input, kind)| {
+            let create = run.clone();
+            let cancel = run.clone();
+            h_flex()
+                .w_full()
+                .flex_none()
+                .px(px(SIDE_PADDING))
+                .pb(px(8.))
+                .gap(px(8.))
+                .items_center()
+                .child(div().w(px(NEW_FOLDER_WIDTH)).child(Input::new(input)))
+                .child(
+                    div()
+                        .text_size(theme::text_small())
+                        .child(format!(".{}", kind.extension())),
+                )
+                .child(
+                    Button::new("library-confirm-office")
+                        .label(tr("common.create"))
+                        .tab_stop(true)
+                        .on_click(move |_, window, cx| {
+                            create(SharedCommand::CreateOffice(generation), window, cx)
+                        }),
+                )
+                .child(
+                    Button::new("library-cancel-office")
+                        .label(tr("common.cancel"))
+                        .tab_stop(true)
+                        .on_click(move |_, window, cx| {
+                            cancel(SharedCommand::CancelOffice(generation), window, cx)
+                        }),
+                )
+        }))
+        .when(view.office_creating, |panel| {
+            let cancel = run.clone();
+            panel.child(
+                h_flex()
+                    .px(px(SIDE_PADDING))
+                    .gap(px(8.))
+                    .items_center()
+                    .child(tr("shared_tab.office_creating"))
+                    .child(
+                        Button::new("library-stop-office")
+                            .label(tr("common.stop"))
+                            .tab_stop(true)
+                            .on_click(move |_, window, cx| {
+                                cancel(SharedCommand::CancelOffice(generation), window, cx)
+                            }),
+                    ),
+            )
+        })
         .children(view.status.map(|status| {
             div()
                 .px(px(SIDE_PADDING))

@@ -2973,6 +2973,12 @@ share_bar:
   keep_visible: "Garder la barre visible"
   unpin: "Désépingler la barre"
 shared_tab:
+  office_new_document: "Nouveau document"
+  office_creating: "Création du document…"
+  office_invalid_name: "Saisissez un nom de document valide, sans l’extension."
+  office_create_conflict: "Ce nom existe déjà. Choisissez un autre nom."
+  office_create_unconfirmed: "La création du document n’a pas pu être confirmée. Vérifiez le dossier d’origine avant de réessayer."
+  office_create_failed: "Impossible de créer le document."
   access_overview: "Aperçu des accès (lecture seule)"
   access_upload_blocked: "Fermez l’aperçu des accès avant de charger des fichiers."
   access_disclaimer: "Affiche les autorisations de partage retournées à votre compte. Les résultats peuvent être incomplets, les autorisations héritées absentes et les liens expirés. Aucune modification possible ici."

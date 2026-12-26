@@ -2973,6 +2973,12 @@ share_bar:
   keep_visible: "Giữ thanh luôn hiển thị"
   unpin: "Bỏ ghim thanh"
 shared_tab:
+  office_new_document: "Tài liệu mới"
+  office_creating: "Đang tạo tài liệu…"
+  office_invalid_name: "Nhập tên tài liệu hợp lệ, không có phần mở rộng."
+  office_create_conflict: "Tên này đã tồn tại. Hãy chọn tên khác."
+  office_create_unconfirmed: "Không thể xác nhận việc tạo tài liệu. Hãy kiểm tra thư mục ban đầu trước khi thử lại."
+  office_create_failed: "Không thể tạo tài liệu."
   access_overview: "Tổng quan quyền truy cập (chỉ đọc)"
   access_upload_blocked: "Đóng phần tổng quan quyền truy cập trước khi tải tệp lên."
   access_disclaimer: "Hiển thị quyền chia sẻ được trả về cho tài khoản của bạn. Kết quả có thể không đầy đủ, thiếu quyền kế thừa và liên kết có thể hết hạn. Không thể thay đổi tại đây."

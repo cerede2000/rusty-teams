@@ -2973,6 +2973,12 @@ share_bar:
   keep_visible: "Zostaw pasek widoczny"
   unpin: "Odepnij pasek"
 shared_tab:
+  office_new_document: "Nowy dokument"
+  office_creating: "Tworzenie dokumentu…"
+  office_invalid_name: "Wpisz prawidłową nazwę dokumentu bez rozszerzenia."
+  office_create_conflict: "Ta nazwa już istnieje. Wybierz inną nazwę."
+  office_create_unconfirmed: "Nie udało się potwierdzić utworzenia dokumentu. Sprawdź pierwotny folder przed ponowną próbą."
+  office_create_failed: "Nie można utworzyć dokumentu."
   access_overview: "Przegląd dostępu (tylko do odczytu)"
   access_upload_blocked: "Zamknij przegląd dostępu przed przesłaniem plików."
   access_disclaimer: "Wyświetla uprawnienia udostępniania zwrócone dla konta. Wyniki mogą być niepełne, uprawnienia dziedziczone mogą nie być widoczne, a linki wygasłe. Nie można tu wprowadzać zmian."

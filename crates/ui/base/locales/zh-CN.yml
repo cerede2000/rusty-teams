@@ -2973,6 +2973,12 @@ share_bar:
   keep_visible: "保持控制栏可见"
   unpin: "取消固定控制栏"
 shared_tab:
+  office_new_document: "新建文档"
+  office_creating: "正在创建文档…"
+  office_invalid_name: "请输入有效的文档名称，不含扩展名。"
+  office_create_conflict: "此名称已存在，请选择其他名称。"
+  office_create_unconfirmed: "无法确认文档是否已创建。重试前请检查原始文件夹。"
+  office_create_failed: "无法创建文档。"
   access_overview: "访问权限概览（只读）"
   access_upload_blocked: "请关闭访问权限概览后再上传文件。"
   access_disclaimer: "显示返回给您帐户的共享权限。结果可能不完整、缺少继承权限，且链接可能已过期。无法在此处进行更改。"

@@ -2973,6 +2973,12 @@ share_bar:
   keep_visible: Çubuğu görünür tut
   unpin: Çubuğun sabitlemesini kaldır
 shared_tab:
+  office_new_document: "Yeni belge"
+  office_creating: "Belge oluşturuluyor…"
+  office_invalid_name: "Uzantısız, geçerli bir belge adı girin."
+  office_create_conflict: "Bu ad zaten var. Başka bir ad seçin."
+  office_create_unconfirmed: "Belgenin oluşturulduğu doğrulanamadı. Yeniden denemeden önce özgün klasörü kontrol edin."
+  office_create_failed: "Belge oluşturulamadı."
   access_overview: "Erişim özeti (salt okunur)"
   access_upload_blocked: "Dosya yüklemeden önce erişim özetini kapatın."
   access_disclaimer: "Hesabınıza döndürülen paylaşım izinlerini gösterir. Sonuçlar eksik olabilir, devralınan izinler görünmeyebilir ve bağlantıların süresi dolmuş olabilir. Burada değişiklik yapılamaz."

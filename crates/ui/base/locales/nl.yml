@@ -976,6 +976,12 @@ regional:
     tw: Taiwan
     us: Verenigde Staten
 shared_tab:
+  office_new_document: "Nieuw document"
+  office_creating: "Document maken…"
+  office_invalid_name: "Voer een geldige documentnaam zonder extensie in."
+  office_create_conflict: "Deze naam bestaat al. Kies een andere naam."
+  office_create_unconfirmed: "Het maken van het document kon niet worden bevestigd. Controleer de oorspronkelijke map voordat je het opnieuw probeert."
+  office_create_failed: "Het document kon niet worden gemaakt."
   access_overview: "Toegangsoverzicht (alleen-lezen)"
   access_upload_blocked: "Sluit het toegangsoverzicht voordat je bestanden uploadt."
   access_disclaimer: "Toont de deelmachtigingen die voor uw account zijn geretourneerd. Resultaten kunnen onvolledig zijn, overgenomen machtigingen kunnen ontbreken en links verlopen zijn. Wijzigen is hier niet mogelijk."

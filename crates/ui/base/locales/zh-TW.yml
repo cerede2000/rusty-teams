@@ -2973,6 +2973,12 @@ share_bar:
   keep_visible: "保持工具列顯示"
   unpin: "取消釘選工具列"
 shared_tab:
+  office_new_document: "新增文件"
+  office_creating: "正在建立文件…"
+  office_invalid_name: "請輸入有效的文件名稱，不含副檔名。"
+  office_create_conflict: "此名稱已存在，請選擇其他名稱。"
+  office_create_unconfirmed: "無法確認文件是否已建立。重試前請檢查原始資料夾。"
+  office_create_failed: "無法建立文件。"
   access_overview: "存取權概覽（唯讀）"
   access_upload_blocked: "請先關閉存取權概觀，再上傳檔案。"
   access_disclaimer: "顯示傳回給您帳戶的共用權限。結果可能不完整、缺少繼承權限，且連結可能已過期。無法在此處進行變更。"

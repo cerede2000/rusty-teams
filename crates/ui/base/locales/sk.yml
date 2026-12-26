@@ -2973,6 +2973,12 @@ share_bar:
   keep_visible: "Ponechať panel viditeľný"
   unpin: "Odopnúť panel"
 shared_tab:
+  office_new_document: "Nový dokument"
+  office_creating: "Vytvára sa dokument…"
+  office_invalid_name: "Zadajte platný názov dokumentu bez prípony."
+  office_create_conflict: "Tento názov už existuje. Vyberte iný názov."
+  office_create_unconfirmed: "Vytvorenie dokumentu sa nepodarilo potvrdiť. Pred ďalším pokusom skontrolujte pôvodný priečinok."
+  office_create_failed: "Dokument sa nepodarilo vytvoriť."
   access_overview: "Prehľad prístupu (iba na čítanie)"
   access_upload_blocked: "Pred nahrávaním súborov zatvorte prehľad prístupu."
   access_disclaimer: "Zobrazuje povolenia zdieľania vrátené pre váš účet. Výsledky môžu byť neúplné, zdedené povolenia môžu chýbať a platnosť odkazov mohla uplynúť. Tu nemožno vykonávať zmeny."

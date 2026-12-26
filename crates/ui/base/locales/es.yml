@@ -987,6 +987,12 @@ regional:
     tw: Taiwán
     us: Estados Unidos
 shared_tab:
+  office_new_document: "Nuevo documento"
+  office_creating: "Creando documento…"
+  office_invalid_name: "Introduce un nombre de documento válido sin la extensión."
+  office_create_conflict: "Este nombre ya existe. Elige otro nombre."
+  office_create_unconfirmed: "No se pudo confirmar la creación del documento. Comprueba la carpeta original antes de volver a intentarlo."
+  office_create_failed: "No se pudo crear el documento."
   access_overview: "Resumen de acceso (solo lectura)"
   access_upload_blocked: "Cierra la vista general de acceso antes de cargar archivos."
   access_disclaimer: "Muestra los permisos de uso compartido devueltos a su cuenta. Los resultados pueden ser incompletos, faltar permisos heredados y haber vínculos caducados. Aquí no se pueden hacer cambios."

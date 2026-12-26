@@ -2973,6 +2973,12 @@ share_bar:
   keep_visible: "Leiste sichtbar halten"
   unpin: "Leiste lösen"
 shared_tab:
+  office_new_document: "Neues Dokument"
+  office_creating: "Dokument wird erstellt…"
+  office_invalid_name: "Geben Sie einen gültigen Dokumentnamen ohne Dateiendung ein."
+  office_create_conflict: "Dieser Name existiert bereits. Wählen Sie einen anderen Namen."
+  office_create_unconfirmed: "Die Dokumenterstellung konnte nicht bestätigt werden. Prüfen Sie vor einem erneuten Versuch den ursprünglichen Ordner."
+  office_create_failed: "Das Dokument konnte nicht erstellt werden."
   access_overview: "Zugriffsübersicht (schreibgeschützt)"
   access_upload_blocked: "Schliesse die Zugriffsübersicht, bevor du Dateien hochlädst."
   access_disclaimer: "Zeigt die für Ihr Konto zurückgegebenen Freigabeberechtigungen. Ergebnisse können unvollständig sein, geerbte Berechtigungen fehlen und Links abgelaufen sein. Hier sind keine Änderungen möglich."

@@ -2642,6 +2642,12 @@ share_bar:
   keep_visible: "バーを常に表示"
   unpin: "バーのピン留めを外す"
 shared_tab:
+  office_new_document: "新しいドキュメント"
+  office_creating: "ドキュメントを作成しています…"
+  office_invalid_name: "拡張子を除いた有効なドキュメント名を入力してください。"
+  office_create_conflict: "この名前は既に存在します。別の名前を選んでください。"
+  office_create_unconfirmed: "ドキュメントの作成を確認できませんでした。再試行する前に元のフォルダーを確認してください。"
+  office_create_failed: "ドキュメントを作成できませんでした。"
   access_overview: "アクセス概要 (読み取り専用)"
   access_upload_blocked: "ファイルをアップロードする前にアクセスの概要を閉じてください。"
   access_disclaimer: "アカウントに返された共有アクセス許可を表示します。結果は不完全な場合があり、継承されたアクセス許可が表示されない場合やリンクが期限切れの場合があります。ここでは変更できません。"

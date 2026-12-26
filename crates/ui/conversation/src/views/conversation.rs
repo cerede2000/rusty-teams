@@ -444,6 +444,8 @@ pub struct ConversationView {
     shared: SharedState,
     demo_library: DemoLibrary,
     new_folder_input: Option<Entity<InputState>>,
+    office_create_input: Option<Entity<InputState>>,
+    office_create_subscription: Option<Subscription>,
     agent_layouts: HashMap<String, (usize, bool)>,
     agent_runs: Rc<RefCell<HashMap<String, AgentRun>>>,
     reaction_proposals: Rc<RefCell<HashMap<String, ReactionProposal>>>,
@@ -1183,6 +1185,8 @@ impl ConversationView {
             shared: SharedState::default(),
             demo_library: DemoLibrary::default(),
             new_folder_input: None,
+            office_create_input: None,
+            office_create_subscription: None,
             agent_layouts: HashMap::new(),
             agent_runs: Rc::new(RefCell::new(HashMap::new())),
             reaction_proposals: Rc::new(RefCell::new(HashMap::new())),
@@ -2069,7 +2073,7 @@ impl ConversationView {
             .unwrap_or_default();
         let (heading, detail) = drop_overlay_text(title, target, self.drag_file_count.max(1));
         let composer = self.composer.clone();
-        let access_overview_active = self.access_overview_active(cx);
+        let library_edit_active = self.access_overview_active(cx) || self.office_create_active();
         div()
             .id("drop-overlay")
             .absolute()
@@ -2079,7 +2083,7 @@ impl ConversationView {
             .opacity(0.)
             .bg(theme::drop_background())
             .drag_over::<ExternalPaths>(move |style, _, _, cx| {
-                if access_overview_active || composer.read(cx).is_editing() {
+                if library_edit_active || composer.read(cx).is_editing() {
                     style
                 } else {
                     style.opacity(1.)
