@@ -6,6 +6,7 @@ use std::{collections::HashSet, fmt, sync::atomic::AtomicBool, time::Duration};
 use serde_json::Value;
 use tokio::time::Instant;
 
+use crate::strict_permissions::decode;
 use crate::{AccessOverviewError, GRAPH, Session, strict_content, strict_permissions};
 
 const SELECT: &str =
@@ -102,22 +103,6 @@ pub struct ArchiveMetadataReply {
 
 type Result<T> = std::result::Result<T, AccessOverviewError>;
 
-fn decode(raw: &str) -> Option<String> {
-    let bytes = raw.as_bytes();
-    if bytes.iter().enumerate().any(|(i, b)| {
-        *b == b'%'
-            && !bytes
-                .get(i + 1..i + 3)
-                .is_some_and(|x| x.iter().all(u8::is_ascii_hexdigit))
-    }) {
-        return None;
-    }
-    percent_encoding::percent_decode_str(raw)
-        .decode_utf8()
-        .ok()
-        .map(|s| s.into_owned())
-}
-
 fn opaque_skip_token(raw: &str) -> bool {
     if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_graphic()) {
         return false;
@@ -147,6 +132,9 @@ fn same_collection(drive: &str, folder: &str, link: &str) -> bool {
         || link.contains(['#', '\\'])
         || !strict_content::path_id(drive)
         || !strict_content::path_id(folder)
+        || url::Url::parse(link)
+            .ok()
+            .is_none_or(|parsed| parsed.as_str() != link)
     {
         return false;
     }
@@ -180,7 +168,13 @@ fn same_collection(drive: &str, folder: &str, link: &str) -> bool {
                     .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
                     .and_then(|s| s.parse::<usize>().ok())
                     .is_some_and(|v| (1..=MAX_PAGE).contains(&v)) => {}
-            "$select" if decode(value).is_some_and(|s| s == SELECT) => {}
+            "$select"
+                if decode(value).is_some_and(|s| {
+                    let expected: HashSet<_> = SELECT.split(',').collect();
+                    let fields: Vec<_> = s.split(',').collect();
+                    fields.len() == expected.len()
+                        && fields.iter().copied().collect::<HashSet<_>>() == expected
+                }) => {}
             _ => return false,
         }
     }
@@ -453,6 +447,14 @@ mod tests {
         };
         assert_eq!(next.url((1, 2)).unwrap(), url);
         assert!(next.url((1, 3)).is_err());
+        let reversed = SELECT.split(',').rev().collect::<Vec<_>>().join(",");
+        let reordered = format!("{url}&$select={reversed}");
+        assert!(same_collection("b!drive", "parent", &reordered));
+        assert!(!same_collection(
+            "b!drive",
+            "parent",
+            &format!("{url}&$select={SELECT},id")
+        ));
         let foreign = ArchiveMetadataRequest::Children {
             drive: "b!drive",
             folder: "other",
@@ -462,6 +464,7 @@ mod tests {
         for link in [
             format!("{GRAPH}/v1.0/drives/b!drive/items/other/children?$skiptoken=x"),
             format!("{GRAPH}/v1.0/drives/b!drive/items/parent/children?$skiptoken=%00"),
+            format!("{GRAPH}/v1.0/drives/b!drive/items/parent/children?$skiptoken=x'quote"),
             format!(
                 "{GRAPH}/v1.0/drives/b!drive/items/parent/children?$skiptoken=x&$expand=permissions"
             ),
