@@ -46,6 +46,31 @@ const LIBRARY_KEY: &str = "library";
 const NEW_FOLDER_PLACEHOLDER: &str = "conversation.shared.folder_name";
 const ITEM_SCAN_LIMIT: usize = 5000;
 
+#[derive(Clone)]
+struct LibraryUploadContext {
+    conversation: String,
+    folder: DriveFolder,
+    generation: u64,
+    org_epoch: usize,
+    demo: bool,
+    account: Option<String>,
+    store: Weak<store::Store>,
+    engine: Option<Weak<Engine>>,
+    session_key: Option<(u64, u64)>,
+}
+
+struct LibraryUploadCancellation(Arc<AtomicBool>);
+impl Drop for LibraryUploadCancellation {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+enum ExplicitUploadError {
+    Conflict,
+    Failed(String),
+}
+
 struct BulkDeleteCancellation {
     flag: Arc<AtomicBool>,
     engine: Weak<Engine>,
@@ -117,6 +142,7 @@ pub(super) struct SharedState {
     pending_folder_archive: Option<PendingFolderArchive>,
     bulk_delete_progress: Option<(usize, usize)>,
     uploads_running: usize,
+    upload_batch: Option<LibraryUploadCancellation>,
     creations_running: usize,
     pub(super) items: Vec<SharedItem>,
     message_generation: u64,
@@ -142,6 +168,7 @@ impl Default for SharedState {
             pending_folder_archive: None,
             bulk_delete_progress: None,
             uploads_running: 0,
+            upload_batch: None,
             creations_running: 0,
             items: Vec::new(),
             message_generation: 0,
@@ -153,7 +180,18 @@ impl Default for SharedState {
 impl SharedState {
     fn invalidate_library_generation(&mut self) {
         self.pending_folder_archive = None;
+        self.cancel_library_upload();
         self.generation += 1;
+    }
+
+    fn cancel_library_upload(&mut self) {
+        if self.upload_batch.take().is_some() {
+            self.uploads_running = 0;
+        }
+    }
+
+    fn owns_library_upload(&self, flag: &Arc<AtomicBool>) -> bool {
+        self.upload_batch.as_ref().is_some_and(|batch| Arc::ptr_eq(&batch.0, flag))
     }
 
     fn owns_folder_archive(&self, flag: &Arc<AtomicBool>) -> bool {
@@ -488,6 +526,7 @@ impl ConversationView {
     pub(super) fn reset_channel_tabs(&mut self, cx: &mut Context<Self>) {
         self.pane = ChannelPane::Posts;
         self.tab_links.clear();
+        self.shared.cancel_library_upload();
         self.shared = SharedState {
             generation: self.shared.generation + 1,
             message_generation: self.shared.message_generation + 1,
@@ -2064,269 +2103,247 @@ impl ConversationView {
         }
     }
 
-    fn pick_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shared.mutation_running.is_some() || self.app.read(cx).mode.read_only {
-            return;
+    fn library_upload_context(&self, cx: &App) -> Option<LibraryUploadContext> {
+        if self.covered || !self.library_mutation_allowed(cx) || self.shared.pending_folder_archive.is_some() {
+            return None;
         }
-        let Some(target) = self.shared.path.as_ref().map(|path| path.current().clone()) else {
-            return;
+        let state = self.app.read(cx);
+        let conversation = self.channel_id()?;
+        if !state.shown || state.mode.context != state::account_context::TeamsContext::Work
+            || !matches!(&state.selection, Some(Selection::Channel(id)) if id == &conversation)
+        {
+            return None;
+        }
+        let (engine, session_key) = if state.mode.demo {
+            (None, None)
+        } else {
+            let engine = state.engine.as_ref()?;
+            if !Arc::ptr_eq(engine.store(), &state.store) || engine.remote().session().is_revoked() {
+                return None;
+            }
+            (Some(Arc::downgrade(engine)), Some(engine.remote().session().cache_key()))
         };
+        Some(LibraryUploadContext {
+            conversation, folder: self.shared.path.as_ref()?.current().clone(),
+            generation: self.shared.generation, org_epoch: state.org_visibility_epoch(),
+            demo: state.mode.demo, account: state.account.name().map(str::to_owned),
+            store: Arc::downgrade(&state.store), engine, session_key,
+        })
+    }
+
+    fn library_upload_context_current(&self, original: &LibraryUploadContext, cx: &App) -> bool {
+        let state = self.app.read(cx);
+        !self.covered && state.shown && !state.mode.read_only
+            && state.mode.context == state::account_context::TeamsContext::Work
+            && state.mode.demo == original.demo
+            && state.account.name() == original.account.as_deref()
+            && original.store.upgrade().is_some_and(|store| Arc::ptr_eq(&store, &state.store))
+            && state.org_visibility_epoch() == original.org_epoch
+            && self.shared_active() && self.shared.scope == SharedScope::Library
+            && self.channel_id().as_deref() == Some(original.conversation.as_str())
+            && matches!(&state.selection, Some(Selection::Channel(id)) if id == &original.conversation)
+            && self.shared.generation == original.generation
+            && self.shared.path.as_ref().is_some_and(|path| path.current() == &original.folder)
+            && matches!(&self.shared.listing, Listing::Ready(_))
+            && self.shared.mutation_running.is_none() && self.shared.creations_running == 0
+            && self.shared.pending_folder_archive.is_none()
+            && if original.demo { state.engine.is_none() } else {
+                original.engine.as_ref().and_then(Weak::upgrade).zip(state.engine.as_ref())
+                    .is_some_and(|(old, current)| Arc::ptr_eq(&old, current)
+                        && Arc::ptr_eq(current.store(), &state.store)
+                        && Some(current.remote().session().cache_key()) == original.session_key
+                        && !current.remote().session().is_revoked())
+            }
+    }
+
+    fn explicit_upload_current(&self, original: &LibraryUploadContext, flag: &Arc<AtomicBool>, cx: &App) -> bool {
+        self.shared.owns_library_upload(flag) && !flag.load(Ordering::Acquire)
+            && self.library_upload_context_current(original, cx)
+    }
+
+    fn pick_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(original) = self.library_upload_context(cx) else { return; };
         let window_handle = window.window_handle();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: None,
+            files: true, directories: false, multiple: true, prompt: None,
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 this.update(cx, |this, cx| {
-                    let still_current = this
-                        .shared
-                        .path
-                        .as_ref()
-                        .is_some_and(|path| path.current() == &target);
-                    if still_current {
-                        this.upload_paths(paths, window_handle, cx);
+                    if this.library_upload_context_current(&original, cx) {
+                        this.start_explicit_library_upload(paths, original, window_handle, cx);
                     } else {
-                        this.app.update(cx, |state, cx| {
-                            state.raise_notice(tr("shared_tab.item_changed"), None, cx)
-                        });
+                        this.app.update(cx, |state, cx| state.raise_notice(tr("shared_tab.item_changed"), None, cx));
                     }
-                })
-                .ok();
+                }).ok();
             }
-        })
-        .detach();
+        }).detach();
     }
 
     pub(super) fn upload_paths(
-        &mut self,
-        paths: Vec<PathBuf>,
-        window_handle: AnyWindowHandle,
-        cx: &mut Context<Self>,
+        &mut self, paths: Vec<PathBuf>, window_handle: AnyWindowHandle, cx: &mut Context<Self>,
     ) {
-        if self.shared.mutation_running.is_some() {
-            self.app.update(cx, |state, cx| {
-                state.raise_notice(tr("shared_tab.change_running"), None, cx)
-            });
-            return;
-        }
-        if self.app.read(cx).mode.read_only {
-            self.app.update(cx, |state, cx| {
-                state.raise_notice(
-                    tr("conversation.notice.read_only_nothing_changed"),
-                    None,
-                    cx,
-                )
-            });
-            return;
-        }
-        if self.pane != ChannelPane::Shared || self.shared.scope != SharedScope::Library {
-            return;
-        }
-        let Some(folder) = self.shared.path.as_ref().map(|path| path.current().clone()) else {
-            return;
-        };
-        let state = self.app.read(cx);
-        let (demo, engine) = (state.mode.demo, state.engine.clone());
-        // The new explicit-conflict workflow is a prototype available only with
-        // synthetic demo data. The real library upload path stays unchanged.
-        if demo {
-            self.demo_upload_paths(paths, folder, window_handle, cx);
-            return;
-        }
-        for path in paths {
-            self.shared.uploads_running += 1;
-            let (folder, engine) = (folder.clone(), engine.clone());
-            cx.spawn(async move |this, cx| {
-                let name = display_name(&path);
-                let loaded = cx
-                    .background_executor()
-                    .spawn(async move { read_attachment(&path) })
-                    .await;
-                let outcome = match loaded {
-                    Err(reason) => Err(reason),
-                    Ok(file) => match engine {
-                        None => Err(crate::i18n::tr("conversation.notice.not_connected")),
-                        Some(engine) => {
-                            let (target, file_name) = (folder.clone(), name.clone());
-                            let receiver = runtime::spawn(async move {
-                                engine
-                                    .upload_to_library(&target, &file_name, &file.bytes, |_| {})
-                                    .await
-                            });
-                            match receiver.await {
-                                Ok(Ok(_)) => Ok(()),
-                                Ok(Err(error)) => Err(short_error(&error)),
-                                Err(error) => Err(short_error(&error)),
-                            }
-                        }
-                    },
-                };
-                this.update(cx, |this, cx| {
-                    this.shared.uploads_running = this.shared.uploads_running.saturating_sub(1);
-                    let failure = tr_with("conversation.shared.not_uploaded", &[("name", &name)]);
-                    if this.shared.uploads_running == 0 || outcome.is_err() {
-                        this.finish_change(&folder, outcome, &failure, cx);
-                    } else {
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-            .detach();
-        }
-        cx.notify();
+        let Some(original) = self.library_upload_context(cx) else { return; };
+        self.start_explicit_library_upload(paths, original, window_handle, cx);
     }
 
-    fn demo_upload_target_is_current(
-        &self,
-        conversation: &str,
-        folder: &DriveFolder,
-        cx: &App,
-    ) -> bool {
-        let state = self.app.read(cx);
-        state.mode.demo
-            && !state.mode.read_only
-            && self.shared_active()
-            && self.shared.scope == SharedScope::Library
-            && self.channel_id().is_some()
-            && self.conversation_id().as_deref() == Some(conversation)
-            && self
-                .shared
-                .path
-                .as_ref()
-                .is_some_and(|path| path.current() == folder)
-            && self.shared.mutation_running.is_none()
-            && self.shared.creations_running == 0
-    }
-
-    fn demo_upload_paths(
-        &mut self,
-        paths: Vec<PathBuf>,
-        folder: DriveFolder,
-        window_handle: AnyWindowHandle,
-        cx: &mut Context<Self>,
+    fn start_explicit_library_upload(
+        &mut self, paths: Vec<PathBuf>, original: LibraryUploadContext,
+        window_handle: AnyWindowHandle, cx: &mut Context<Self>,
     ) {
-        let Some(conversation) = self.conversation_id() else {
-            return;
-        };
-        if self.shared.uploads_running != 0
-            || paths.is_empty()
-            || !self.demo_upload_target_is_current(&conversation, &folder, cx)
+        if paths.is_empty() || self.shared.uploads_running != 0
+            || !self.library_upload_context_current(&original, cx)
         {
             return;
         }
+        let engine = original.engine.as_ref().and_then(Weak::upgrade);
+        let flag = Arc::new(AtomicBool::new(false));
+        if !self.app.update(cx, |state, _| state.register_org_leave_cancellation(original.org_epoch, &flag)) {
+            return;
+        }
         self.shared.uploads_running = paths.len();
+        self.shared.upload_batch = Some(LibraryUploadCancellation(flag.clone()));
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let mut remaining = paths.len();
-            for path in paths {
-                if !this
-                    .update(cx, |this, cx| {
-                        this.demo_upload_target_is_current(&conversation, &folder, cx)
-                    })
-                    .unwrap_or(false)
-                {
+            let mut changed = false;
+            let mut failure = None;
+            'files: for path in paths {
+                if !this.update(cx, |this, cx| this.explicit_upload_current(&original, &flag, cx)).unwrap_or(false) {
                     break;
                 }
                 let name = display_name(&path);
-                let loaded = cx
-                    .background_executor()
-                    .spawn(async move { read_attachment(&path) })
-                    .await;
-                let outcome = match loaded {
-                    Err(reason) => Some(Err(reason)),
-                    Ok(file) => {
-                        let size = file.bytes.len() as u64;
-                        drop(file); // Demo only models metadata, not contents.
-                        let conflict = this
-                            .update(cx, |this, cx| {
-                                if !this.demo_upload_target_is_current(&conversation, &folder, cx) {
-                                    return None;
-                                }
-                                this.demo_library
-                                    .upload_name_taken(&folder.item_id, &name)
-                                    .map(|taken| (taken, this.shared.generation))
-                            })
-                            .ok()
-                            .flatten();
-                        let Some((conflict, generation)) = conflict else {
-                            break;
-                        };
-                        let copy = if conflict {
-                            // Serialize conflicts: a single modal resolves before the next
-                            // file starts. Cancel/escape/window close never chooses a copy.
-                            let (tx, rx) = tokio::sync::oneshot::channel();
-                            if cx
-                                .update_window(window_handle, |_, window, cx| {
-                                    confirm_demo_upload_copy(&name, tx, window, cx);
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                            match rx.await {
-                                Ok(true) => Some(true),
-                                Ok(false) => None,
-                                Err(_) => break,
-                            }
-                        } else {
-                            Some(false)
-                        };
-                        if let Some(copy) = copy {
-                            this.update(cx, |this, cx| {
-                                if !this.demo_upload_target_is_current(&conversation, &folder, cx)
-                                    || (copy && this.shared.generation != generation)
-                                {
-                                    return None;
-                                }
-                                Some(
-                                    this.demo_library
-                                        .upload_file_explicit(&folder.item_id, &name, size, copy)
-                                        .map(|_| ())
-                                        .ok_or_else(|| tr("shared_tab.name_conflict")),
-                                )
-                            })
-                            .ok()
-                            .flatten()
-                        } else {
-                            // Cancel only the conflicted file, and do not mutate demo data.
-                            Some(Ok(()))
-                        }
+                let loaded = cx.background_executor().spawn(async move { read_attachment(&path) }).await;
+                if !this.update(cx, |this, cx| this.explicit_upload_current(&original, &flag, cx)).unwrap_or(false) {
+                    break;
+                }
+                let file = match loaded {
+                    Ok(file) => file,
+                    Err(error) => { failure = Some((name.clone(), error)); break; }
+                };
+                let taken = if original.demo {
+                    match this.update(cx, |this, _| this.demo_library.upload_name_taken(&original.folder.item_id, &name)).ok().flatten() {
+                        Some(taken) => taken,
+                        None => break,
+                    }
+                } else {
+                    let Some(engine) = engine.clone() else { break; };
+                    let folder = original.folder.clone();
+                    let file_name = name.clone();
+                    let epoch = original.session_key;
+                    let cancelled = flag.clone();
+                    let result = runtime::spawn(async move {
+                        if cancelled.load(Ordering::Acquire) || Some(engine.remote().session().cache_key()) != epoch
+                            || engine.remote().session().is_revoked() { return None; }
+                        Some(engine.library_name_taken(&folder, &file_name).await)
+                    }).await;
+                    match result {
+                        Ok(Some(Ok(taken))) => taken,
+                        Ok(Some(Err(error))) => { failure = Some((name.clone(), short_error(&error))); break; }
+                        Err(error) => { failure = Some((name.clone(), short_error(&error))); break; }
+                        Ok(None) => break,
                     }
                 };
-                let Some(outcome) = outcome else {
-                    break;
-                };
-                remaining -= 1;
-                if this
-                    .update(cx, |this, cx| {
-                        this.shared.uploads_running = this.shared.uploads_running.saturating_sub(1);
-                        if this.demo_upload_target_is_current(&conversation, &folder, cx) {
-                            let failure =
-                                tr_with("conversation.shared.not_uploaded", &[("name", &name)]);
-                            this.finish_change(&folder, outcome, &failure, cx);
-                        } else {
-                            cx.notify();
+                let mut copy = taken;
+                loop {
+                    if !this.update(cx, |this, cx| this.explicit_upload_current(&original, &flag, cx)).unwrap_or(false) {
+                        break 'files;
+                    }
+                    if copy {
+                        let (tx, mut rx) = tokio::sync::oneshot::channel();
+                        if cx.update_window(window_handle, |_, window, cx| {
+                            confirm_upload_copy(&name, original.demo, tx, window, cx);
+                        }).is_err() { break 'files; }
+                        let consent = loop {
+                            let received = tokio::select! {
+                                result = &mut rx => Some(result),
+                                _ = cx.background_executor().timer(std::time::Duration::from_millis(200)) => None,
+                            };
+                            if let Some(result) = received { break result.ok(); }
+                            if !this.update(cx, |this, cx| this.explicit_upload_current(&original, &flag, cx)).unwrap_or(false) {
+                                break None;
+                            }
+                        };
+                        match consent {
+                            Some(true) => {},
+                            Some(false) => break,
+                            None => break 'files,
                         }
-                    })
-                    .is_err()
-                {
-                    return;
+                    }
+                    if !this.update(cx, |this, cx| this.explicit_upload_current(&original, &flag, cx)).unwrap_or(false) {
+                        break 'files;
+                    }
+                    let outcome = if original.demo {
+                        let size = file.bytes.len() as u64;
+                        let result = this.update(cx, |this, cx| {
+                            if !this.explicit_upload_current(&original, &flag, cx) { return None; }
+                            Some(this.demo_library.upload_file_explicit(&original.folder.item_id, &name, size, copy))
+                        }).ok().flatten();
+                        match result {
+                            Some(Some(_)) => Ok(()),
+                            Some(None) => Err(ExplicitUploadError::Conflict),
+                            None => break 'files,
+                        }
+                    } else {
+                        let Some(engine) = engine.clone() else { break 'files; };
+                        let folder = original.folder.clone();
+                        let name = name.clone();
+                        let bytes = file.bytes.clone();
+                        let epoch = original.session_key;
+                        let cancelled = flag.clone();
+                        let choice = if copy { graph::LibraryUploadChoice::UploadCopy } else { graph::LibraryUploadChoice::Create };
+                        let result = runtime::spawn(async move {
+                            if cancelled.load(Ordering::Acquire) || Some(engine.remote().session().cache_key()) != epoch
+                                || engine.remote().session().is_revoked() { return None; }
+                            Some(engine.upload_library_file(&folder, &name, choice, &bytes, |_| {}).await)
+                        }).await;
+                        match result {
+                            Ok(Some(Ok(_))) => Ok(()),
+                            Ok(Some(Err(teams_core::Error::Graph(graph::Error::LibraryNameConflict)))) => Err(ExplicitUploadError::Conflict),
+                            Ok(Some(Err(error))) => Err(ExplicitUploadError::Failed(short_error(&error))),
+                            Err(error) => Err(ExplicitUploadError::Failed(short_error(&error))),
+                            Ok(None) => break 'files,
+                        }
+                    };
+                    match outcome {
+                        Ok(()) => { changed = true; break; }
+                        Err(ExplicitUploadError::Conflict) if !copy => {
+                            // A new name appeared since observation. Ask, never
+                            // silently create a numbered copy or replay Create.
+                            copy = true;
+                        }
+                        Err(ExplicitUploadError::Conflict) => {
+                            failure = Some((name.clone(), tr("shared_tab.name_conflict")));
+                            break 'files;
+                        }
+                        Err(ExplicitUploadError::Failed(error)) => {
+                            // In particular an unconfirmed response stops the
+                            // batch; check the original folder, never replay.
+                            failure = Some((name.clone(), error));
+                            break 'files;
+                        }
+                    }
                 }
+                if this.update(cx, |this, cx| {
+                    if this.shared.owns_library_upload(&flag) {
+                        this.shared.uploads_running = this.shared.uploads_running.saturating_sub(1);
+                        cx.notify();
+                    }
+                }).is_err() { return; }
             }
-            if remaining > 0 {
-                this.update(cx, |this, cx| {
-                    this.shared.uploads_running =
-                        this.shared.uploads_running.saturating_sub(remaining);
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
+            this.update(cx, |this, cx| {
+                if !this.shared.owns_library_upload(&flag) { return; }
+                let current = this.explicit_upload_current(&original, &flag, cx);
+                this.shared.cancel_library_upload();
+                if current {
+                    if let Some((name, reason)) = failure {
+                        let label = tr_with("conversation.shared.not_uploaded", &[("name", &name)]);
+                        this.finish_change(&original.folder, Err(reason), &label, cx);
+                    } else if changed {
+                        this.load_library(cx);
+                    } else { cx.notify(); }
+                } else { cx.notify(); }
+            }).ok();
+        }).detach();
     }
 }
 
@@ -2338,14 +2355,15 @@ fn split_extension(entry: &DriveEntry) -> (&str, &str) {
     }
 }
 
-fn confirm_demo_upload_copy(
+fn confirm_upload_copy(
     name: &str,
+    demo: bool,
     sender: tokio::sync::oneshot::Sender<bool>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let title = tr_with("shared_tab.upload_conflict_title", &[("name", name)]);
-    let body = tr("shared_tab.upload_conflict_demo_body");
+    let body = tr(if demo { "shared_tab.upload_conflict_demo_body" } else { "shared_tab.name_conflict" });
     let outcome = Rc::new(RefCell::new(Some(sender)));
     window.open_alert_dialog(cx, move |alert, _, _| {
         let copy = outcome.clone();
