@@ -35,19 +35,30 @@ pub(crate) struct FileMutationAdmission {
 
 impl FileMutationAdmission {
     pub(crate) fn try_ordinary(&self) -> Result<OrdinaryFileLease, FileAdmissionError> {
-        let mut state = self.state.lock().map_err(|_| FileAdmissionError::Unavailable)?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| FileAdmissionError::Unavailable)?;
         if state.failed {
             return Err(FileAdmissionError::Unavailable);
         }
         if state.import.is_some() {
             return Err(FileAdmissionError::Busy);
         }
-        state.ordinary = state.ordinary.checked_add(1).ok_or(FileAdmissionError::Unavailable)?;
-        Ok(OrdinaryFileLease { admission: self.clone() })
+        state.ordinary = state
+            .ordinary
+            .checked_add(1)
+            .ok_or(FileAdmissionError::Unavailable)?;
+        Ok(OrdinaryFileLease {
+            admission: self.clone(),
+        })
     }
 
     pub(crate) fn try_import(&self) -> Result<FolderImportLease, FileAdmissionError> {
-        let mut state = self.state.lock().map_err(|_| FileAdmissionError::Unavailable)?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| FileAdmissionError::Unavailable)?;
         if state.failed {
             return Err(FileAdmissionError::Unavailable);
         }
@@ -114,15 +125,16 @@ impl FolderImportLease {
     }
 
     pub(crate) fn is_current(&self, admission: &FileMutationAdmission) -> bool {
-        if !Arc::ptr_eq(&self.admission.state, &admission.state)
-            || self.cancelled.is_cancelled()
-        {
+        if !Arc::ptr_eq(&self.admission.state, &admission.state) || self.cancelled.is_cancelled() {
             return false;
         }
         self.admission.state.lock().ok().is_some_and(|state| {
             !state.failed
                 && state.ordinary == 0
-                && state.import.as_ref().is_some_and(|identity| Arc::ptr_eq(identity, &self.identity))
+                && state
+                    .import
+                    .as_ref()
+                    .is_some_and(|identity| Arc::ptr_eq(identity, &self.identity))
                 && !self.cancelled.is_cancelled()
         })
     }
@@ -132,7 +144,11 @@ impl Drop for FolderImportLease {
     fn drop(&mut self) {
         self.cancelled.cancel();
         if let Ok(mut state) = self.admission.state.lock() {
-            if state.import.as_ref().is_some_and(|identity| Arc::ptr_eq(identity, &self.identity)) {
+            if state
+                .import
+                .as_ref()
+                .is_some_and(|identity| Arc::ptr_eq(identity, &self.identity))
+            {
                 state.import = None;
             } else {
                 // Do not accidentally release a different operation.
@@ -159,8 +175,14 @@ mod tests {
         drop(second);
         let import = gate.try_import().unwrap();
         assert!(import.is_current(&other_view));
-        assert!(matches!(other_view.try_ordinary(), Err(FileAdmissionError::Busy)));
-        assert!(matches!(other_view.try_import(), Err(FileAdmissionError::Busy)));
+        assert!(matches!(
+            other_view.try_ordinary(),
+            Err(FileAdmissionError::Busy)
+        ));
+        assert!(matches!(
+            other_view.try_import(),
+            Err(FileAdmissionError::Busy)
+        ));
         drop(import);
         assert!(gate.try_ordinary().is_ok());
     }
@@ -209,11 +231,21 @@ mod tests {
     fn file_mutation_admission_poisoned_state_fails_closed() {
         let gate = FileMutationAdmission::default();
         let other = gate.clone();
-        assert!(thread::spawn(move || {
-            let _guard = other.state.lock().unwrap();
-            panic!("synthetic poison");
-        }).join().is_err());
-        assert!(matches!(gate.try_ordinary(), Err(FileAdmissionError::Unavailable)));
-        assert!(matches!(gate.try_import(), Err(FileAdmissionError::Unavailable)));
+        assert!(
+            thread::spawn(move || {
+                let _guard = other.state.lock().unwrap();
+                panic!("synthetic poison");
+            })
+            .join()
+            .is_err()
+        );
+        assert!(matches!(
+            gate.try_ordinary(),
+            Err(FileAdmissionError::Unavailable)
+        ));
+        assert!(matches!(
+            gate.try_import(),
+            Err(FileAdmissionError::Unavailable)
+        ));
     }
 }
