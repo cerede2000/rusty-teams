@@ -24,11 +24,27 @@ impl SyncEngine<graph::Graph> {
     /// Only the explicit channel-library workflow uses its original epoch
     /// and cancellation guard; legacy attachment upload remains untouched.
     pub async fn upload_library_file_guarded(
-        &self, folder: &DriveFolder, file_name: &str, choice: graph::LibraryUploadChoice,
-        bytes: &[u8], progress: impl Fn(u8) + Send + Sync,
-        expected_key: (u64, u64), cancelled: &AtomicBool,
+        &self,
+        folder: &DriveFolder,
+        file_name: &str,
+        choice: graph::LibraryUploadChoice,
+        bytes: &[u8],
+        progress: impl Fn(u8) + Send + Sync,
+        expected_key: (u64, u64),
+        cancelled: &AtomicBool,
     ) -> Result<UploadedFile> {
-        Ok(self.remote.upload_library_file_guarded(folder, file_name, choice, bytes, &progress, expected_key, cancelled).await?)
+        Ok(self
+            .remote
+            .upload_library_file_guarded(
+                folder,
+                file_name,
+                choice,
+                bytes,
+                &progress,
+                expected_key,
+                cancelled,
+            )
+            .await?)
     }
 }
 
