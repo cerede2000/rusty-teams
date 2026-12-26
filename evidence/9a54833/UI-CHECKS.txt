@@ -1,0 +1,1 @@
+Authentic isolated demo library: New document menu, selected Word/Excel/PowerPoint, entered names beside the fixed extension, clicked Create, verified all three new synthetic rows. No Graph, SharePoint tenant, or Office Online editor/save test. Exact package generation and conflict-safe transport separately tested.
