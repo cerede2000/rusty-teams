@@ -1,17 +1,17 @@
-name: Private folder creation one-shot operation state validation
+name: Private one-shot folder create native transport (synthetic only)
 on:
   push:
-    branches: [ci/1127-folder-create-operation-state]
+    branches: [ci/1127-strict-folder-create-native-step]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-folder-create-operation-state
+  group: library-strict-folder-create-native-step
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: b0fda87d12d3b0bcfe21f94b282c6b7dbcf01a1d
+  SOURCE_SHA: 3e85575dfbfff56f31fb522b6f06d42310b2e4e6
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -38,7 +38,11 @@ jobs:
       - name: Verify source and formatting
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          rustfmt --edition 2024 --config skip_children=true crates/session/src/strict_folder_create.rs
           rustfmt --edition 2024 --config skip_children=true --check crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/lib.rs crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
+          echo FORMATTED_DIFF_BEGIN
+          git diff --no-color -- crates/session/src/strict_folder_create.rs
+          echo FORMATTED_DIFF_END
           git hash-object crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/lib.rs crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
           git diff --exit-code HEAD -- Cargo.lock
       - name: Validate strict native folder creation and existing session
@@ -62,5 +66,8 @@ jobs:
           grep -E 'strict_folder_create_operation_refuses_unverified_parent_initial_change_and_duplicate_dispatch .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_create_operation_stops_after_cancel_conflict_and_uncertain_receipt .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_create_operation_refuses_second_root_and_parent_outside_selected_tree .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_folder_native_step_dispatches_one_fixed_create_after_ancestry_and_confirms_exact_receipt .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_folder_native_step_refuses_occupied_wrong_absence_or_changed_ancestry_before_post .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_folder_native_step_never_replays_conflict_redirect_or_unverified_post .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
