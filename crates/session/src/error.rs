@@ -25,6 +25,10 @@ pub enum Error {
     Cdp(String),
     #[error("tab connection lost during a write ({0}); check whether it was sent before retrying")]
     WriteInterrupted(String),
+    #[error("another file import is active; wait until it finishes")]
+    FileMutationBusy,
+    #[error("file mutation admission is unavailable")]
+    FileMutationUnavailable,
 }
 
 impl Error {
