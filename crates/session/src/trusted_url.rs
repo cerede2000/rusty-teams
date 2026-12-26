@@ -121,11 +121,18 @@ pub fn library_upload_session_url(raw: &str) -> Option<String> {
         HostRule::Domain("1drv.com"),
         HostRule::Domain("onedrive.com"),
     ];
-    if raw.len() > 16 * 1024 || raw.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+    if raw.len() > 16 * 1024
+        || raw
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
         return None;
     }
     let url = trusted_https_url(raw, &HOSTS)?;
-    let authority = raw.strip_prefix("https://")?.split(['/', '?', '#']).next()?;
+    let authority = raw
+        .strip_prefix("https://")?
+        .split(['/', '?', '#'])
+        .next()?;
     if !authority.eq_ignore_ascii_case(url.host_str()?) || url.fragment().is_some() {
         return None;
     }
