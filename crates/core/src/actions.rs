@@ -447,6 +447,9 @@ impl<R: Remote> SyncEngine<R> {
         bytes: &[u8],
         progress: impl Fn(u8) + Send + Sync,
     ) -> Result<FileReference> {
+        // Keep one logical reservation over upload -> sharing, even when
+        // nested Graph methods release their individual ordinary leases.
+        let _ordinary_workflow = self.begin_ordinary_file_workflow()?;
         let uploaded = self
             .upload_attachment_file(conversation_id, file_name, bytes, progress)
             .await?;
@@ -466,6 +469,9 @@ impl<R: Remote> SyncEngine<R> {
         bytes: &[u8],
         progress: impl Fn(u8) + Send + Sync,
     ) -> Result<UploadedFile> {
+        // The entire upload, including a malformed-reference discard,
+        // stays admitted across the gap after the Graph upload returns.
+        let _ordinary_workflow = self.begin_ordinary_file_workflow()?;
         let destination = match self.resolve(conversation_id).await? {
             Conversation::Chat => UploadDestination::ChatFiles,
             Conversation::Channel { team_id } => {
@@ -493,6 +499,7 @@ impl<R: Remote> SyncEngine<R> {
         if !matches!(self.resolve(conversation_id).await?, Conversation::Chat) {
             return Ok(None);
         }
+        let _ordinary_workflow = self.begin_ordinary_file_workflow()?;
         let other_members = self.other_member_ids(conversation_id).await?;
         let recipients = if uploaded.home_drive {
             let emails = self.member_emails(conversation_id, &other_members).await?;
