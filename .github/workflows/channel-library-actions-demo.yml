@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 64583c1b9325b1dab2159fe74bdc57c6c7c96da3
+  SOURCE_SHA: 9a548338bd65e05d414e7c79d90809f7caf052e3
 jobs:
   demo:
     name: Linux original channel small Office create validation
@@ -99,8 +99,9 @@ jobs:
       - name: Validate actual demo document creation and existing access UI
         run: |
           set -o pipefail
-          cargo test --locked --lib -p app-conversation library_office_demo_requires 2>&1 | tee "$RUNNER_TEMP/office-ui.log"
+          cargo test --locked --lib -p app-conversation library_office_ 2>&1 | tee "$RUNNER_TEMP/office-ui.log"
           grep -E 'library_office_demo_requires_current_explicit_create_and_never_replaces .*ok' "$RUNNER_TEMP/office-ui.log"
+          grep -E 'library_office_cache_refresh_after_session_epoch_change_is_not_an_old_notice .*ok' "$RUNNER_TEMP/office-ui.log"
           cargo test --locked --lib -p app-conversation access_overview
           cargo test --locked --lib -p app-base blank_office_packages_have_only_internal_macro_free_parts
           cargo test --locked --lib -p app-base locale_files_share_placeholders_and_complete_languages_stay_complete
