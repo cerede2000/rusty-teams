@@ -3001,6 +3001,8 @@ shared_tab:
   selected_archive_choosing: "اختر مجلد الوجهة…"
   selected_archive_observed: "%{count} عناصر محددة · %{files} ملفات تم العثور عليها · %{size}"
   selected_archive_limits: "يتم تضمين العناصر المرئية لحسابك فقط. قد تتغير المكتبة أثناء التنزيل. لن يُحفظ شيء قبل التأكيد ولن يُحفظ ملف ZIP غير مكتمل."
+  selected_archive_upload_blocked: "أكمل إعداد ملف ZIP أو ألغِه قبل تحميل الملفات."
+  selected_archive_select_all_files: "تحديد كل الملفات"
   folder_archive_destination: "اختر مجلدًا لملف ZIP (%{count} ملفات، %{size})"
   folder_archive_busy: "يتم بالفعل إعداد أرشيف مجلد أو تنزيله."
   folder_archive_unsupported: "تنزيل المجلدات غير متاح في هذه المؤسسة. افتح المجلد في SharePoint لتنزيله."

@@ -3001,6 +3001,8 @@ shared_tab:
   selected_archive_choosing: "請選擇目的地資料夾…"
   selected_archive_observed: "已選 %{count} 個項目 · 已找到 %{files} 個檔案 · %{size}"
   selected_archive_limits: "僅包含您的帳戶可見的項目。下載期間文件庫可能變更。確認前不會儲存，也不會儲存不完整的 ZIP 檔案。"
+  selected_archive_upload_blocked: "請先完成或取消 ZIP 準備，再上傳檔案。"
+  selected_archive_select_all_files: "選取所有檔案"
   folder_archive_destination: "選擇 ZIP 儲存資料夾（%{count} 個檔案，%{size}）"
   folder_archive_busy: "正在準備或下載另一個資料夾封存檔。"
   folder_archive_unsupported: "此組織不支援資料夾下載。請在 SharePoint 中開啟資料夾並下載。"

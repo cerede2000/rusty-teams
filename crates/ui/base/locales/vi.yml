@@ -3001,6 +3001,8 @@ shared_tab:
   selected_archive_choosing: "Chọn thư mục đích…"
   selected_archive_observed: "%{count} mục đã chọn · %{files} tệp tìm thấy · %{size}"
   selected_archive_limits: "Chỉ bao gồm các mục mà tài khoản của bạn nhìn thấy. Thư viện có thể thay đổi khi tải xuống. Không lưu gì trước khi xác nhận và không lưu ZIP chưa hoàn chỉnh."
+  selected_archive_upload_blocked: "Hoàn tất hoặc hủy việc chuẩn bị ZIP trước khi tải tệp lên."
+  selected_archive_select_all_files: "Chọn tất cả tệp"
   folder_archive_destination: "Chọn thư mục cho ZIP (%{count} tệp, %{size})"
   folder_archive_busy: "Một tệp nén thư mục đang được chuẩn bị hoặc tải xuống."
   folder_archive_unsupported: "Tổ chức này không hỗ trợ tải xuống thư mục. Mở thư mục trong SharePoint để tải xuống tại đó."

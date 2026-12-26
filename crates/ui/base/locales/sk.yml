@@ -3001,6 +3001,8 @@ shared_tab:
   selected_archive_choosing: "Vyberte cieľový priečinok…"
   selected_archive_observed: "Vybraté položky: %{count} · nájdené súbory: %{files} · %{size}"
   selected_archive_limits: "Zahrnú sa len položky viditeľné pre váš účet. Knižnica sa môže počas sťahovania zmeniť. Pred potvrdením sa nič neuloží a neúplný ZIP sa neuloží."
+  selected_archive_upload_blocked: "Pred nahrávaním súborov dokončite alebo zrušte prípravu ZIP."
+  selected_archive_select_all_files: "Vybrať všetky súbory"
   folder_archive_destination: "Vyberte priečinok pre ZIP (%{count} súborov, %{size})"
   folder_archive_busy: "Archív priečinka sa už pripravuje alebo sťahuje."
   folder_archive_unsupported: "Sťahovanie priečinkov nie je v tejto organizácii dostupné. Otvorte priečinok v SharePointe a stiahnite ho tam."

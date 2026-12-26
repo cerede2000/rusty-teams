@@ -3001,6 +3001,8 @@ shared_tab:
   selected_archive_choosing: "Виберіть папку призначення…"
   selected_archive_observed: "Вибрано елементів: %{count} · знайдено файлів: %{files} · %{size}"
   selected_archive_limits: "Включено лише елементи, видимі вашому обліковому запису. Бібліотека може змінитися під час завантаження. До підтвердження нічого не зберігається; неповний ZIP не буде збережено."
+  selected_archive_upload_blocked: "Завершіть або скасуйте підготовку ZIP перед передаванням файлів."
+  selected_archive_select_all_files: "Вибрати всі файли"
   folder_archive_destination: "Виберіть папку для ZIP (%{count} файлів, %{size})"
   folder_archive_busy: "Архів папки вже готується або завантажується."
   folder_archive_unsupported: "Завантаження папок недоступне в цій організації. Відкрийте папку в SharePoint, щоб завантажити її."

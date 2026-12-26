@@ -498,7 +498,11 @@ impl SharedState {
         self.selected.clear();
     }
 
-    fn selected_archive_entries(&self, generation: u64) -> Option<Vec<(usize, DriveEntry)>> {
+    fn selected_archive_entries(
+        &self,
+        generation: u64,
+        demo: bool,
+    ) -> Option<Vec<(usize, DriveEntry)>> {
         if !(2..=MAX_SELECTED_ARCHIVE_ROOTS).contains(&self.selected.len()) {
             return None;
         }
@@ -514,7 +518,28 @@ impl SharedState {
             {
                 return None;
             }
-            roots.push((index, entry.clone()));
+            // The real plan only needs identity/facet/eTag/size. Do not retain
+            // preauthenticated URLs, browser links or author data while a
+            // read-only scan or picker is outstanding.
+            let snapshot = if demo {
+                entry.clone()
+            } else {
+                DriveEntry {
+                    drive_id: entry.drive_id.clone(),
+                    id: entry.id.clone(),
+                    name: entry.name.clone(),
+                    size: entry.size,
+                    child_count: entry.child_count,
+                    parent_item_id: entry.parent_item_id.clone(),
+                    e_tag: entry.e_tag.clone(),
+                    web_url: String::new(),
+                    download_url: None,
+                    modified_at: None,
+                    modified_by: None,
+                    folder_color: None,
+                }
+            };
+            roots.push((index, snapshot));
         }
         roots
             .iter()
@@ -970,7 +995,7 @@ impl ConversationView {
                         can_download_selected_archive: self.selected_archive_available(cx)
                             && self
                                 .shared
-                                .selected_archive_entries(self.shared.generation)
+                                .selected_archive_entries(self.shared.generation, state.mode.demo)
                                 .is_some(),
 
                         query: &self.shared.query,
@@ -1530,7 +1555,7 @@ impl ConversationView {
                 .is_some_and(|path| path.current() == &context.folder)
             && self
                 .shared
-                .selected_archive_entries(context.generation)
+                .selected_archive_entries(context.generation, context.demo)
                 .as_ref()
                 == Some(&context.entries)
             && match (&context.engine, &context.session, &state.engine) {
@@ -1555,6 +1580,13 @@ impl ConversationView {
             .is_some_and(|panel| self.selected_archive_context_matches(&panel.context, cx))
     }
 
+    pub(super) fn selected_archive_blocks_upload(&self) -> bool {
+        self.shared
+            .pending_folder_archive
+            .as_ref()
+            .is_some_and(|pending| pending.selected.is_some())
+    }
+
     fn archive_context_matches(&self, context: &ArchiveRequestContext, cx: &App) -> bool {
         match context {
             ArchiveRequestContext::Folder(context) => {
@@ -1574,7 +1606,8 @@ impl ConversationView {
             self.show_notice(&tr("shared_tab.folder_archive_busy"), cx);
             return;
         }
-        let Some(entries) = self.shared.selected_archive_entries(generation) else {
+        let demo = self.app.read(cx).mode.demo;
+        let Some(entries) = self.shared.selected_archive_entries(generation, demo) else {
             self.show_notice(&tr("shared_tab.selected_archive_unavailable"), cx);
             return;
         };
@@ -2904,13 +2937,11 @@ impl ConversationView {
     pub(super) fn upload_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         // A drop or a previously opened file picker can bypass the row
         // command dispatcher. Never start a new upload behind this panel.
-        if self.access_overview_active(cx)
-            || self
-                .shared
-                .pending_folder_archive
-                .as_ref()
-                .is_some_and(|pending| pending.selected.is_some())
-        {
+        if self.selected_archive_blocks_upload() {
+            self.show_notice(&tr("shared_tab.selected_archive_upload_blocked"), cx);
+            return;
+        }
+        if self.access_overview_active(cx) {
             self.show_notice(&tr("shared_tab.access_upload_blocked"), cx);
             return;
         }
@@ -3690,7 +3721,11 @@ mod tests {
                     cx,
                 );
                 assert_eq!(view.shared.selected.len(), 1);
-                assert!(view.shared.selected_archive_entries(generation).is_none());
+                assert!(
+                    view.shared
+                        .selected_archive_entries(generation, true)
+                        .is_none()
+                );
                 view.run_shared(SharedCommand::SelectAllFiles(true, generation), window, cx);
                 assert!(view.shared.selected.contains(&folder));
                 assert_eq!(view.shared.selected.len(), 7);
@@ -3712,6 +3747,13 @@ mod tests {
                     window,
                     cx,
                 );
+                let stripped = view
+                    .shared
+                    .selected_archive_entries(generation, false)
+                    .unwrap();
+                assert!(stripped.iter().all(|(_, entry)| entry.web_url.is_empty()
+                    && entry.download_url.is_none()
+                    && entry.modified_by.is_none()));
                 view.run_shared(
                     SharedCommand::DownloadSelectedArchive(generation),
                     window,

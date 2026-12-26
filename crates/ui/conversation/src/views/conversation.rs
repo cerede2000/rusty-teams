@@ -2070,7 +2070,7 @@ impl ConversationView {
         let (heading, detail) = drop_overlay_text(title, target, self.drag_file_count.max(1));
         let composer = self.composer.clone();
         let access_overview_active =
-            self.access_overview_active(cx) || self.selected_archive_panel_active(cx);
+            self.access_overview_active(cx) || self.selected_archive_blocks_upload();
         div()
             .id("drop-overlay")
             .absolute()

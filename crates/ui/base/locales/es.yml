@@ -1017,6 +1017,8 @@ shared_tab:
   selected_archive_choosing: "Elige la carpeta de destino…"
   selected_archive_observed: "%{count} elementos seleccionados · %{files} archivos encontrados · %{size}"
   selected_archive_limits: "Solo se incluyen elementos visibles para tu cuenta. La biblioteca puede cambiar durante la descarga. No se guarda nada antes de confirmar ni se guarda un ZIP incompleto."
+  selected_archive_upload_blocked: "Termina o cancela la preparación del ZIP antes de subir archivos."
+  selected_archive_select_all_files: "Seleccionar todos los archivos"
   folder_archive_destination: "Elegir carpeta para el ZIP (%{count} archivos, %{size})"
   folder_archive_busy: "Ya se está preparando o descargando un archivo de carpeta."
   folder_archive_unsupported: "La descarga de carpetas no está disponible en esta organización. Abra la carpeta en SharePoint para descargarla."

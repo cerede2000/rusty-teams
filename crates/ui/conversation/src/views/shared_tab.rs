@@ -301,6 +301,7 @@ fn sort_title(field: LibrarySortField, sort: LibrarySort, run: &SharedRun) -> im
 fn column_header(
     files: usize,
     selected: usize,
+    files_only_label: bool,
     generation: u64,
     sort: LibrarySort,
     run: &SharedRun,
@@ -319,7 +320,11 @@ fn column_header(
         .text_color(theme::text_faint())
         .child(
             Checkbox::new("library-select-all")
-                .accessibility_label(tr("app_menu.select_all"))
+                .accessibility_label(if files_only_label {
+                    tr("shared_tab.selected_archive_select_all_files")
+                } else {
+                    tr("app_menu.select_all")
+                })
                 .checked(files > 0 && selected == files)
                 .disabled(files == 0)
                 .on_change(move |checked, window, cx| {
@@ -1361,6 +1366,7 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
         .child(column_header(
             files,
             selected_files,
+            view.selected_archive_available,
             view.generation,
             view.sort,
             run,
@@ -1718,6 +1724,7 @@ mod tests {
         entry: DriveEntry,
         commands: Rc<RefCell<Vec<SharedCommand>>>,
         folder_archive: bool,
+        selectable_folder: bool,
     }
 
     impl Render for RowHarness {
@@ -1732,7 +1739,7 @@ mod tests {
                 42,
                 Some(42),
                 self.folder_archive,
-                false,
+                self.selectable_folder,
                 false,
                 &run,
             ))
@@ -1763,6 +1770,7 @@ mod tests {
                 .unwrap(),
                 commands,
                 folder_archive,
+                selectable_folder: false,
             }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -1777,6 +1785,135 @@ mod tests {
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
         assert_eq!(&*commands.borrow(), &[expected]);
+    }
+
+    fn selected_folder_checkbox(cx: &mut TestAppContext, keyboard: bool) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx)=cx.add_window_view({
+            let commands=commands.clone();
+            move |_,_| RowHarness {
+                entry:serde_json::from_value(serde_json::json!({
+                    "id":"nonempty-folder","name":"Folder","folder":{"childCount":3},
+                    "parentReference":{"driveId":"demo-drive","id":"demo-parent"},"eTag":"demo-version"
+                })).unwrap(),
+                commands, folder_archive:true, selectable_folder:true,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        if keyboard {
+            cx.update(|window, cx| {
+                window.focus_next(cx);
+                assert!(window.focused(cx).is_some());
+                window.draw(cx).clear(cx);
+            });
+            let keystroke = gpui_kit::Keystroke::parse("space").unwrap();
+            cx.simulate_event(gpui_kit::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+        } else {
+            cx.simulate_click(
+                gpui_kit::point(px(SIDE_PADDING + 8.), px(ROW_HEIGHT / 2.)),
+                gpui_kit::Modifiers::default(),
+            );
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            &*commands.borrow(),
+            &[SharedCommand::SelectFile(0, true, 42)]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn selected_archive_folder_checkbox_pointer_does_not_open_row(cx: &mut TestAppContext) {
+        selected_folder_checkbox(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn selected_archive_folder_checkbox_keyboard_does_not_open_row(cx: &mut TestAppContext) {
+        selected_folder_checkbox(cx, true);
+    }
+
+    struct SelectedArchivePanelHarness {
+        commands: Rc<RefCell<Vec<SharedCommand>>>,
+        ready: bool,
+    }
+
+    impl Render for SelectedArchivePanelHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let commands = self.commands.clone();
+            let run: SharedRun = Rc::new(move |command, _, _| commands.borrow_mut().push(command));
+            let view = if self.ready {
+                super::SelectedArchiveView::Ready {
+                    files: 3,
+                    bytes: 1024,
+                }
+            } else {
+                super::SelectedArchiveView::Preparing
+            };
+            div()
+                .size_full()
+                .tab_group()
+                .child(super::render_selected_archive(
+                    17,
+                    true,
+                    &["Folder", "File"],
+                    view,
+                    &run,
+                ))
+        }
+    }
+
+    fn selected_archive_panel_keyboard(
+        cx: &mut TestAppContext,
+        ready: bool,
+        expected: SharedCommand,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let commands = commands.clone();
+            move |_, _| SelectedArchivePanelHarness { commands, ready }
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+            if ready {
+                window.focus_next(cx);
+            }
+            assert!(window.focused(cx).is_some());
+            window.draw(cx).clear(cx);
+        });
+        let keystroke = gpui_kit::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui_kit::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+        cx.run_until_parked();
+        assert_eq!(&*commands.borrow(), &[expected]);
+    }
+
+    #[gpui_kit::test]
+    fn selected_archive_preparing_panel_cancel_is_keyboard_reachable(cx: &mut TestAppContext) {
+        selected_archive_panel_keyboard(cx, false, SharedCommand::CancelSelectedArchive(17));
+    }
+
+    #[gpui_kit::test]
+    fn selected_archive_ready_panel_explicit_confirm_is_keyboard_reachable(
+        cx: &mut TestAppContext,
+    ) {
+        selected_archive_panel_keyboard(cx, true, SharedCommand::ConfirmSelectedArchive(17));
     }
 
     #[gpui_kit::test]
