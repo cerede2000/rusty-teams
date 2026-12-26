@@ -20,6 +20,10 @@ pub enum Error {
     /// or nobody in the chat could be invited.
     #[error("sharing denied: {0}")]
     SharingDenied(String),
+    #[error("library upload result not confirmed; refresh the folder before retrying")]
+    LibraryUploadUnconfirmed,
+    #[error("the library file name already exists or changed; choose again")]
+    LibraryNameConflict,
     #[error("the library item changed or cannot be modified safely; refresh the folder")]
     LibraryItemChanged,
     #[error("the library change could not be confirmed; refresh the folder before retrying")]
