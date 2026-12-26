@@ -119,7 +119,7 @@ impl Composer {
     /// local Store. Never infer ownership from an arbitrary Outgoing value.
     pub(super) fn remember_stored_attachment_owners(&mut self, cx: &App) {
         let state = self.app.read(cx);
-        if state.mode.demo {
+        if state.mode.demo || state.mode.context != state::account_context::TeamsContext::Work {
             return;
         }
         let owner = state.engine.as_ref()
@@ -776,7 +776,7 @@ impl Composer {
             return;
         };
         let state = self.app.read(cx);
-        if state.mode.read_only || !state.shown {
+        if state.mode.read_only || !state.shown || (!state.mode.demo && state.mode.context != state::account_context::TeamsContext::Work) {
             self.tray.finish_upload(job.id, refused_file_job(&job));
             return;
         }
@@ -991,6 +991,56 @@ impl Composer {
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+    struct NoAttachmentNetwork;
+    impl session::Transport for NoAttachmentNetwork {
+        fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn open(&self, _: session::App, _: bool) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
+            panic!("attachment owner proof must not open a tab")
+        }
+        fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> {
+            panic!("attachment owner proof must not wake a tab")
+        }
+        fn diagnose(&self, _: &'static [session::App]) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+            panic!("attachment owner proof must not diagnose a tab")
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_attachment_cleanup_uses_verified_original_owner_not_foreign_store() {
+        let session = session::Session::with_transport(
+            Arc::new(NoAttachmentNetwork), session::SessionConfig::default(),
+        ).await.unwrap();
+        let original_store = Arc::new(store::Store::open_in_memory().unwrap());
+        let foreign_store = Arc::new(store::Store::open_in_memory().unwrap());
+        let owner = Arc::new(crate::backend::Engine::new(
+            graph::Graph::new(session.clone()), original_store.clone(),
+        ));
+        let foreign = Arc::new(crate::backend::Engine::new(
+            graph::Graph::new(session.clone()), foreign_store.clone(),
+        ));
+        let mut state = AppState::new(original_store.clone(), state::app_state::Mode::default());
+        let proof = AttachmentOwnerProof {
+            drive_id: "drive".into(), item_id: "item".into(), e_tag: "v1".into(), home_drive: false,
+            account: state.account.name().map(str::to_owned),
+            store: Arc::downgrade(&original_store), engine: Some(Arc::downgrade(&owner)),
+        };
+        state.engine = Some(owner.clone());
+        assert!(Arc::ptr_eq(&proof.resolve(&state).unwrap(), &owner));
+        state.store = foreign_store;
+        state.engine = Some(foreign.clone());
+        assert!(Arc::ptr_eq(&proof.resolve(&state).unwrap(), &owner));
+        drop(owner);
+        assert!(proof.resolve(&state).is_none());
+        let reconnect = Arc::new(crate::backend::Engine::new(graph::Graph::new(session), original_store.clone()));
+        state.store = original_store;
+        state.engine = Some(reconnect.clone());
+        assert!(Arc::ptr_eq(&proof.resolve(&state).unwrap(), &reconnect));
+        state.account = store::account::Account::named("other-owner").unwrap();
+        assert!(proof.resolve(&state).is_none());
+    }
+
     #[test]
     fn refusing_a_share_job_keeps_the_existing_uploaded_identity() {
         let uploaded = UploadedFile {
