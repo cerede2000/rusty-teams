@@ -2433,7 +2433,10 @@ fn posts_label_of(kind: ChannelKind) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use crate::sidebar_model::ChannelKind;
+    use crate::views::shared_tab::SharedCommand;
 
     use super::{DriveEntry, Listing, SharedState, sorted_entries};
     use crate::demo_library::DemoLibrary;
