@@ -1,0 +1,55 @@
+name: Folder ZIP verified SharePoint compatibility
+on:
+  push:
+    branches: [ci/1127-folder-download-preauth]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: library-folder-download-preauth
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.100.1
+  SOURCE_SHA: a3f5c2f5fd30288b1f770647ea4643798bba20c7
+jobs:
+  demo:
+    name: Linux verified folder download compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CC: clang-21
+      CXX: clang++-21
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang-21
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: library-actions-demo
+          cache-on-failure: true
+      - name: Verify source and format
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git diff --exit-code HEAD -- Cargo.lock
+          rustfmt --edition 2024 --config skip_children=true --check crates/session/src/strict_content.rs crates/session/src/trusted_url.rs crates/session/src/session.rs crates/session/src/lib.rs crates/graph/src/library/folder_manifest.rs
+      - name: Validate full libraries and strict compatibility transport
+        run: |
+          set -o pipefail
+          cargo test --locked --lib -p graph -p teams-core -p session 2>&1 | tee "$RUNNER_TEMP/verified-content.log"
+          grep -E 'strict_content_fresh_metadata_requires_exact_ordinary_file .*ok' "$RUNNER_TEMP/verified-content.log"
+          grep -E 'strict_content_302_uses_only_fresh_metadata_and_anonymous_body .*ok' "$RUNNER_TEMP/verified-content.log"
+          grep -E 'strict_content_direct_success_never_resolves_metadata .*ok' "$RUNNER_TEMP/verified-content.log"
+          grep -E 'strict_content_changed_metadata_never_downloads_and_anonymous_redirect_refused .*ok' "$RUNNER_TEMP/verified-content.log"
+          grep -E 'library_download_requires_same_literal_sharepoint_origin .*ok' "$RUNNER_TEMP/verified-content.log"
+          grep -E 'folder_download_aggregate_budget_rejects_expensive_manifest .*ok' "$RUNNER_TEMP/verified-content.log"
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Verify Microsoft host registry
+        run: cargo test --locked -p chatsvc --test internal_endpoints
