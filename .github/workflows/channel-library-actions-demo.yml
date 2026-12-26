@@ -1,17 +1,17 @@
-name: Access overview initial token isolation validation
+name: Strict library version history validation
 on:
   push:
-    branches: [ci/1127-access-cold-isolation]
+    branches: [ci/1127-version-history-strict]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-access-cold-isolation
+  group: library-version-history-strict
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: a46b459f0f93212885defdc143e3fbd139708d13
+  SOURCE_SHA: 286121eb1a12bf4ecedf20732325fca1f80c9be2
 jobs:
   demo:
     name: Linux access overview cold token isolation validation
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/session/src/strict_permissions.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/conversation/src/views/conversation.rs crates/ui/sidebar/src/views/downloads_dialog.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/session/src/strict_permissions.rs crates/session/src/strict_versions.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/conversation/src/views/conversation.rs crates/ui/sidebar/src/views/downloads_dialog.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
       - name: Validate manifest and full libraries
         run: |
           set -o pipefail
@@ -64,6 +64,12 @@ jobs:
           grep -E 'folder_download_final_observation_rejects_changed_empty_folder .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_publication_epoch_guard_is_weak_and_revoked .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_remote_page_transport_refuses_before_reading .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'version_history_projection_redacts_opaque_ids_urls_author_and_unknown_metadata .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'version_history_next_link_is_exact_collection_only .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'version_history_native_exact_metadata_no_raw_url_or_content .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'version_history_rejects_redirect_foreign_duplicate_or_changed_parent .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'version_history_cap_is_explicit_and_final_identity_checked .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'version_history_refuses_stale_or_page_only_before_token_lookup .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_projection_drops_every_secret_and_marks_unknown .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_legacy_only_if_v2_absent .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'access_overview_requires_exact_ordinary_file .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
