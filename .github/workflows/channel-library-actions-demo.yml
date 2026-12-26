@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: df32ed89934c2cf0fb001a77a8b26cf752616057
+  SOURCE_SHA: f1b47a12342f709822fb064ccc54db505882cbcf
 jobs:
   demo:
     name: Linux strict deletion validation
@@ -62,9 +62,11 @@ jobs:
           set -o pipefail
           cargo test --locked --lib -p app-conversation delete_ 2>&1 | tee "$RUNNER_TEMP/mixed-delete-ui.log"
           grep -E 'mixed_delete_demo_requires_explicit_empty_folder_and_preserves_unrelated_items .*ok' "$RUNNER_TEMP/mixed-delete-ui.log"
+          grep -E 'mixed_delete_completion_leaves_removed_folder_without_clearing_messages_filter .*ok' "$RUNNER_TEMP/mixed-delete-ui.log"
           grep -E 'bulk_delete_demo_rejects_stale_selection_then_deletes_only_confirmed_files .*ok' "$RUNNER_TEMP/mixed-delete-ui.log"
           cargo test --locked --lib -p app-conversation library_empty_folder_checkbox 2>&1 | tee "$RUNNER_TEMP/mixed-checkbox.log"
           grep -E 'library_empty_folder_checkbox_selects_without_opening_row .*ok' "$RUNNER_TEMP/mixed-checkbox.log"
+          grep -E 'library_empty_folder_checkbox_is_keyboard_reachable .*ok' "$RUNNER_TEMP/mixed-checkbox.log"
           cargo test --locked --lib -p app-conversation select_all_skips_folders
           cargo test --locked --lib -p app-conversation library_more_actions
           git diff --exit-code HEAD -- Cargo.lock
