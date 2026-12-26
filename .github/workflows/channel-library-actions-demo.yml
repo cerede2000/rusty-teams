@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: b4fe53e141c0b975244a5b4a9d5502fad2526706
+  SOURCE_SHA: 7a867e5f38ca74c5fe26e5ad0a78ffe44ca4830a
 jobs:
   demo:
     name: Linux blank Office package validation
