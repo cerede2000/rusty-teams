@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 2a523c3420ae4887abf6418c7a4419f460f3bfa1
+  SOURCE_SHA: 07b090c80e63e9baf423838f8049a16d017c7089
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -91,5 +91,7 @@ jobs:
           grep -E 'attachment_picker_context_does_not_rebind_after_chat_roundtrip_or_org_leave .*ok' "$RUNNER_TEMP/composer-ordinary-workflows.log"
           grep -E 'refusing_a_share_job_keeps_the_existing_uploaded_identity .*ok' "$RUNNER_TEMP/composer-ordinary-workflows.log"
           grep -E 'completed_attachment_cleanup_uses_verified_original_owner_not_foreign_store .*ok' "$RUNNER_TEMP/composer-ordinary-workflows.log"
+          grep -E 'home_attachment_authority_checks_the_actual_home_cleanup_session .*ok' "$RUNNER_TEMP/composer-ordinary-workflows.log"
+          grep -E 'active_attachment_survives_edit_and_stale_owner_releases_only_original_handle .*ok' "$RUNNER_TEMP/composer-ordinary-workflows.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
