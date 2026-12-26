@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 4bfef64402b6502ad7f5997445670c989bc573c0
+  SOURCE_SHA: 7f1069ecad5fed9ebb753c3a732a68be3d8a4893
 jobs:
   demo:
     name: Linux bounded Copy state machine tests
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/copy.rs crates/graph/src/lib.rs crates/session/src/trusted_url.rs crates/session/src/strict_copy.rs crates/session/src/strict_permissions.rs crates/session/src/native.rs crates/session/src/session.rs crates/session/src/lib.rs crates/core/src/library_copy_context.rs crates/core/src/lib.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/copy.rs crates/graph/src/lib.rs crates/session/src/trusted_url.rs crates/session/src/strict_copy.rs crates/session/src/strict_permissions.rs crates/session/src/native.rs crates/session/src/session.rs crates/session/src/lib.rs crates/core/src/library_copy_context.rs crates/core/src/lib.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/conversation/src/views/conversation.rs
       - name: Run copy validation regressions and full library tests
         run: |
           set -o pipefail
