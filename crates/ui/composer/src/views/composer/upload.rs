@@ -1232,6 +1232,98 @@ mod admission_tests {
         assert!(proof.resolve(&state).is_none());
     }
 
+    fn uploaded_fixture() -> UploadedFile {
+        UploadedFile {
+            drive_id: "drive".into(), item_id: "item".into(), name: "file.txt".into(),
+            web_url: "https://contoso.sharepoint.com/sites/demo/file.txt".into(),
+            web_dav_url: None, etag: "v1".into(), home_drive: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn home_attachment_authority_checks_the_actual_home_cleanup_session() {
+        let home = session::Session::with_transport(Arc::new(NoAttachmentNetwork), Default::default()).await.unwrap();
+        let guest = session::Session::with_transport(Arc::new(NoAttachmentNetwork), Default::default()).await.unwrap();
+        let unrelated = session::Session::with_transport(Arc::new(NoAttachmentNetwork), Default::default()).await.unwrap();
+        let home_store = Arc::new(store::Store::open_in_memory().unwrap());
+        let guest_store = Arc::new(store::Store::open_in_memory().unwrap());
+        let owner = Arc::new(crate::backend::Engine::new(graph::Graph::new(home.clone()), home_store.clone()));
+        let guest_engine = crate::backend::Engine::new(graph::Graph::new(guest.clone()).with_home_drive(home.clone()), guest_store.clone())
+            .with_home_engine(owner);
+        let epoch = guest_engine.capture_attachment_workflow_epoch().unwrap();
+        assert!(guest_engine.attachment_workflow_epoch_current(&epoch, true));
+        home.end_token_cooldowns();
+        assert!(!guest_engine.attachment_workflow_epoch_current(&epoch, true));
+        let mut item = uploaded_fixture();
+        item.home_drive = true;
+        assert!(guest_engine.discard_attachment_with_epoch(&item, &epoch).await.is_err());
+        assert!(home_store.pending_discards().unwrap().is_empty());
+        let foreign = Arc::new(crate::backend::Engine::new(graph::Graph::new(unrelated), home_store));
+        let mismatched = crate::backend::Engine::new(graph::Graph::new(guest).with_home_drive(home), guest_store)
+            .with_home_engine(foreign);
+        assert!(mismatched.capture_attachment_workflow_epoch().is_err());
+    }
+
+    #[gpui_kit::test]
+    fn active_attachment_survives_edit_and_stale_owner_releases_only_original_handle(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let session = tokio::runtime::Builder::new_current_thread().build().unwrap()
+            .block_on(session::Session::with_transport(Arc::new(NoAttachmentNetwork), Default::default())).unwrap();
+        let store = Arc::new(store::Store::open_in_memory().unwrap());
+        let engine = Arc::new(crate::backend::Engine::new(graph::Graph::new(session), store.clone()));
+        let (window_handle, composer) = cx.update(|cx| {
+            let app = cx.new(|_| {
+                let mut state = AppState::new(store.clone(), state::app_state::Mode::default());
+                state.engine = Some(engine.clone());
+                state
+            });
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Composer::new(app, window, cx))
+            }).unwrap()
+        });
+        cx.update_window(window_handle, |_, window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.set_conversation("chat-a", window, cx);
+                let mut attach = |composer: &mut Composer, name: &str, cx: &mut Context<Composer>| {
+                    let id = composer.tray.add_pending(&[name.to_owned()])[0];
+                    assert!(composer.tray.finish_reading(id, LoadedFile::new(b"abc".to_vec()), Destination::Chat).is_some());
+                    let workflow = Arc::new(UploadWorkflow {
+                        engine: engine.clone(), ordinary: Arc::new(engine.begin_ordinary_file_workflow().unwrap()),
+                        session: engine.capture_attachment_workflow_epoch().unwrap(),
+                        account: composer.app.read(cx).account.name().map(str::to_owned),
+                        store: Arc::downgrade(&store),
+                    });
+                    let (_, abort) = runtime::spawn_abortable(std::future::pending::<()>());
+                    composer.uploads.insert(id, UploadHandle::Network { abort, workflow: workflow.clone() });
+                    (id, workflow)
+                };
+                let (id, workflow) = attach(composer, "file.txt", cx);
+                let picker = composer.attachment_picker_identity.clone();
+                let mut draft = composer.compose(cx);
+                draft.edit = Some(EditPreview { message_id: "m1".into(), excerpt: "old".into(), scheduled: None, post: false });
+                composer.begin_edit(draft, window, cx);
+                assert!(!Arc::ptr_eq(&picker, &composer.attachment_picker_identity));
+                assert!(composer.exact_network_upload(id, &workflow));
+                let file = uploaded_fixture();
+                assert!(composer.receive_network_upload_event(id, &workflow, UploadEvent::Uploaded(file.clone()), cx).1);
+                let result = UploadResult::Done(DoneFile { reference: file.reference().unwrap(), uploaded: Some(file.clone()) });
+                assert!(composer.receive_network_upload_event(id, &workflow, UploadEvent::Finished(result), cx).1);
+                assert!(!composer.exact_network_upload(id, &workflow));
+                assert_eq!(Arc::strong_count(&workflow), 1);
+                assert_eq!(composer.tray.uploaded_file(id), Some(file.clone()));
+                composer.cancel_edit(window, cx);
+                let (stale_id, stale) = attach(composer, "other.txt", cx);
+                let app = composer.app.clone();
+                app.update(cx, |state, _| state.store = Arc::new(store::Store::open_in_memory().unwrap()));
+                assert!(!composer.receive_network_upload_event(stale_id, &stale, UploadEvent::Uploaded(file), cx).1);
+                assert!(!composer.exact_network_upload(stale_id, &stale));
+                assert_eq!(Arc::strong_count(&stale), 1);
+                assert!(composer.tray.uploaded_file(stale_id).is_none());
+                assert_eq!(composer.tray.items().len(), 2);
+            });
+        }).unwrap();
+    }
+
     #[test]
     fn refusing_a_share_job_keeps_the_existing_uploaded_identity() {
         let uploaded = UploadedFile {
