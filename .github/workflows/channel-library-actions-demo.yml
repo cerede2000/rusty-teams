@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 7f1069ecad5fed9ebb753c3a732a68be3d8a4893
+  SOURCE_SHA: f65fd6ab6a3c5c53224d05a5b8bc18081b8299b7
 jobs:
   demo:
     name: Linux bounded Copy state machine tests
