@@ -1,0 +1,1 @@
+Actual synthetic demo Shared > In messages displayed the Demo-labelled older history action, clicked it, verified two new cached sample messages, terminal simulated page, action disappeared, and earlier sample file present. This is an explicitly simulated page, not a Teams/Graph request or live tenant validation. Independent GPUI and transport tests cover actual Work logic.
