@@ -955,6 +955,94 @@ fn verify_creation(
     })
 }
 
+/// Sanitized immutable shape of the explicitly selected source. No source
+/// paths, bytes, credentials or remote IDs. Core/UI will derive it from
+/// the same confirmed local plan/ledger rather than accept arbitrary steps.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PlannedImportKind {
+    Directory,
+    File { size: u64 },
+}
+
+struct PlannedImportNode {
+    parent: Option<usize>,
+    name: String,
+    kind: PlannedImportKind,
+}
+
+struct StrictFolderImportPlan {
+    nodes: Vec<PlannedImportNode>,
+}
+
+const MAX_PLANNED_NODES: usize = 500;
+const MAX_PLANNED_DEPTH: usize = 16;
+const MAX_PLANNED_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_PLANNED_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+
+impl StrictFolderImportPlan {
+    fn new(nodes: Vec<PlannedImportNode>) -> Result<Self> {
+        if nodes.is_empty() || nodes.len() > MAX_PLANNED_NODES {
+            return Err(StrictFolderCreateError::Limit);
+        }
+        let mut depths = Vec::<usize>::new();
+        let mut relative_bytes = Vec::<usize>::new();
+        let mut relative_units = Vec::<usize>::new();
+        let mut names = HashSet::new();
+        let mut total_bytes = 0u64;
+        for (index, node) in nodes.iter().enumerate() {
+            if !new_name(&node.name, index == 0) {
+                return Err(StrictFolderCreateError::InvalidInput);
+            }
+            let (depth, bytes, units) = match node.parent {
+                None if index == 0 && node.kind == PlannedImportKind::Directory => {
+                    (1, node.name.len(), node.name.encode_utf16().count())
+                }
+                Some(parent) if parent < index && nodes[parent].kind == PlannedImportKind::Directory => {
+                    (
+                        depths[parent] + 1,
+                        relative_bytes[parent] + 1 + node.name.len(),
+                        relative_units[parent] + 1 + node.name.encode_utf16().count(),
+                    )
+                }
+                _ => return Err(StrictFolderCreateError::InvalidInput),
+            };
+            // Same conservative local relative limits; actual destination
+            // prefix and SharePoint quota remain service-side checks.
+            if depth > MAX_PLANNED_DEPTH || bytes > 2048 || units > 300 {
+                return Err(StrictFolderCreateError::Limit);
+            }
+            depths.push(depth);
+            relative_bytes.push(bytes);
+            relative_units.push(units);
+            let name_key: String = node.name.nfkc().flat_map(char::to_uppercase).nfkc().collect();
+            if !names.insert((node.parent, name_key)) {
+                return Err(StrictFolderCreateError::Conflict);
+            }
+            if let PlannedImportKind::File { size } = node.kind {
+                if size == 0 || size > MAX_PLANNED_FILE_BYTES {
+                    return Err(StrictFolderCreateError::Limit);
+                }
+                total_bytes = total_bytes.checked_add(size).ok_or(StrictFolderCreateError::Limit)?;
+                if total_bytes > MAX_PLANNED_TOTAL_BYTES {
+                    return Err(StrictFolderCreateError::Limit);
+                }
+            }
+        }
+        Ok(Self { nodes })
+    }
+
+    fn ancestor_indices(&self, index: usize) -> Option<Vec<usize>> {
+        let mut parent = self.nodes.get(index)?.parent;
+        let mut ancestors = Vec::new();
+        while let Some(index) = parent {
+            ancestors.push(index);
+            parent = self.nodes.get(index)?.parent;
+        }
+        ancestors.reverse();
+        Some(ancestors)
+    }
+}
+
 /// Private operation-owned create authority. The opaque read-only anchor
 /// can be cloned for observation, but only one operation may claim it.
 /// This deliberately has no public constructor and no production caller.
@@ -974,10 +1062,27 @@ pub(crate) struct FolderCreateOperation {
     pending: Option<StrictFolderCreateTarget>,
     receipts: Vec<StrictCreatedFolder>,
     admitted_names: HashSet<(String, String)>,
+    bound_plan: Option<StrictFolderImportPlan>,
 }
 
 impl FolderCreateOperation {
+    /// Legacy unbound construction is solely for the existing synthetic
+    /// pure/loopback tests, not a production authority.
+    #[cfg(test)]
     fn new(anchor: FolderCreateAnchor) -> Result<Self> {
+        Self::claim(anchor, None)
+    }
+
+    /// The mixed-file strict writer is not bound yet. Refuse an entire
+    /// mixed tree before claiming the anchor or creating even its root.
+    fn new_bound(anchor: FolderCreateAnchor, plan: StrictFolderImportPlan) -> Result<Self> {
+        if plan.nodes.iter().any(|node| node.kind != PlannedImportKind::Directory) {
+            return Err(StrictFolderCreateError::Unsupported);
+        }
+        Self::claim(anchor, Some(plan))
+    }
+
+    fn claim(anchor: FolderCreateAnchor, bound_plan: Option<StrictFolderImportPlan>) -> Result<Self> {
         if anchor
             .claimed
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -992,6 +1097,7 @@ impl FolderCreateOperation {
             pending: None,
             receipts: Vec::new(),
             admitted_names: HashSet::new(),
+            bound_plan,
         })
     }
 
@@ -1014,11 +1120,27 @@ impl FolderCreateOperation {
     /// order. The exact receipts and the complete used-ID set are owned here,
     /// not supplied by the UI. Invalid admission stops the entire operation.
     fn prepare(&mut self, ancestor_ids: &[String], name: &str) -> Result<()> {
+        if self.bound_plan.as_ref().is_some_and(|plan| self.receipts.len() == plan.nodes.len()) {
+            return Err(StrictFolderCreateError::Stopped);
+        }
         let FolderCreatePhase::Ready(revision) = self.phase else {
             return Err(self.stop());
         };
         self.phase = FolderCreatePhase::Terminal;
         let prepared = (|| {
+            if let Some(plan) = self.bound_plan.as_ref() {
+                let index = self.receipts.len();
+                let node = plan.nodes.get(index).ok_or(StrictFolderCreateError::InvalidInput)?;
+                if node.kind != PlannedImportKind::Directory || node.name != name {
+                    return Err(StrictFolderCreateError::InvalidInput);
+                }
+                let expected = plan.ancestor_indices(index).ok_or(StrictFolderCreateError::InvalidInput)?;
+                if expected.len() != ancestor_ids.len() || !expected.iter().zip(ancestor_ids).all(|(index, id)| {
+                    self.receipts.get(*index).is_some_and(|receipt| &receipt.item == id)
+                }) {
+                    return Err(StrictFolderCreateError::InvalidInput);
+                }
+            }
             let mut ancestors = Vec::new();
             if ancestor_ids.len() >= MAX_ANCESTORS || self.receipts.len() >= MAX_USED_IDS {
                 return Err(StrictFolderCreateError::Limit);
@@ -1650,6 +1772,93 @@ mod tests {
     }
     fn target() -> StrictFolderCreateTarget {
         StrictFolderCreateTarget::new(&anchor(), &[], &[], "New folder").unwrap()
+    }
+
+    fn planned_directory(parent: Option<usize>, name: &str) -> PlannedImportNode {
+        PlannedImportNode { parent, name: name.into(), kind: PlannedImportKind::Directory }
+    }
+
+    fn planned_file(parent: usize, name: &str, size: u64) -> PlannedImportNode {
+        PlannedImportNode { parent: Some(parent), name: name.into(), kind: PlannedImportKind::File { size } }
+    }
+
+    #[test]
+    fn strict_folder_bound_plan_rejects_invalid_hierarchy_aliases_and_limits() {
+        for nodes in [
+            vec![planned_file(0, "root.txt", 1)],
+            vec![planned_directory(None, "Root"), planned_directory(None, "Sibling")],
+            vec![planned_directory(None, "Root"), planned_file(0, "a.txt", 1), planned_directory(Some(1), "Child")],
+            vec![planned_directory(None, "Root"), planned_directory(Some(2), "Child")],
+            vec![planned_directory(None, "Root"), planned_directory(Some(0), "Data"), planned_directory(Some(0), "ＤＡＴＡ")],
+            vec![planned_directory(None, "Root"), planned_file(0, "empty.txt", 0)],
+            vec![planned_directory(None, "Root"), planned_file(0, "large.txt", MAX_PLANNED_FILE_BYTES + 1)],
+        ] {
+            assert!(StrictFolderImportPlan::new(nodes).is_err());
+        }
+        let mut deep = vec![planned_directory(None, "Root")];
+        for index in 1..=MAX_PLANNED_DEPTH {
+            deep.push(planned_directory(Some(index - 1), "D"));
+        }
+        assert!(matches!(StrictFolderImportPlan::new(deep), Err(StrictFolderCreateError::Limit)));
+        let mut large = vec![planned_directory(None, "Root")];
+        for index in 0..5 {
+            large.push(planned_file(0, &format!("file-{index}.txt"), MAX_PLANNED_FILE_BYTES));
+        }
+        assert!(matches!(StrictFolderImportPlan::new(large), Err(StrictFolderCreateError::Limit)));
+    }
+
+    #[test]
+    fn strict_folder_bound_plan_refuses_mixed_tree_before_claim_or_root_write() {
+        let anchor = anchor();
+        let mixed = StrictFolderImportPlan::new(vec![
+            planned_directory(None, "Upload"), planned_file(0, "file.txt", 4),
+        ]).unwrap();
+        assert!(matches!(FolderCreateOperation::new_bound(anchor.clone(), mixed), Err(StrictFolderCreateError::Unsupported)));
+        let dirs = StrictFolderImportPlan::new(vec![planned_directory(None, "Upload")]).unwrap();
+        let mut operation = FolderCreateOperation::new_bound(anchor, dirs).unwrap();
+        operation.prepare(&[], "Upload").unwrap();
+        assert!(operation.prepared().is_some());
+    }
+
+    #[test]
+    fn strict_folder_bound_operation_accepts_only_exact_planned_next_directory_and_parent() {
+        let plan = || StrictFolderImportPlan::new(vec![
+            planned_directory(None, "Upload"),
+            planned_directory(Some(0), "First"),
+            planned_directory(Some(0), "Second"),
+        ]).unwrap();
+        let mut wrong = FolderCreateOperation::new_bound(anchor(), plan()).unwrap();
+        assert_eq!(wrong.prepare(&[], "Not Upload"), Err(StrictFolderCreateError::InvalidInput));
+        assert!(wrong.prepare(&[], "Upload").is_err());
+
+        let root = folder("original", "channel-parent", "Documents", "v1");
+        let later = folder("original", "channel-parent", "Documents", "v2");
+        let uploaded = folder("created", "original", "Upload", "new1");
+        let begin_root = || {
+            let mut operation = FolderCreateOperation::new_bound(anchor(), plan()).unwrap();
+            operation.prepare(&[], "Upload").unwrap();
+            operation.begin_dispatch(&root, std::slice::from_ref(&root), &[], 404).unwrap();
+            operation.finish(201, Some(&uploaded), Some(&uploaded), Some(&later),
+                std::slice::from_ref(&later), &[]).unwrap();
+            operation
+        };
+        let mut wrong_next = begin_root();
+        assert_eq!(wrong_next.prepare(&["created".into()], "Second"), Err(StrictFolderCreateError::InvalidInput));
+        assert!(wrong_next.prepare(&["created".into()], "First").is_err());
+
+        let mut correct = begin_root();
+        for (name, id) in [("First", "first"), ("Second", "second")] {
+            correct.prepare(&["created".into()], name).unwrap();
+            correct.begin_dispatch(&later, std::slice::from_ref(&later),
+                std::slice::from_ref(&uploaded), 404).unwrap();
+            let created = folder(id, "created", name, "new2");
+            correct.finish(201, Some(&created), Some(&created), Some(&later),
+                std::slice::from_ref(&later), std::slice::from_ref(&uploaded)).unwrap();
+        }
+        assert_eq!(correct.receipts.len(), 3);
+        assert_eq!(correct.prepare(&["created".into()], "Extra"), Err(StrictFolderCreateError::Stopped));
+        assert_eq!(correct.receipts.len(), 3);
+        assert!(correct.prepared().is_none());
     }
 
     #[test]
