@@ -1,0 +1,74 @@
+name: Shared explicit remote history UI validation
+on:
+  push:
+    branches: [ci/1127-shared-remote-ui]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: shared-remote-ui
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.100.1
+  SOURCE_SHA: 0374153a932009f88ff7ef09a773bb6f800d09a9
+jobs:
+  demo:
+    name: Linux explicit remote Shared history validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CC: clang-21
+      CXX: clang++-21
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang-21
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: library-actions-demo
+          cache-on-failure: true
+      - name: Validate strict history, original context, Store CAS and Access regressions
+        run: |
+          set -o pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          rustfmt --edition 2024 --config skip_children=true --check crates/core/src/{channel_sync,engine,lib,remote,shared_channel_history}.rs crates/core/tests/engine/common.rs crates/graph/src/{client,lib}.rs crates/session/src/{session,lib,native,strict_channel_history,strict_permissions}.rs crates/store/src/messages.rs
+          cargo test --locked --lib -p graph -p session -p teams-core -p store 2>&1 | tee "$RUNNER_TEMP/strict-remote.log"
+          grep -E 'strict_channel_history_cancels_stalled_headers_and_body .*ok' "$RUNNER_TEMP/strict-remote.log"
+          grep -E 'strict_channel_history_total_deadline_includes_pending_token .*ok' "$RUNNER_TEMP/strict-remote.log"
+          grep -E 'shared_channel_history_commits_only_cache_and_never_emits_read_trigger .*ok' "$RUNNER_TEMP/strict-remote.log"
+          grep -E 'shared_channel_history_cas_observes_normal_cursor_after_waiting_for_writer .*ok' "$RUNNER_TEMP/strict-remote.log"
+          grep -E 'access_overview_failed_refresh_preserves_ordinary_replacement .*ok' "$RUNNER_TEMP/strict-remote.log"
+          cargo test --locked -p teams-core --test engine
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Validate cache window and existing Shared item actions
+        run: |
+          set -o pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          rustfmt --edition 2024 --config skip_children=true --check crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/conversation/src/views/conversation.rs crates/ui/conversation/src/views/conversation/recap.rs crates/ui/conversation/src/views/conversation/channel_details.rs
+          cargo test --locked --lib -p app-state channel_files::tests 2>&1 | tee "$RUNNER_TEMP/shared-cache.log"
+          grep -E 'shared_cache_window_finds_older_attachment_and_keeps_timestamp_ties_local .*ok' "$RUNNER_TEMP/shared-cache.log"
+          grep -E 'shared_result_page_preserves_indices_across_groups_and_filters .*ok' "$RUNNER_TEMP/shared-cache.log"
+          grep -E 'shared_message_copy_uses_original_safe_reference_only .*ok' "$RUNNER_TEMP/shared-cache.log"
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Validate expanded cache UI, stale pages and existing access panel
+        run: |
+          set -o pipefail
+          cargo test --locked --lib -p app-conversation shared_cache_expands_paginates 2>&1 | tee "$RUNNER_TEMP/shared-cache-ui.log"
+          grep -E 'shared_cache_expands_paginates_and_rejects_stale_rows .*ok' "$RUNNER_TEMP/shared-cache-ui.log"
+          cargo test --locked --lib -p app-conversation shared_remote_history_is_scoped 2>&1 | tee "$RUNNER_TEMP/remote-ui.log"
+          grep -E 'shared_remote_history_is_scoped_and_rescans_without_a_read_event .*ok' "$RUNNER_TEMP/remote-ui.log"
+          cargo test --locked --lib -p app-conversation access_overview
+          cargo test --locked --lib -p app-conversation shared_message_actions
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Verify all locale placeholders and Swiss spelling
+        run: cargo test --locked --lib -p app-base locale_files_share_placeholders_and_complete_languages_stay_complete
+      - name: Verify Microsoft host registry
+        run: cargo test --locked -p chatsvc --test internal_endpoints
