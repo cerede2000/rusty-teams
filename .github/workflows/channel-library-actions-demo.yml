@@ -1,17 +1,17 @@
-name: Strict Copy original-context validation
+name: Strict Copy UI validation
 on:
   push:
-    branches: [ci/1127-copy-original-context]
+    branches: [ci/1127-copy-strict-ui]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-copy-original-context
+  group: library-copy-strict-ui
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: a65adad9c32be5c64477fdd3f9885b416d3f2eb3
+  SOURCE_SHA: 4bfef64402b6502ad7f5997445670c989bc573c0
 jobs:
   demo:
     name: Linux bounded Copy state machine tests
@@ -75,5 +75,10 @@ jobs:
           grep -E 'library_copy_observation_does_not_verify_unknown_or_stopped_reports .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'library_copy_preflight_stale_session_stops_before_destination .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'library_copy_observation_verifies_exact_graph_id_not_resource_location .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+      - name: Verify Copy controls and locales
+        run: |
+          cargo test --locked --lib -p app-conversation library_copy_demo_is_explicit_preserves_source_and_never_replaces
+          cargo test --locked --lib -p app-conversation access_overview
+          cargo test --locked --lib -p app-base locale_files_share_placeholders_and_complete_languages_stay_complete
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
