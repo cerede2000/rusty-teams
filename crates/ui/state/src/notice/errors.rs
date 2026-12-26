@@ -168,8 +168,14 @@ mod tests {
 
     #[test]
     fn local_file_admission_notices_use_existing_localized_file_messages() {
-        assert_eq!(describe_session(&session::Error::FileMutationBusy), tr("shared_tab.change_running"));
-        assert_eq!(describe_session(&session::Error::FileMutationUnavailable), tr("shared_tab.change_failed"));
+        assert_eq!(
+            describe_session(&session::Error::FileMutationBusy),
+            tr("shared_tab.change_running")
+        );
+        assert_eq!(
+            describe_session(&session::Error::FileMutationUnavailable),
+            tr("shared_tab.change_failed")
+        );
     }
 
     #[test]
