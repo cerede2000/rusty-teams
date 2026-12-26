@@ -1,4 +1,4 @@
-name: Folder download work and demo adapter
+name: Rebased folder download work and demo adapter
 on:
   push:
     branches: [ci/1127-folder-download-work-demo-adapter]
@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: ad4f34e875f38e7ad8b0163ba66925f57c1a9e8b
+  SOURCE_SHA: e3537c5cacf77191aed33beaa91e78ba7ae28b0c
 jobs:
   demo:
     name: Linux folder archive adapter validation
@@ -76,6 +76,7 @@ jobs:
           grep -E 'folder_zip_requires_final_gate_even_for_empty_folder .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_final_gate_cancellation_and_late_target_appearance .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_late_directory_swap_and_bounded_names_fail_closed .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_suggested_name_preserves_extension_and_byte_limit .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_rechecks_publication_context_at_claim .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_bridge_exact_bytes_multiple_frames_and_final_gate .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'folder_zip_bridge_verified_empty_folder_and_zero_file .*ok' "$RUNNER_TEMP/folder-zip.log"
