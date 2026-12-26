@@ -257,6 +257,7 @@ pub(super) struct SharedState {
     generation: u64,
     new_folder_open: bool,
     rename_entry: Option<DriveEntry>,
+    ordinary_editor_workflow: Option<Vec<session::OrdinaryFileLease>>,
     mutation_running: Option<u64>,
     bulk_delete_cancel: Option<BulkDeleteCancellation>,
     pending_folder_archive: Option<PendingFolderArchive>,
@@ -286,6 +287,7 @@ impl Default for SharedState {
             generation: 0,
             new_folder_open: false,
             rename_entry: None,
+            ordinary_editor_workflow: None,
             mutation_running: None,
             bulk_delete_cancel: None,
             pending_folder_archive: None,
@@ -432,6 +434,7 @@ impl SharedState {
     fn clear_edit(&mut self) {
         self.new_folder_open = false;
         self.rename_entry = None;
+        self.ordinary_editor_workflow = None;
     }
 
     fn return_from_changed_folder(&mut self, changed: &DriveFolder) -> bool {
@@ -1169,8 +1172,15 @@ impl ConversationView {
             }
             SharedCommand::DeleteSelected(generation) => {
                 if let Some(plan) = self.bulk_delete_plan(generation, cx) {
+                    let workflow = match self.ordinary_library_workflow(cx) {
+                        Ok(leases) => Arc::new(leases),
+                        Err(error) => {
+                            self.show_notice(&error, cx);
+                            return;
+                        }
+                    };
                     self.close_new_folder(cx);
-                    confirm_bulk_delete(cx.entity(), plan, window, cx);
+                    confirm_bulk_delete(cx.entity(), plan, workflow, window, cx);
                 }
             }
             SharedCommand::CancelBulkDelete(operation) => {
@@ -1248,8 +1258,15 @@ impl ConversationView {
                 if self.library_mutation_allowed(cx)
                     && let Some(entry) = self.shared.mutable_entry(index, generation)
                 {
+                    let workflow = match self.ordinary_library_workflow(cx) {
+                        Ok(leases) => Arc::new(leases),
+                        Err(error) => {
+                            self.show_notice(&error, cx);
+                            return;
+                        }
+                    };
                     self.close_new_folder(cx);
-                    confirm_delete(cx.entity(), entry, window, cx);
+                    confirm_delete(cx.entity(), entry, workflow, window, cx);
                 }
             }
             SharedCommand::Retry => self.load_library(cx),
@@ -2011,6 +2028,7 @@ impl ConversationView {
             && self.shared.creations_running == 0
             && !self.shared.new_folder_open
             && self.shared.rename_entry.is_none()
+            && self.shared.ordinary_editor_workflow.is_none()
             && self.shared.selected.is_empty()
     }
 
@@ -2242,7 +2260,15 @@ impl ConversationView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let workflow = match self.ordinary_library_workflow(cx) {
+            Ok(leases) => leases,
+            Err(error) => {
+                self.show_notice(&error, cx);
+                return;
+            }
+        };
         self.shared.clear_edit();
+        self.shared.ordinary_editor_workflow = Some(workflow);
         let name = entry
             .as_ref()
             .map(|entry| split_extension(entry).0.to_owned())
@@ -2305,6 +2331,13 @@ impl ConversationView {
         if name.is_empty() {
             return;
         }
+        let ordinary_workflow = match self.ordinary_library_workflow(cx) {
+            Ok(leases) => leases,
+            Err(error) => {
+                self.show_notice(&error, cx);
+                return;
+            }
+        };
         if let Some(entry) = self.shared.rename_entry.clone() {
             if !self.library_mutation_allowed(cx) {
                 return;
@@ -2319,7 +2352,7 @@ impl ConversationView {
             }
             return;
         }
-        self.shared.new_folder_open = false;
+        self.shared.clear_edit();
         let state = self.app.read(cx);
         let (demo, engine) = (state.mode.demo, state.engine.clone());
         if demo {
@@ -2333,8 +2366,10 @@ impl ConversationView {
         self.shared.creations_running += 1;
         cx.notify();
         let target = parent.clone();
-        let receiver =
-            runtime::spawn(async move { engine.create_library_folder(&target, &name).await });
+        let receiver = runtime::spawn(async move {
+            let _ordinary_workflow = ordinary_workflow;
+            engine.create_library_folder(&target, &name).await
+        });
         cx.spawn(async move |this, cx| {
             let outcome = match receiver.await {
                 Ok(Ok(_)) => Ok(()),
@@ -2656,6 +2691,13 @@ impl ConversationView {
             cx.notify();
             return;
         };
+        let ordinary_workflow = match engine.begin_ordinary_file_workflow() {
+            Ok(leases) => leases,
+            Err(error) => {
+                self.show_notice(&short_error(&error), cx);
+                return;
+            }
+        };
         self.shared.invalidate_library_generation();
         let operation = self.shared.generation;
         self.shared.mutation_running = Some(operation);
@@ -2664,6 +2706,7 @@ impl ConversationView {
         let changed_folder = entry.is_folder().then(|| entry.folder());
         let target = folder.clone();
         let receiver = runtime::spawn(async move {
+            let _ordinary_workflow = ordinary_workflow;
             engine
                 .change_library_item(&target, &entry, name.as_deref())
                 .await
@@ -2912,12 +2955,14 @@ fn split_extension(entry: &DriveEntry) -> (&str, &str) {
 fn confirm_delete(
     view: Entity<ConversationView>,
     entry: DriveEntry,
+    workflow: Arc<Vec<session::OrdinaryFileLease>>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let title = tr_with("shared_tab.delete_title", &[("name", &entry.name)]);
     let body = tr("shared_tab.delete_body");
     window.open_alert_dialog(cx, move |alert, _, _| {
+        let workflow = workflow.clone();
         let (view, entry) = (view.clone(), entry.clone());
         let cancel = Button::new("library-cancel-delete")
             .label(tr("common.cancel"))
@@ -2926,6 +2971,9 @@ fn confirm_delete(
             .label(tr("common.delete"))
             .danger()
             .on_click(move |_, window, cx| {
+                // The alert retains admission until closure; the actual
+                // mutation acquires its own lease before launching work.
+                let _ordinary_workflow = workflow.clone();
                 window.close_dialog(cx);
                 view.update(cx, |view, cx| {
                     view.change_library_item(entry.clone(), None, cx)
@@ -2942,12 +2990,14 @@ fn confirm_delete(
 fn confirm_bulk_delete(
     view: Entity<ConversationView>,
     plan: BulkDeletePlan,
+    workflow: Arc<Vec<session::OrdinaryFileLease>>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let title = format!("{} ({})?", tr("common.delete"), plan.files.len());
     let body = tr("shared_tab.bulk_delete_body");
     window.open_alert_dialog(cx, move |alert, _, _| {
+        let workflow = workflow.clone();
         let (view, plan) = (view.clone(), plan.clone());
         let cancel = Button::new("library-cancel-bulk-delete")
             .label(tr("common.cancel"))
@@ -2956,6 +3006,9 @@ fn confirm_bulk_delete(
             .label(tr("common.delete"))
             .danger()
             .on_click(move |_, window, cx| {
+                // The alert retains admission until closure; the actual
+                // mutation acquires its own lease before launching work.
+                let _ordinary_workflow = workflow.clone();
                 window.close_dialog(cx);
                 view.update(cx, |view, cx| view.start_bulk_delete(plan.clone(), cx));
             });
@@ -3690,10 +3743,14 @@ mod tests {
                 cx.new(|cx| ConversationView::new(app, window, cx))
             }).unwrap()
         });
-        cx.update_window(handle, |_, _, cx| {
+        cx.update_window(handle, |_, window, cx| {
             view.update(cx, |view, cx| {
                 view.select_pane(ChannelPane::Shared, cx);
                 assert!(view.ordinary_library_workflow(cx).unwrap().is_empty());
+                view.open_name_input(None, window, cx);
+                assert!(view.shared.ordinary_editor_workflow.is_some());
+                assert!(view.close_new_folder(cx));
+                assert!(view.shared.ordinary_editor_workflow.is_none());
                 let original = view.upload_picker_context(cx).unwrap();
                 assert!(view.upload_picker_context_current(&original, cx));
                 view.shared.invalidate_library_generation();
