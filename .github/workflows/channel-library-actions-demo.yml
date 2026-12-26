@@ -1,17 +1,17 @@
 name: Folder ZIP user interface validation
 on:
   push:
-    branches: [ci/1127-folder-download-ui]
+    branches: [ci/1127-folder-download-ui-final]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-folder-download-ui
+  group: library-folder-download-ui-final
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 020f42bfe6e7c1c59d05a7121a72de21581f1c8f
+  SOURCE_SHA: ce5eb4f0e8e34fb5d26db1d17a984ab5553f1c81
 jobs:
   demo:
     name: Linux folder ZIP UI validation
