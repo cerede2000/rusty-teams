@@ -129,7 +129,7 @@ enum UploadEvent {
 struct UploadWorkflow {
     engine: Arc<crate::backend::Engine>,
     ordinary: Arc<Vec<teams_core::OrdinaryFileLease>>,
-    session: teams_core::SessionEpochGuard,
+    session: teams_core::AttachmentWorkflowEpoch,
     account: Option<String>,
     store: std::sync::Weak<store::Store>,
 }
@@ -144,7 +144,7 @@ struct AttachmentOwnerProof {
     account: Option<String>,
     store: std::sync::Weak<store::Store>,
     engine: Option<std::sync::Weak<crate::backend::Engine>>,
-    session: Option<teams_core::SessionEpochGuard>,
+    session: Option<teams_core::AttachmentWorkflowEpoch>,
 }
 
 enum UploadHandle {
