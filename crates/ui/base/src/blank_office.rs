@@ -394,7 +394,14 @@ mod tests {
             assert!(bytes.starts_with(b"PK") && bytes.len() < 16 * 1024);
             let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
             let paths: BTreeSet<_> = (0..archive.len())
-                .map(|index| archive.by_index(index).unwrap().name().to_owned())
+                .map(|index| {
+                    archive
+                        .by_index(index)
+                        .unwrap()
+                        .name()
+                        .unwrap()
+                        .into_owned()
+                })
                 .collect();
             let expected: BTreeSet<_> = kind
                 .parts()
