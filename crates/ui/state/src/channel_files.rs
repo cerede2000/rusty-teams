@@ -38,14 +38,77 @@ pub struct Crumb {
     pub web_url: String,
 }
 
+/// Navigation-time metadata, not authorization or proof of a server-side
+/// identity. Kept only for original channel roots and their admitted direct
+/// descendants. Native preflight must independently prove every crumb and
+/// bind the operation to the current engine/session and view generation.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DirectLibraryFolder {
+    folder: DriveFolder,
+    parent_id: String,
+    name: String,
+    e_tag: String,
+}
+impl std::fmt::Debug for DirectLibraryFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DirectLibraryFolder(<redacted identity>)")
+    }
+}
+impl DirectLibraryFolder {
+    fn admitted(entry: &DriveEntry) -> Option<Self> {
+        let parent = entry.parent_item_id.as_deref()?;
+        let tag = entry.e_tag.as_deref()?;
+        let valid_id = |id: &str| {
+            !id.is_empty() && id.len() <= 512
+                && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'!' | b'-' | b'_'))
+        };
+        if !entry.is_folder() || ![entry.drive_id.as_str(), entry.id.as_str(), parent].into_iter().all(valid_id)
+            || entry.id == parent
+            || entry.name.trim().is_empty() || entry.name.len() > 255 || entry.name.chars().any(char::is_control)
+            || tag.trim().is_empty() || tag.trim() == "*" || tag.len() > 1024 || tag.chars().any(char::is_control)
+        {
+            return None;
+        }
+        Some(Self { folder: entry.folder(), parent_id: parent.into(), name: entry.name.clone(), e_tag: tag.into() })
+    }
+
+    pub fn folder(&self) -> &DriveFolder { &self.folder }
+    pub fn parent_id(&self) -> &str { &self.parent_id }
+    pub fn name(&self) -> &str { &self.name }
+    pub fn e_tag(&self) -> &str { &self.e_tag }
+}
+
+const MAX_DIRECT_LIBRARY_CRUMBS: usize = 17;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryPath {
     crumbs: Vec<Crumb>,
+    // A strict prefix of crumbs. No entry is appended past an alias or
+    // unknown ancestor; going back may recover only the admitted prefix.
+    direct_prefix: Vec<DirectLibraryFolder>,
 }
 
 impl LibraryPath {
+    /// Legacy/demo path: never infer a channel proof from display crumbs.
     pub fn new(root: Crumb) -> Self {
-        LibraryPath { crumbs: vec![root] }
+        LibraryPath { crumbs: vec![root], direct_prefix: Vec::new() }
+    }
+
+    /// The caller must pass the actual original channel filesFolder result,
+    /// never a linked folder or a generic cloud picker entry. A missing
+    /// identity/tag still opens the normal library, but cannot seed preflight.
+    pub fn from_channel_root(root: &DriveEntry) -> Self {
+        let mut path = Self::new(Crumb {
+            name: root.name.clone(),
+            folder: root.folder(),
+            web_url: root.web_url.clone(),
+        });
+        if !root.web_url.is_empty()
+            && let Some(identity) = DirectLibraryFolder::admitted(root)
+        {
+            path.direct_prefix.push(identity);
+        }
+        path
     }
 
     pub fn crumbs(&self) -> &[Crumb] {
@@ -60,7 +123,23 @@ impl LibraryPath {
         &self.crumbs[self.crumbs.len() - 1].web_url
     }
 
+    /// Return the exact admitted path and originally observed root URL only
+    /// when every navigation step was an ordinary direct candidate. This is
+    /// input to future strict preflight; it does not authorize any mutation.
+    pub fn original_direct_chain(&self) -> Option<(&[DirectLibraryFolder], &str)> {
+        (!self.direct_prefix.is_empty() && self.direct_prefix.len() == self.crumbs.len())
+            .then(|| (self.direct_prefix.as_slice(), self.crumbs[0].web_url.as_str()))
+    }
+
     pub fn enter(&mut self, entry: &DriveEntry) {
+        if self.direct_prefix.len() == self.crumbs.len()
+            && self.direct_prefix.len() < MAX_DIRECT_LIBRARY_CRUMBS
+            && entry.can_modify_in(self.current())
+            && !self.direct_prefix.iter().any(|crumb| crumb.folder.item_id == entry.id || crumb.parent_id == entry.id)
+            && let Some(identity) = DirectLibraryFolder::admitted(entry)
+        {
+            self.direct_prefix.push(identity);
+        }
         self.crumbs.push(Crumb {
             name: entry.name.clone(),
             folder: entry.folder(),
@@ -69,7 +148,8 @@ impl LibraryPath {
     }
 
     pub fn go_to(&mut self, index: usize) {
-        self.crumbs.truncate(index + 1);
+        self.crumbs.truncate(index.saturating_add(1));
+        self.direct_prefix.truncate(self.crumbs.len());
     }
 }
 
@@ -628,6 +708,95 @@ mod tests {
         path.go_to(0);
         assert_eq!(path.current(), &folder("root"));
         assert_eq!(path.current_web_url(), "https://x/root");
+    }
+
+    fn direct_folder(name: &str, parent: &str) -> DriveEntry {
+        let mut result = entry(name, Some(0), 0);
+        result.parent_item_id = Some(parent.into());
+        result.e_tag = Some("v1".into());
+        result.web_url = format!("https://contoso.sharepoint.com/sites/demo/{name}");
+        result
+    }
+
+    #[test]
+    fn library_path_original_direct_chain_survives_only_admitted_navigation() {
+        let root = direct_folder("Channel", "library-root");
+        let first = direct_folder("Specs", &root.id);
+        let child = direct_folder("2026", &first.id);
+        let mut path = LibraryPath::from_channel_root(&root);
+        assert_eq!(path.original_direct_chain().unwrap().0.len(), 1);
+        path.enter(&first);
+        path.enter(&child);
+        let (chain, web) = path.original_direct_chain().unwrap();
+        assert_eq!(chain.len(), 3);
+        assert_eq!(chain[2].folder(), &child.folder());
+        assert_eq!(chain[2].parent_id(), first.id);
+        assert_eq!(chain[2].name(), child.name);
+        assert_eq!(chain[2].e_tag(), "v1");
+        assert_eq!(web, root.web_url);
+        path.go_to(1);
+        assert_eq!(path.original_direct_chain().unwrap().0.len(), 2);
+
+        // Linked folder with same actual drive, parent and name is not
+        // admitted when the core has cleared its tag. A later real child
+        // must never re-establish provenance through that alias.
+        let mut alias = child.clone();
+        alias.e_tag = None;
+        path.enter(&alias);
+        let actual_child = direct_folder("Nested", &alias.id);
+        path.enter(&actual_child);
+        assert!(path.original_direct_chain().is_none());
+        assert_eq!(path.current(), &actual_child.folder());
+        path.go_to(2);
+        assert!(path.original_direct_chain().is_none());
+        path.go_to(1);
+        assert_eq!(path.original_direct_chain().unwrap().0.len(), 2);
+        path.enter(&child);
+        assert_eq!(path.original_direct_chain().unwrap().0.len(), 3);
+    }
+
+    #[test]
+    fn library_path_original_direct_chain_refuses_unknown_cross_drive_and_cycles() {
+        let root = direct_folder("Channel", "library-root");
+        let mut missing = root.clone();
+        missing.e_tag = None;
+        let mut legacy = LibraryPath::from_channel_root(&missing);
+        legacy.enter(&direct_folder("Nested", &root.id));
+        assert!(legacy.original_direct_chain().is_none());
+        let ordinary = LibraryPath::new(Crumb {
+            name: root.name.clone(), folder: root.folder(), web_url: root.web_url.clone(),
+        });
+        assert!(ordinary.original_direct_chain().is_none());
+        let mut foreign = direct_folder("Foreign", &root.id);
+        foreign.drive_id = "other-drive".into();
+        let wrong_parent = direct_folder("Wrong", "not-root");
+        let mut duplicate = direct_folder("Duplicate", &root.id);
+        duplicate.id = root.id.clone();
+        let mut parent_alias = direct_folder("Parent", &root.id);
+        parent_alias.id = "library-root".into();
+        for entry in [foreign, wrong_parent, duplicate, parent_alias] {
+            let mut path = LibraryPath::from_channel_root(&root);
+            path.enter(&entry);
+            assert!(path.original_direct_chain().is_none());
+            assert_eq!(path.crumbs().len(), 2);
+        }
+    }
+
+    #[test]
+    fn library_path_original_direct_chain_has_bounded_depth() {
+        let root = direct_folder("Channel", "library-root");
+        let mut path = LibraryPath::from_channel_root(&root);
+        let mut previous = root.id.clone();
+        for depth in 1..MAX_DIRECT_LIBRARY_CRUMBS {
+            let folder = direct_folder(&format!("Folder{depth}"), &previous);
+            previous = folder.id.clone();
+            path.enter(&folder);
+        }
+        assert_eq!(path.original_direct_chain().unwrap().0.len(), MAX_DIRECT_LIBRARY_CRUMBS);
+        path.enter(&direct_folder("TooDeep", &previous));
+        assert!(path.original_direct_chain().is_none());
+        path.go_to(MAX_DIRECT_LIBRARY_CRUMBS - 1);
+        assert_eq!(path.original_direct_chain().unwrap().0.len(), MAX_DIRECT_LIBRARY_CRUMBS);
     }
 
     #[test]
