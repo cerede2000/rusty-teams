@@ -341,6 +341,12 @@ pub trait Remote {
         Err(FolderDownloadApiError::Unsupported)
     }
 
+    /// Mock/alternate transports have no native file admission authority.
+    /// The actual Graph remote reserves its current and home Session families.
+    fn begin_ordinary_file_workflow(&self) -> Result<Vec<session::OrdinaryFileLease>> {
+        Ok(Vec::new())
+    }
+
     async fn create_folder(&self, _parent: &DriveFolder, _name: &str) -> Result<DriveEntry> {
         Err(Error::Unsupported("creating a folder"))
     }
@@ -1455,6 +1461,10 @@ impl Remote for Graph {
     ) -> std::result::Result<FolderDownloadOperation<'a>, FolderDownloadApiError> {
         Graph::folder_download_operation(self, manifest, cancelled)
             .map_err(FolderDownloadApiError::Operation)
+    }
+
+    fn begin_ordinary_file_workflow(&self) -> Result<Vec<session::OrdinaryFileLease>> {
+        Ok(Graph::begin_ordinary_file_workflow(self)?)
     }
 
     async fn create_folder(&self, parent: &DriveFolder, name: &str) -> Result<DriveEntry> {
