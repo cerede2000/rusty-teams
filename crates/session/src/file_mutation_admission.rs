@@ -66,7 +66,7 @@ impl FileMutationAdmission {
 
 /// Non-clone owning lease: retain it across the entire logical mutation,
 /// including its preflight and any asynchronous completion/cleanup.
-pub(crate) struct OrdinaryFileLease {
+pub struct OrdinaryFileLease {
     admission: FileMutationAdmission,
 }
 
