@@ -108,7 +108,7 @@ const NOT_CONNECTED: &str = "not connected";
 /// or it is a GET that is safe to repeat. A write that timed out or lost its connection may
 /// have arrived, sending it again could post a message twice.
 pub(crate) fn page_may_retry(request: &Request, answer: &ApiResponse) -> bool {
-    if answer.status != 0 {
+    if request.no_retry || answer.status != 0 {
         return false;
     }
     let Some(reason) = answer.body.as_str() else {
@@ -529,7 +529,8 @@ impl NativeHttp {
                 .await?;
             *answered = true;
             let status = response.status().as_u16();
-            if is_redirect(status)
+            if !request.no_redirects
+                && is_redirect(status)
                 && redirects < MAX_REDIRECTS
                 && let Some(next) = redirect_url(&url, &response)
             {
@@ -969,6 +970,48 @@ mod tests {
         assert!(!page_may_retry(&request, &answer));
         let error = crate::Error::api(answer.status, &request.url, answer.body);
         assert!(error.is_native_request_timeout());
+    }
+
+    #[tokio::test]
+    async fn strict_anonymous_write_never_follows_even_same_origin_redirect() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let target = format!("{base}/upload");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut socket).await;
+            assert!(request.starts_with("PUT /upload"));
+            socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {base}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(300), listener.accept())
+                    .await
+                    .is_err()
+            );
+        });
+        let http = NativeHttp::new(Duration::from_secs(5), 1024).unwrap();
+        let mut request = Request::anonymous_bytes(Method::Put, target, vec![], "YWJj".into());
+        request.no_redirects = true;
+        request.no_retry = true;
+        let answer = http.execute(&request, None).await;
+        assert_eq!(answer.status, 307);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn strict_write_does_not_fall_back_to_page_after_connection_failure() {
+        let (_unused, address) = unused_port();
+        let http = NativeHttp::new(Duration::from_secs(10), 1024).unwrap();
+        let mut request = Request::anonymous_bytes(
+            Method::Put,
+            format!("http://{address}/"),
+            vec![],
+            "YWJj".into(),
+        );
+        request.no_retry = true;
+        let answer = http.execute(&request, None).await;
+        assert_eq!(answer.status, 0);
+        assert!(!page_may_retry(&request, &answer));
     }
 
     #[tokio::test]
