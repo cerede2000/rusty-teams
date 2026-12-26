@@ -1,17 +1,17 @@
-name: Strict library version history validation
+name: Strict library version history Graph and core validation
 on:
   push:
-    branches: [ci/1127-version-history-strict]
+    branches: [ci/1127-version-history-strict-core]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-version-history-strict
+  group: library-version-history-strict-core
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 286121eb1a12bf4ecedf20732325fca1f80c9be2
+  SOURCE_SHA: afbce43f719b24dfcc1d7ec564c36a79a87ea77a
 jobs:
   demo:
     name: Linux access overview cold token isolation validation
