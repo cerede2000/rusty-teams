@@ -413,6 +413,41 @@ impl Session {
         result
     }
 
+    /// Read-only, private native channel-folder proof. This does not submit
+    /// a creation and is not exposed to the UI/Graph API yet. The future
+    /// caller must prove its original navigation provenance and keep the
+    /// operation bound to the exact account/engine/folder generation.
+    #[allow(dead_code)]
+    pub(crate) async fn preflight_original_folder_once(
+        &self,
+        key: (u64, u64),
+        request: crate::strict_folder_create::OriginalFolderRequest,
+        cancelled: &AtomicBool,
+    ) -> std::result::Result<crate::FolderCreateAnchor, crate::StrictFolderCreateError> {
+        use crate::{strict_content, strict_folder_create as folder, StrictFolderCreateError};
+        let deadline = folder::preflight_deadline();
+        if !strict_content::current(self, key, cancelled) {
+            return Err(StrictFolderCreateError::Stopped);
+        }
+        if self.config.apps != &App::ALL {
+            return Err(StrictFolderCreateError::Unsupported);
+        }
+        let native = self.native.as_ref().ok_or(StrictFolderCreateError::Unsupported)?;
+        if native.is_down(crate::scope::GRAPH) {
+            return Err(StrictFolderCreateError::Unavailable);
+        }
+        let scope = Scope::graph("Files.ReadWrite");
+        let (app, token) = folder::bounded(self, key, cancelled, deadline, async {
+            native.folder_preflight_token(self, &scope).await.ok_or(StrictFolderCreateError::Unavailable)
+        }).await?;
+        if app != App::Teams {
+            return Err(StrictFolderCreateError::Unsupported);
+        }
+        // One absolute deadline includes both the token lookup and HTTP
+        // response bodies. 401/403 never trigger a retry or token mutation.
+        folder::read_original_chain(self, key, request, cancelled, &token, deadline).await
+    }
+
     /// Key shared by clones of the same session/tenant, distinct across [`Session::with_transport`]
     /// and [`Session::in_tenant`], and bumped on [`Session::end_token_cooldowns`] / [`Session::close`].
     pub fn cache_key(&self) -> (u64, u64) {
