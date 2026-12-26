@@ -245,7 +245,10 @@ impl LibraryWriteContext {
     fn session_owner_current(&self, state: &AppState) -> bool {
         if self.demo != state.mode.demo
             || self.account.as_deref() != state.account.name()
-            || !self.store.upgrade().is_some_and(|store| Arc::ptr_eq(&store, &state.store))
+            || !self
+                .store
+                .upgrade()
+                .is_some_and(|store| Arc::ptr_eq(&store, &state.store))
         {
             return false;
         }
@@ -253,15 +256,17 @@ impl LibraryWriteContext {
             (None, None, None) => self.demo,
             (Some(previous), Some(current), Some(guard)) if !self.demo => {
                 let session = current.remote().session();
-                previous.upgrade().is_some_and(|engine| Arc::ptr_eq(&engine, current))
+                previous
+                    .upgrade()
+                    .is_some_and(|engine| Arc::ptr_eq(&engine, current))
                     && Arc::ptr_eq(current.store(), &state.store)
                     && guard.is_current()
                     && guard.expected_key() == session.cache_key()
                     && !session.is_revoked()
             }
-            (Some(previous), Some(current), None) if self.demo => {
-                previous.upgrade().is_some_and(|engine| Arc::ptr_eq(&engine, current))
-            }
+            (Some(previous), Some(current), None) if self.demo => previous
+                .upgrade()
+                .is_some_and(|engine| Arc::ptr_eq(&engine, current)),
             _ => false,
         }
     }
@@ -2371,7 +2376,12 @@ impl ConversationView {
         {
             return;
         }
-        if !self.shared.ordinary_editor_context.as_ref().is_some_and(|context| self.library_write_context_current(context, cx)) {
+        if !self
+            .shared
+            .ordinary_editor_context
+            .as_ref()
+            .is_some_and(|context| self.library_write_context_current(context, cx))
+        {
             self.shared.clear_edit();
             self.show_notice(&tr("shared_tab.item_changed"), cx);
             return;
@@ -2394,7 +2404,9 @@ impl ConversationView {
             }
         };
         if let Some(entry) = self.shared.rename_entry.clone() {
-            if !self.library_mutation_allowed(cx) || !matches!(&self.shared.listing, Listing::Ready(entries) if entries.contains(&entry)) {
+            if !self.library_mutation_allowed(cx)
+                || !matches!(&self.shared.listing, Listing::Ready(entries) if entries.contains(&entry))
+            {
                 return;
             }
             let name = format!("{name}{}", split_extension(&entry).1);
@@ -2498,7 +2510,12 @@ impl ConversationView {
         {
             self.shared.access_overview = None;
         }
-        if self.shared.ordinary_editor_context.as_ref().is_some_and(|context| !self.library_write_context_current(context, cx)) {
+        if self
+            .shared
+            .ordinary_editor_context
+            .as_ref()
+            .is_some_and(|context| !self.library_write_context_current(context, cx))
+        {
             self.shared.clear_edit();
         }
         let Some(batch) = self.shared.bulk_delete_cancel.as_ref() else {
@@ -2830,19 +2847,31 @@ impl ConversationView {
 
     /// This reserves the known Graph file workflow families before a native
     /// picker or local read is started. Demo remains entirely local.
-    fn ordinary_library_workflow(&self, cx: &App) -> Result<Vec<session::OrdinaryFileLease>, String> {
+    fn ordinary_library_workflow(
+        &self,
+        cx: &App,
+    ) -> Result<Vec<session::OrdinaryFileLease>, String> {
         let state = self.app.read(cx);
         if state.mode.demo {
             return Ok(Vec::new());
         }
-        let engine = state.engine.as_ref().ok_or_else(|| tr("conversation.notice.not_connected"))?;
-        engine.begin_ordinary_file_workflow().map_err(|error| short_error(&error))
+        let engine = state
+            .engine
+            .as_ref()
+            .ok_or_else(|| tr("conversation.notice.not_connected"))?;
+        engine
+            .begin_ordinary_file_workflow()
+            .map_err(|error| short_error(&error))
     }
 
     fn library_write_context(&self, cx: &App) -> Option<LibraryWriteContext> {
         let state = self.app.read(cx);
-        if !self.shared_active() || self.covered || self.shared.scope != SharedScope::Library
-            || !state.shown || state.mode.read_only || self.access_overview_active(cx)
+        if !self.shared_active()
+            || self.covered
+            || self.shared.scope != SharedScope::Library
+            || !state.shown
+            || state.mode.read_only
+            || self.access_overview_active(cx)
             || !matches!(&self.shared.listing, Listing::Ready(_))
         {
             return None;
@@ -2877,7 +2906,11 @@ impl ConversationView {
 
     /// The bulk worker advances its own generation when it is admitted.
     /// Its exact operation generation is separately checked at each dispatch.
-    fn library_write_context_identity_current(&self, original: &LibraryWriteContext, cx: &App) -> bool {
+    fn library_write_context_identity_current(
+        &self,
+        original: &LibraryWriteContext,
+        cx: &App,
+    ) -> bool {
         let Some(current) = self.library_write_context(cx) else {
             return false;
         };
@@ -2890,15 +2923,18 @@ impl ConversationView {
             && original.store.strong_count() > 0
             && match (&original.engine, &current.engine) {
                 (None, None) => original.demo,
-                (Some(previous), Some(now)) => Weak::ptr_eq(previous, now)
-                    && previous.strong_count() > 0,
+                (Some(previous), Some(now)) => {
+                    Weak::ptr_eq(previous, now) && previous.strong_count() > 0
+                }
                 _ => false,
             }
             && match (&original.session, &current.session) {
                 (None, None) => original.demo,
-                (Some(previous), Some(now)) => previous.is_current()
-                    && now.is_current()
-                    && previous.expected_key() == now.expected_key(),
+                (Some(previous), Some(now)) => {
+                    previous.is_current()
+                        && now.is_current()
+                        && previous.expected_key() == now.expected_key()
+                }
                 _ => false,
             }
     }
@@ -2911,7 +2947,8 @@ impl ConversationView {
     }
 
     fn upload_picker_context_current(&self, original: &LibraryWriteContext, cx: &App) -> bool {
-        self.shared.mutation_running.is_none() && !self.access_overview_active(cx)
+        self.shared.mutation_running.is_none()
+            && !self.access_overview_active(cx)
             && self.library_write_context_current(original, cx)
     }
 
@@ -2990,8 +3027,10 @@ impl ConversationView {
             });
             return;
         }
-        if self.pane != ChannelPane::Shared || self.shared.scope != SharedScope::Library
-            || self.covered || !self.app.read(cx).shown
+        if self.pane != ChannelPane::Shared
+            || self.shared.scope != SharedScope::Library
+            || self.covered
+            || !self.app.read(cx).shown
             || !matches!(&self.shared.listing, Listing::Ready(_))
         {
             return;
@@ -3845,13 +3884,16 @@ mod tests {
                 assert!(!original.session_owner_current(view.app.read(cx)));
                 app.update(cx, |state, _| state.account = account);
                 let store = view.app.read(cx).store.clone();
-                app.update(cx, |state, _| state.store = Arc::new(store::Store::open_in_memory().unwrap()));
+                app.update(cx, |state, _| {
+                    state.store = Arc::new(store::Store::open_in_memory().unwrap())
+                });
                 assert!(!original.session_owner_current(view.app.read(cx)));
                 app.update(cx, |state, _| state.store = store);
                 assert!(original.session_owner_current(view.app.read(cx)));
                 let cancelled = Arc::new(AtomicBool::new(false));
                 view.shared.bulk_delete_cancel = Some(BulkDeleteCancellation {
-                    flag: cancelled.clone(), engine: Arc::downgrade(&engine),
+                    flag: cancelled.clone(),
+                    engine: Arc::downgrade(&engine),
                     original: Some(original.clone()),
                 });
                 view.shared.ordinary_editor_context = Some(original.clone());
@@ -3888,14 +3930,21 @@ mod tests {
         crate::demo::seed(&store);
         let (handle, view) = cx.update(|cx| {
             let app = cx.new(|_| {
-                let mut state = AppState::new(store, Mode { demo: true, ..Default::default() });
+                let mut state = AppState::new(
+                    store,
+                    Mode {
+                        demo: true,
+                        ..Default::default()
+                    },
+                );
                 state.sidebar.teams = state.store.sidebar().unwrap().teams;
                 state.selection = Some(Selection::Channel("demo-channel-1-1".into()));
                 state
             });
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| ConversationView::new(app, window, cx))
-            }).unwrap()
+            })
+            .unwrap()
         });
         cx.update_window(handle, |_, window, cx| {
             view.update(cx, |view, cx| {
@@ -4076,7 +4125,7 @@ mod tests {
                 view.shared.bulk_delete_cancel = Some(super::BulkDeleteCancellation {
                     flag: token.clone(),
                     engine: super::Weak::new(),
-            original: None,
+                    original: None,
                 });
                 let app = view.app.clone();
                 app.update(cx, |state, _| state.selection = None);
@@ -4087,7 +4136,7 @@ mod tests {
                 view.shared.bulk_delete_cancel = Some(super::BulkDeleteCancellation {
                     flag: next.clone(),
                     engine: super::Weak::new(),
-            original: None,
+                    original: None,
                 });
                 view.enter_draft(window, cx);
                 assert!(next.load(Ordering::Acquire));
@@ -4096,7 +4145,7 @@ mod tests {
                 view.shared.bulk_delete_cancel = Some(super::BulkDeleteCancellation {
                     flag: changed.clone(),
                     engine: super::Weak::new(),
-            original: None,
+                    original: None,
                 });
                 view.on_app_event(&app, &AppEvent::EngineReady, window, cx);
                 assert!(changed.load(Ordering::Acquire));
