@@ -7,10 +7,24 @@
 //! the one-shot write lane. Only a fixed Graph POST and independent GET can
 //! produce the creation receipt. No caller-supplied request URL or headers.
 
-use crate::{Session, scope::GRAPH, strict_content::{self, path_id}, trusted_url::library_sharepoint_url};
-use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE};
+use crate::{
+    Session,
+    scope::GRAPH,
+    strict_content::{self, path_id},
+    trusted_url::library_sharepoint_url,
+};
+use reqwest::header::{
+    ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE,
+};
 use serde_json::{Value, json};
-use std::{collections::HashSet, fmt, fmt::Write as _, future::Future, sync::{Arc, atomic::AtomicBool}, time::Duration};
+use std::{
+    collections::HashSet,
+    fmt,
+    fmt::Write as _,
+    future::Future,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 use tokio::time::{Instant, sleep, sleep_until};
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
@@ -200,7 +214,13 @@ pub(crate) struct OriginalFolderIdentity {
     e_tag: String,
 }
 impl OriginalFolderIdentity {
-    pub(crate) fn new(drive: &str, item: &str, parent: &str, name: &str, e_tag: &str) -> Result<Self> {
+    pub(crate) fn new(
+        drive: &str,
+        item: &str,
+        parent: &str,
+        name: &str,
+        e_tag: &str,
+    ) -> Result<Self> {
         if ![drive, item, parent].into_iter().all(path_id)
             || item == parent
             || !safe_name(name)
@@ -390,7 +410,12 @@ pub(crate) fn preflight_deadline() -> Instant {
     Instant::now() + PREFLIGHT_LIMIT
 }
 
-fn check(session: &Session, key: (u64, u64), cancelled: &AtomicBool, deadline: Instant) -> Result<()> {
+fn check(
+    session: &Session,
+    key: (u64, u64),
+    cancelled: &AtomicBool,
+    deadline: Instant,
+) -> Result<()> {
     if !strict_content::current(session, key, cancelled) {
         return Err(StrictFolderCreateError::Stopped);
     }
@@ -458,20 +483,29 @@ async fn get_original_json(
     let encodings = headers.get_all(CONTENT_ENCODING);
     let mut encodings = encodings.iter();
     if encodings.next().is_some_and(|value| {
-        value.to_str().ok().is_none_or(|value| !value.eq_ignore_ascii_case("identity"))
-    }) || encodings.next().is_some() || headers.contains_key(CONTENT_RANGE) {
+        value
+            .to_str()
+            .ok()
+            .is_none_or(|value| !value.eq_ignore_ascii_case("identity"))
+    }) || encodings.next().is_some()
+        || headers.contains_key(CONTENT_RANGE)
+    {
         return Err(StrictFolderCreateError::Unavailable);
     }
     let lengths = headers.get_all(CONTENT_LENGTH);
     let mut lengths = lengths.iter();
     let length = if let Some(value) = lengths.next() {
-        let digits = value.to_str().ok()
+        let digits = value
+            .to_str()
+            .ok()
             .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
             .ok_or(StrictFolderCreateError::Unavailable)?;
         if lengths.next().is_some() {
             return Err(StrictFolderCreateError::Unavailable);
         }
-        let length = digits.parse::<usize>().map_err(|_| StrictFolderCreateError::Limit)?;
+        let length = digits
+            .parse::<usize>()
+            .map_err(|_| StrictFolderCreateError::Limit)?;
         if length > MAX_METADATA_BODY || length > *remaining {
             return Err(StrictFolderCreateError::Limit);
         }
@@ -480,7 +514,11 @@ async fn get_original_json(
         None
     };
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| StrictFolderCreateError::Unavailable)? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| StrictFolderCreateError::Unavailable)?
+    {
         check(session, key, cancelled, deadline)?;
         if chunk.len() > MAX_METADATA_BODY.saturating_sub(bytes.len()) || chunk.len() > *remaining {
             return Err(StrictFolderCreateError::Limit);
@@ -509,7 +547,10 @@ pub(crate) async fn read_original_chain(
     deadline: Instant,
 ) -> Result<FolderCreateAnchor> {
     let client = strict_content::client().ok_or(StrictFolderCreateError::Unavailable)?;
-    read_original_chain_from(&client, session, key, request, cancelled, token, deadline, GRAPH).await
+    read_original_chain_from(
+        &client, session, key, request, cancelled, token, deadline, GRAPH,
+    )
+    .await
 }
 
 async fn read_original_chain_from(
@@ -525,22 +566,39 @@ async fn read_original_chain_from(
     bounded(session, key, cancelled, deadline, async {
         let mut remaining = MAX_METADATA_TOTAL;
         let root = get_original_json(
-            client, &format!("{base}{}", request.channel_path()), token, session, key, cancelled, deadline, &mut remaining,
-        ).await?;
+            client,
+            &format!("{base}{}", request.channel_path()),
+            token,
+            session,
+            key,
+            cancelled,
+            deadline,
+            &mut remaining,
+        )
+        .await?;
         // Never follow a wrong channel anchor with further ID requests.
         request.folders[0].verify(&root, &request.origin_host, true)?;
         let mut fixed = Vec::with_capacity(request.folders.len());
         for (expected, path) in request.folders.iter().zip(request.fixed_paths()) {
             let item = get_original_json(
-                client, &format!("{base}{path}"), token, session, key, cancelled, deadline, &mut remaining,
-            ).await?;
+                client,
+                &format!("{base}{path}"),
+                token,
+                session,
+                key,
+                cancelled,
+                deadline,
+                &mut remaining,
+            )
+            .await?;
             expected.verify(&item, &request.origin_host, true)?;
             fixed.push(item);
         }
         let proof = OriginalFolderChain::new(request, &root, &fixed)?;
         check(session, key, cancelled, deadline)?;
         Ok(FolderCreateAnchor::new(key, proof))
-    }).await
+    })
+    .await
 }
 
 /// A verified receipt is only constructed by the module's response projector.
@@ -1259,22 +1317,33 @@ mod tests {
         Session::with_transport(
             crate::test_tab::ScriptedTab::answering(vec![]),
             crate::SessionConfig::default(),
-        ).await.unwrap()
+        )
+        .await
+        .unwrap()
     }
 
     fn two_folder_request() -> (OriginalFolderRequest, Value, Value) {
         let root = folder("channelroot", "libraryroot", "General", "r1");
         let child = folder("child", "channelroot", "Projects", "c1");
-        let request = OriginalFolderRequest::new(TEAM, CHANNEL, &[
-            identity("channelroot", "libraryroot", "General", "r1"),
-            identity("child", "channelroot", "Projects", "c1"),
-        ], ROOT_WEB).unwrap();
+        let request = OriginalFolderRequest::new(
+            TEAM,
+            CHANNEL,
+            &[
+                identity("channelroot", "libraryroot", "General", "r1"),
+                identity("child", "channelroot", "Projects", "c1"),
+            ],
+            ROOT_WEB,
+        )
+        .unwrap();
         (request, root, child)
     }
 
     fn json_response(value: &Value) -> String {
         let body = value.to_string();
-        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
     }
 
     async fn read_http_request(stream: &mut tokio::net::TcpStream) -> String {
@@ -1282,7 +1351,10 @@ mod tests {
         let mut request = Vec::new();
         let mut buf = [0; 4096];
         loop {
-            let count = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await.unwrap().unwrap();
+            let count = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
             assert!(count > 0);
             request.extend_from_slice(&buf[..count]);
             assert!(request.len() < 16384);
@@ -1293,19 +1365,29 @@ mod tests {
         String::from_utf8(request).unwrap()
     }
 
-    async fn original_fixture(responses: Vec<String>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    async fn original_fixture(
+        responses: Vec<String>,
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
         use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
             let mut observed = Vec::new();
             for response in responses {
-                let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await.unwrap().unwrap();
+                let (mut stream, _) =
+                    tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
                 observed.push(read_http_request(&mut stream).await);
                 let _ = stream.write_all(response.as_bytes()).await;
                 let _ = stream.shutdown().await;
             }
-            assert!(tokio::time::timeout(Duration::from_millis(150), listener.accept()).await.is_err());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(150), listener.accept())
+                    .await
+                    .is_err()
+            );
             observed
         });
         (format!("http://{addr}"), task)
@@ -1319,18 +1401,31 @@ mod tests {
         let session = test_session().await;
         let stopped = AtomicBool::new(false);
         let result = read_original_chain_from(
-            &strict_content::client().unwrap(), &session, session.cache_key(),
-            request, &stopped, "synthetic-token", preflight_deadline(), &base,
-        ).await;
+            &strict_content::client().unwrap(),
+            &session,
+            session.cache_key(),
+            request,
+            &stopped,
+            "synthetic-token",
+            preflight_deadline(),
+            &base,
+        )
+        .await;
         (result, task.await.unwrap())
     }
 
     #[tokio::test]
     async fn strict_folder_preflight_reads_only_exact_channel_and_fixed_id_paths() {
         let (request, root, child) = two_folder_request();
-        let (result, observed) = run_original_fixture(request, vec![
-            json_response(&root), json_response(&root), json_response(&child),
-        ]).await;
+        let (result, observed) = run_original_fixture(
+            request,
+            vec![
+                json_response(&root),
+                json_response(&root),
+                json_response(&child),
+            ],
+        )
+        .await;
         let anchor = result.unwrap();
         assert_eq!(anchor.item, "child");
         assert_eq!(anchor.drive, "b!drive");
@@ -1352,13 +1447,20 @@ mod tests {
     async fn strict_folder_preflight_refuses_wrong_root_and_changed_fixed_crumb() {
         let (request, root, mut child) = two_folder_request();
         let other = folder("different", "libraryroot", "General", "r1");
-        let (wrong, observed) = run_original_fixture(request.clone(), vec![json_response(&other)]).await;
+        let (wrong, observed) =
+            run_original_fixture(request.clone(), vec![json_response(&other)]).await;
         assert!(matches!(wrong, Err(StrictFolderCreateError::Changed)));
         assert_eq!(observed.len(), 1);
         child["parentReference"]["id"] = json!("elsewhere");
-        let (moved, observed) = run_original_fixture(request, vec![
-            json_response(&root), json_response(&root), json_response(&child),
-        ]).await;
+        let (moved, observed) = run_original_fixture(
+            request,
+            vec![
+                json_response(&root),
+                json_response(&root),
+                json_response(&child),
+            ],
+        )
+        .await;
         assert!(matches!(moved, Err(StrictFolderCreateError::Changed)));
         assert_eq!(observed.len(), 3);
     }
@@ -1393,7 +1495,9 @@ mod tests {
             let mut raw = folder(&id, &previous, &name, "v1");
             raw["padding"] = json!("x".repeat(MAX_METADATA_BODY - 700));
             expected.push(identity(&id, &previous, &name, "v1"));
-            if index == 0 { response.push(json_response(&raw)); }
+            if index == 0 {
+                response.push(json_response(&raw));
+            }
             response.push(json_response(&raw));
             previous = id;
         }
@@ -1415,14 +1519,23 @@ mod tests {
             let base = format!("http://{}", listener.local_addr().unwrap());
             let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
             let server = tokio::spawn(async move {
-                let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await.unwrap().unwrap();
+                let (mut stream, _) =
+                    tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
                 read_http_request(&mut stream).await;
                 if partial_body {
-                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{").await.unwrap();
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+                        .await
+                        .unwrap();
                 }
                 ready_tx.send(()).unwrap();
                 let mut buf = [0; 1];
-                let result = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await.unwrap();
+                let result = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf))
+                    .await
+                    .unwrap();
                 assert!(matches!(result, Ok(0) | Err(_)));
             });
             let session = test_session().await;
@@ -1430,7 +1543,10 @@ mod tests {
             let cancelled = AtomicBool::new(false);
             let client = strict_content::client().unwrap();
             let stop = async {
-                tokio::time::timeout(Duration::from_secs(3), ready_rx).await.unwrap().unwrap();
+                tokio::time::timeout(Duration::from_secs(3), ready_rx)
+                    .await
+                    .unwrap()
+                    .unwrap();
                 if revoke {
                     session.revoke();
                 } else {
@@ -1438,7 +1554,16 @@ mod tests {
                 }
             };
             let (result, ()) = tokio::join!(
-                read_original_chain_from(&client, &session, session.cache_key(), request, &cancelled, "synthetic-token", preflight_deadline(), &base),
+                read_original_chain_from(
+                    &client,
+                    &session,
+                    session.cache_key(),
+                    request,
+                    &cancelled,
+                    "synthetic-token",
+                    preflight_deadline(),
+                    &base
+                ),
                 stop,
             );
             assert!(matches!(result, Err(StrictFolderCreateError::Stopped)));
@@ -1451,13 +1576,23 @@ mod tests {
         let session = test_session().await;
         let (request, _, _) = two_folder_request();
         let cancelled = AtomicBool::new(false);
-        let page = session.preflight_original_folder_once(session.cache_key(), request.clone(), &cancelled).await;
+        let page = session
+            .preflight_original_folder_once(session.cache_key(), request.clone(), &cancelled)
+            .await;
         assert!(matches!(page, Err(StrictFolderCreateError::Unsupported)));
         let stale_key = (session.cache_key().0, session.cache_key().1 + 1);
-        let stale = session.preflight_original_folder_once(stale_key, request, &cancelled).await;
+        let stale = session
+            .preflight_original_folder_once(stale_key, request, &cancelled)
+            .await;
         assert!(matches!(stale, Err(StrictFolderCreateError::Stopped)));
-        let expired: Result<()> = bounded(&session, session.cache_key(), &cancelled, Instant::now(), async { panic!("expired work must not start") }).await;
+        let expired: Result<()> = bounded(
+            &session,
+            session.cache_key(),
+            &cancelled,
+            Instant::now(),
+            async { panic!("expired work must not start") },
+        )
+        .await;
         assert_eq!(expired, Err(StrictFolderCreateError::Limit));
     }
-
 }
