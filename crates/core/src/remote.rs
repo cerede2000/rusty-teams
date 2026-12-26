@@ -307,6 +307,19 @@ pub trait Remote {
         Err(session::AccessOverviewError::Unsupported)
     }
 
+    fn original_folder_preflight_guard(&self) -> Option<session::SessionEpochGuard> {
+        None
+    }
+
+    async fn preflight_original_folder_once(
+        &self,
+        _expected_key: (u64, u64),
+        _request: session::OriginalFolderRequest,
+        _cancelled: &AtomicBool,
+    ) -> std::result::Result<session::FolderCreateAnchor, session::StrictFolderCreateError> {
+        Err(session::StrictFolderCreateError::Unsupported)
+    }
+
     fn can_attempt_folder_download(&self) -> bool {
         false
     }
@@ -1402,6 +1415,19 @@ impl Remote for Graph {
             return Err(session::AccessOverviewError::Unsupported);
         }
         Graph::library_access_overview(self, parent, listed, expected_key, cancelled).await
+    }
+
+    fn original_folder_preflight_guard(&self) -> Option<session::SessionEpochGuard> {
+        Graph::original_folder_preflight_guard(self)
+    }
+
+    async fn preflight_original_folder_once(
+        &self,
+        expected_key: (u64, u64),
+        request: session::OriginalFolderRequest,
+        cancelled: &AtomicBool,
+    ) -> std::result::Result<session::FolderCreateAnchor, session::StrictFolderCreateError> {
+        Graph::preflight_original_folder_once(self, expected_key, request, cancelled).await
     }
 
     fn can_attempt_folder_download(&self) -> bool {
