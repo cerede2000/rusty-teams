@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 57f2825ad2e1fe86911a57fa3dbba0aa970f37a0
+  SOURCE_SHA: a010287492f9c97fa05bf57763fad53fe61f1ddc
 jobs:
   demo:
     name: Linux Downloads layout validation
