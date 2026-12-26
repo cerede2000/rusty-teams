@@ -538,7 +538,7 @@ impl Render for DownloadsDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::{DOWNLOADS_DIALOG_TAG, DOWNLOADS_EMPTY_TAG, DownloadsDialog, row_selector};
+    use super::{DOWNLOADS_DIALOG_TAG, DOWNLOADS_EMPTY_TAG, DownloadsDialog};
     use crate::app_state::AppState;
     use app_base::downloads::DownloadKey;
     use gpui_kit::{
@@ -578,7 +578,9 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let card = cx.debug_bounds(DOWNLOADS_DIALOG_TAG).unwrap();
-        let row = cx.debug_bounds(&row_selector(0)).expect("saved row exists");
+        let row = cx
+            .debug_bounds("downloads-dialog/row-0")
+            .expect("saved row exists");
         let body = cx
             .debug_bounds("downloads-rows")
             .expect("scroll body exists");
