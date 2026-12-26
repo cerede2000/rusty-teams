@@ -2183,6 +2183,16 @@ impl ConversationView {
     pub(super) fn upload_paths(
         &mut self, paths: Vec<PathBuf>, window_handle: AnyWindowHandle, cx: &mut Context<Self>,
     ) {
+        if self.shared.mutation_running.is_some() || self.shared.upload_batch.is_some()
+            || self.shared.creations_running != 0
+        {
+            self.show_notice(&tr("shared_tab.change_running"), cx);
+            return;
+        }
+        if self.app.read(cx).mode.read_only {
+            self.show_notice(&tr("conversation.notice.read_only_nothing_changed"), cx);
+            return;
+        }
         let Some(original) = self.library_upload_context(cx) else { return; };
         self.start_explicit_library_upload(paths, original, window_handle, cx);
     }
@@ -2191,7 +2201,7 @@ impl ConversationView {
         &mut self, paths: Vec<PathBuf>, original: LibraryUploadContext,
         window_handle: AnyWindowHandle, cx: &mut Context<Self>,
     ) {
-        if paths.is_empty() || self.shared.uploads_running != 0
+        if paths.is_empty() || self.shared.uploads_running != 0 || self.shared.upload_batch.is_some()
             || !self.library_upload_context_current(&original, cx)
         {
             return;
@@ -3116,6 +3126,34 @@ mod tests {
                     .any(|entry| entry.name == "Roadmap-Q4 1.pptx")
             );
         });
+
+        // A stale dialog cannot apply its confirmation even after the
+        // exact same folder is still displayed with a new generation.
+        start(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            view.update(cx, |view, _| view.shared.invalidate_library_generation());
+            window.press("enter", cx);
+        }).unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let view = view.read(cx);
+            let folder = view.shared.path.as_ref().unwrap().current();
+            assert_eq!(view.shared.uploads_running, 0);
+            assert!(!view.demo_library.children(&folder.item_id).iter().any(|entry| entry.name == "Roadmap-Q4 1.pptx"));
+        });
+
+        cx.update_window(handle, |_, _, cx| {
+            view.update(cx, |view, cx| {
+                let old = view.library_upload_context(cx).unwrap();
+                let app = view.app.clone();
+                app.update(cx, |state, cx| state.set_shown(false, cx));
+                assert!(!view.library_upload_context_current(&old, cx));
+                app.update(cx, |state, cx| state.set_shown(true, cx));
+                assert!(!view.library_upload_context_current(&old, cx));
+            });
+        }).unwrap();
 
         start(cx);
         cx.update_window(handle, |_, window, cx| {
