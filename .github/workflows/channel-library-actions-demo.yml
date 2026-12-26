@@ -1,17 +1,17 @@
 name: Access overview actual demo evidence
 on:
   push:
-    branches: [ci/1127-access-overview-screenshots]
+    branches: [ci/1127-version-history-strict-ui-demo]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-access-overview-demo
+  group: library-version-history-strict-demo
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: e0a8cbd0946c67558c6a700cfcb4ca995d33a808
+  SOURCE_SHA: f975fd58678bf231933525e051db4a401b37441c
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -186,27 +186,29 @@ jobs:
           fi
           locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Demo folder listing not visible"; exit 1; }
 
-          point="$(locate screenshots/demo-theme-folders.png "Screenshots.zip" 420 210 850 780)"
+          point="$(locate screenshots/demo-theme-folders.png "Postmortem-Draft.docx" 420 210 850 780)"
           read -r px py <<<"$point"
           xdotool mousemove "$px" "$py" click 3
           sleep 1
-          shot screenshots/demo-access-menu.png
-          click_label screenshots/demo-access-menu.png "Access overview read-only" 300 130 1270 790
+          shot screenshots/demo-version-menu.png
+          click_label screenshots/demo-version-menu.png "Version history read-only" 300 130 1270 790
           sleep 2
-          shot screenshots/demo-access-overview.png
-          locate screenshots/demo-access-overview.png "Access overview read-only" 390 120 1270 790
-          locate screenshots/demo-access-overview.png "Alex Demo" 390 120 1270 790
-          locate screenshots/demo-access-overview.png "Project Demo Team" 390 120 1270 790
-          locate screenshots/demo-access-overview.png "Organization" 390 120 1270 790
-          click_label screenshots/demo-access-overview.png "Close" 1150 120 1270 250
-          shot screenshots/demo-access-closed.png
-          locate screenshots/demo-access-closed.png "Screenshots.zip" 420 210 850 780
-          printf '%s\n' "Actual demo file row menu Access overview opened and closed. Visible synthetic person/group and organization link verified by OCR. No live SharePoint data used." > screenshots/UI-CHECKS.txt
+          shot screenshots/demo-version-history.png
+          locate screenshots/demo-version-history.png "Version history read-only" 390 120 1270 790
+          locate screenshots/demo-version-history.png "Version 3.0" 390 120 1270 790
+          locate screenshots/demo-version-history.png "Version 2.0" 390 120 1270 790
+          locate screenshots/demo-version-history.png "Version 1.0" 390 120 1270 790
+          locate screenshots/demo-version-history.png "Mara Lindqvist" 390 120 1270 790
+          locate screenshots/demo-version-history.png "Tobias Klein" 390 120 1270 790
+          click_label screenshots/demo-version-history.png "Close" 1150 120 1270 250
+          shot screenshots/demo-version-closed.png
+          locate screenshots/demo-version-closed.png "Postmortem-Draft.docx" 420 210 850 780
+          printf '%s\n' "Actual synthetic demo library file menu Version history opened and closed. Three numeric labels, known authors, read-only panel. No download/restore or live SharePoint data." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: library-access-overview-demo
+          name: library-version-history-strict-demo
           path: screenshots/
           if-no-files-found: warn
           retention-days: 7
