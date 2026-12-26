@@ -276,6 +276,24 @@ impl Graph {
             .await
     }
 
+    /// Eligibility guard for a native, read-only original-channel preflight.
+    pub fn original_folder_preflight_guard(&self) -> Option<session::SessionEpochGuard> {
+        self.session().original_folder_preflight_guard()
+    }
+
+    /// Fixed original channel and direct-ID GETs only. No path-based write,
+    /// alternate drive, scope or transport fallback.
+    pub async fn preflight_original_folder_once(
+        &self,
+        expected_key: (u64, u64),
+        request: session::OriginalFolderRequest,
+        cancelled: &AtomicBool,
+    ) -> std::result::Result<session::FolderCreateAnchor, session::StrictFolderCreateError> {
+        self.session()
+            .preflight_original_folder_once(expected_key, request, cancelled)
+            .await
+    }
+
     /// Graph DELETE of a driveItem sends it to the SharePoint recycle bin.
     /// PATCH updates only the name. Never use a path or a wildcard version for a mutation.
     pub async fn change_library_item(
