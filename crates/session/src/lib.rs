@@ -17,6 +17,7 @@ mod strict_content;
 // Folder-create prep; only read-only native preflight is exposed.
 #[allow(dead_code)]
 mod strict_folder_create;
+mod file_mutation_admission;
 mod strict_permissions;
 #[cfg(test)]
 mod test_tab;
