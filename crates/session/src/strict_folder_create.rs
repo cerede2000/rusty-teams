@@ -982,13 +982,21 @@ struct StrictFileCreateTarget {
 
 impl StrictFileCreateTarget {
     fn new(
-        anchor: &FolderCreateAnchor, ancestors: &[StrictCreatedFolder],
-        used_ids: &[String], name: &str, size: u64,
+        anchor: &FolderCreateAnchor,
+        ancestors: &[StrictCreatedFolder],
+        used_ids: &[String],
+        name: &str,
+        size: u64,
     ) -> Result<Self> {
         if ancestors.is_empty() || size == 0 || size > MAX_PLANNED_FILE_BYTES {
             return Err(StrictFolderCreateError::InvalidInput);
         }
-        let site = anchor.original.request.upload_site.clone().ok_or(StrictFolderCreateError::Unsupported)?;
+        let site = anchor
+            .original
+            .request
+            .upload_site
+            .clone()
+            .ok_or(StrictFolderCreateError::Unsupported)?;
         Ok(Self {
             parent: StrictFolderCreateTarget::new(anchor, ancestors, used_ids, name)?,
             site,
@@ -999,7 +1007,9 @@ impl StrictFileCreateTarget {
     fn session_path(&self) -> String {
         format!(
             "/v1.0/drives/{}/items/{}:/{}:/createUploadSession?@microsoft.graph.conflictBehavior=fail",
-            encode(&self.parent.anchor.drive), encode(self.parent.current_parent()), encode(&self.parent.name),
+            encode(&self.parent.anchor.drive),
+            encode(self.parent.current_parent()),
+            encode(&self.parent.name),
         )
     }
 
@@ -1011,11 +1021,30 @@ impl StrictFileCreateTarget {
         format!("bytes 0-{}/{}", self.size - 1, self.size)
     }
 
-    fn verify_ancestry(&self, channel: &Value, original: &[Value], ancestors: &[Value]) -> Result<()> {
-        verify_ancestry(&self.parent, channel, original, ancestors, OriginalRevision::Later)?;
-        if std::iter::once(channel).chain(original).chain(ancestors).any(|raw| {
-            raw.get("webUrl").and_then(Value::as_str).and_then(upload_site_path).as_deref() != Some(&self.site)
-        }) {
+    fn verify_ancestry(
+        &self,
+        channel: &Value,
+        original: &[Value],
+        ancestors: &[Value],
+    ) -> Result<()> {
+        verify_ancestry(
+            &self.parent,
+            channel,
+            original,
+            ancestors,
+            OriginalRevision::Later,
+        )?;
+        if std::iter::once(channel)
+            .chain(original)
+            .chain(ancestors)
+            .any(|raw| {
+                raw.get("webUrl")
+                    .and_then(Value::as_str)
+                    .and_then(upload_site_path)
+                    .as_deref()
+                    != Some(&self.site)
+            })
+        {
             return Err(StrictFolderCreateError::Changed);
         }
         Ok(())
@@ -1034,10 +1063,21 @@ fn valid_opaque_component(value: &str, path: bool) -> bool {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let Some(pair) = bytes.get(i + 1..i + 3) else { return false; };
-            if !pair.iter().all(u8::is_ascii_hexdigit) { return false; }
-            let Some(decoded) = std::str::from_utf8(pair).ok().and_then(|hex| u8::from_str_radix(hex, 16).ok()) else { return false; };
-            if decoded.is_ascii_control() || (path && matches!(decoded, b'/' | b'\\' | b'%' | b'?' | b'#')) {
+            let Some(pair) = bytes.get(i + 1..i + 3) else {
+                return false;
+            };
+            if !pair.iter().all(u8::is_ascii_hexdigit) {
+                return false;
+            }
+            let Some(decoded) = std::str::from_utf8(pair)
+                .ok()
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            else {
+                return false;
+            };
+            if decoded.is_ascii_control()
+                || (path && matches!(decoded, b'/' | b'\\' | b'%' | b'?' | b'#'))
+            {
                 return false;
             }
             i += 3;
@@ -1051,19 +1091,29 @@ fn valid_opaque_component(value: &str, path: bool) -> bool {
 impl StrictSignedUploadUrl {
     fn from_session(target: &StrictFileCreateTarget, raw: &Value) -> Result<Self> {
         let invalid = || StrictFolderCreateError::Unconfirmed;
-        let signed = raw.get("uploadUrl").and_then(Value::as_str).ok_or_else(invalid)?;
+        let signed = raw
+            .get("uploadUrl")
+            .and_then(Value::as_str)
+            .ok_or_else(invalid)?;
         let url = library_sharepoint_url(signed).ok_or_else(invalid)?;
         if url.host_str() != Some(&target.parent.anchor.origin_host)
             || url.as_str() != signed
-            || !url.query().is_some_and(|query| !query.is_empty() && valid_opaque_component(query, false))
+            || !url
+                .query()
+                .is_some_and(|query| !query.is_empty() && valid_opaque_component(query, false))
             || !valid_opaque_component(url.path(), true)
             || url.path().contains("//")
         {
             return Err(invalid());
         }
-        let Some((site, api)) = url.path().split_once("/_api/v2.0/") else { return Err(invalid()); };
+        let Some((site, api)) = url.path().split_once("/_api/v2.0/") else {
+            return Err(invalid());
+        };
         let parts: Vec<_> = api.split('/').collect();
-        if site != target.site || parts.len() != 5 || parts[0] != "drives" || parts[2] != "items"
+        if site != target.site
+            || parts.len() != 5
+            || parts[0] != "drives"
+            || parts[2] != "items"
             || parts[4] != "uploadSession"
             || decode_web_segment(parts[1]).as_deref() != Some(&target.parent.anchor.drive)
             || decode_web_segment(parts[3]).as_deref() != Some(target.parent.current_parent())
@@ -1075,24 +1125,43 @@ impl StrictSignedUploadUrl {
         // conflict flags or query separator ambiguity. Never rewrite a
         // signed URL. Other signed values remain opaque.
         let query = url.query().ok_or_else(invalid)?;
-        if query.contains(';') || query.split('&').filter(|pair| *pair == "overwrite=false").count() != 1 { return Err(invalid()); }
+        if query.contains(';')
+            || query
+                .split('&')
+                .filter(|pair| *pair == "overwrite=false")
+                .count()
+                != 1
+        {
+            return Err(invalid());
+        }
         let mut overwrite = false;
         let mut conflict = false;
         for (key, value) in url.query_pairs() {
-            if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'@'))
+            if key.is_empty()
+                || !key.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'@')
+                })
                 || value.contains(['&', ';', '%'])
-            { return Err(invalid()); }
+            {
+                return Err(invalid());
+            }
             if key.eq_ignore_ascii_case("overwrite") {
-                if overwrite || key != "overwrite" || value != "false" { return Err(invalid()); }
+                if overwrite || key != "overwrite" || value != "false" {
+                    return Err(invalid());
+                }
                 overwrite = true;
             } else if key.eq_ignore_ascii_case("@microsoft.graph.conflictBehavior")
                 || key.eq_ignore_ascii_case("conflictBehavior")
             {
-                if conflict || key != "@microsoft.graph.conflictBehavior" || value != "fail" { return Err(invalid()); }
+                if conflict || key != "@microsoft.graph.conflictBehavior" || value != "fail" {
+                    return Err(invalid());
+                }
                 conflict = true;
             }
         }
-        if !overwrite { return Err(invalid()); }
+        if !overwrite {
+            return Err(invalid());
+        }
         Ok(Self(url))
     }
 }
@@ -1111,33 +1180,63 @@ impl fmt::Debug for StrictCreatedFile {
 
 fn ordinary_file(raw: &Value) -> bool {
     raw.get("file").is_some_and(Value::is_object)
-        && ["folder", "package", "remoteItem", "root", "deleted"].into_iter()
+        && ["folder", "package", "remoteItem", "root", "deleted"]
+            .into_iter()
             .all(|field| raw.get(field).is_none_or(Value::is_null))
 }
 
 /// The final response is not enough on its own. Confirm exact identity,
 /// concrete revision, file facet, name, size, parent, drive and origin on
 /// independent GET. Do not equate metadata with a remote content hash.
-fn verify_file_creation(target: &StrictFileCreateTarget, post: &Value, fresh: &Value) -> Result<StrictCreatedFile> {
+fn verify_file_creation(
+    target: &StrictFileCreateTarget,
+    post: &Value,
+    fresh: &Value,
+) -> Result<StrictCreatedFile> {
     let invalid = || StrictFolderCreateError::Unconfirmed;
-    let item = post.get("id").and_then(Value::as_str)
-        .filter(|id| path_id(id) && !target.parent.used.contains(*id)).ok_or_else(invalid)?;
-    let tag = post.get("eTag").and_then(Value::as_str).filter(|tag| valid_tag(tag)).ok_or_else(invalid)?;
+    let item = post
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| path_id(id) && !target.parent.used.contains(*id))
+        .ok_or_else(invalid)?;
+    let tag = post
+        .get("eTag")
+        .and_then(Value::as_str)
+        .filter(|tag| valid_tag(tag))
+        .ok_or_else(invalid)?;
     for raw in [post, fresh] {
         if !ordinary_file(raw)
             || raw.get("id").and_then(Value::as_str) != Some(item)
             || raw.get("eTag").and_then(Value::as_str) != Some(tag)
             || raw.get("name").and_then(Value::as_str) != Some(&target.parent.name)
             || raw.get("size").and_then(Value::as_u64) != Some(target.size)
-            || raw.pointer("/parentReference/driveId").and_then(Value::as_str) != Some(&target.parent.anchor.drive)
-            || raw.pointer("/parentReference/id").and_then(Value::as_str) != Some(target.parent.current_parent())
-            || raw.get("webUrl").and_then(Value::as_str).and_then(|web| origin(web).ok()).as_deref() != Some(&target.parent.anchor.origin_host)
-            || raw.get("webUrl").and_then(Value::as_str).and_then(upload_site_path).as_deref() != Some(&target.site)
+            || raw
+                .pointer("/parentReference/driveId")
+                .and_then(Value::as_str)
+                != Some(&target.parent.anchor.drive)
+            || raw.pointer("/parentReference/id").and_then(Value::as_str)
+                != Some(target.parent.current_parent())
+            || raw
+                .get("webUrl")
+                .and_then(Value::as_str)
+                .and_then(|web| origin(web).ok())
+                .as_deref()
+                != Some(&target.parent.anchor.origin_host)
+            || raw
+                .get("webUrl")
+                .and_then(Value::as_str)
+                .and_then(upload_site_path)
+                .as_deref()
+                != Some(&target.site)
         {
             return Err(invalid());
         }
     }
-    Ok(StrictCreatedFile { item: item.into(), e_tag: tag.into(), size: target.size })
+    Ok(StrictCreatedFile {
+        item: item.into(),
+        e_tag: tag.into(),
+        size: target.size,
+    })
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -1162,25 +1261,44 @@ struct StrictFileCreateAttempt {
 
 impl StrictFileCreateAttempt {
     fn new(target: StrictFileCreateTarget) -> Self {
-        Self { target, phase: FileCreatePhase::Ready, signed: None, terminal: None }
+        Self {
+            target,
+            phase: FileCreatePhase::Ready,
+            signed: None,
+            terminal: None,
+        }
     }
 
     fn stop(&mut self) -> StrictFolderCreateError {
-        if self.phase == FileCreatePhase::Completed { return StrictFolderCreateError::Stopped; }
-        let error = self.terminal.unwrap_or(if self.phase == FileCreatePhase::Ready {
-            StrictFolderCreateError::Stopped
-        } else {
-            StrictFolderCreateError::Unconfirmed
-        });
+        if self.phase == FileCreatePhase::Completed {
+            return StrictFolderCreateError::Stopped;
+        }
+        let error = self
+            .terminal
+            .unwrap_or(if self.phase == FileCreatePhase::Ready {
+                StrictFolderCreateError::Stopped
+            } else {
+                StrictFolderCreateError::Unconfirmed
+            });
         self.phase = FileCreatePhase::Terminal;
         self.terminal = Some(error);
         self.signed = None;
         error
     }
 
-    fn begin_session(&mut self, channel: &Value, original: &[Value], ancestors: &[Value], named_status: u16) -> Result<(String, Value)> {
-        if self.phase != FileCreatePhase::Ready { return Err(self.stop()); }
-        if let Err(error) = self.target.verify_ancestry(channel, original, ancestors)
+    fn begin_session(
+        &mut self,
+        channel: &Value,
+        original: &[Value],
+        ancestors: &[Value],
+        named_status: u16,
+    ) -> Result<(String, Value)> {
+        if self.phase != FileCreatePhase::Ready {
+            return Err(self.stop());
+        }
+        if let Err(error) = self
+            .target
+            .verify_ancestry(channel, original, ancestors)
             .and_then(|_| admit_absent_name(named_status))
         {
             self.terminal = Some(error);
@@ -1192,45 +1310,81 @@ impl StrictFileCreateAttempt {
     }
 
     fn observe_session(&mut self, status: u16, body: &Value) -> Result<()> {
-        if self.phase != FileCreatePhase::SessionDispatched { return Err(self.stop()); }
+        if self.phase != FileCreatePhase::SessionDispatched {
+            return Err(self.stop());
+        }
         if status != 200 {
-            if matches!(post_status(status, Some(body)), Err(StrictFolderCreateError::Conflict)) {
+            if matches!(
+                post_status(status, Some(body)),
+                Err(StrictFolderCreateError::Conflict)
+            ) {
                 self.terminal = Some(StrictFolderCreateError::Conflict);
             }
             return Err(self.stop());
         }
-        let signed = StrictSignedUploadUrl::from_session(&self.target, body).map_err(|_| self.stop())?;
+        let signed =
+            StrictSignedUploadUrl::from_session(&self.target, body).map_err(|_| self.stop())?;
         self.signed = Some(signed);
         self.phase = FileCreatePhase::SessionReady;
         Ok(())
     }
 
-    fn begin_put(&mut self, size: usize, channel: &Value, original: &[Value], ancestors: &[Value]) -> Result<(StrictSignedUploadUrl, String)> {
-        if self.phase != FileCreatePhase::SessionReady || size as u64 != self.target.size
-            || self.target.verify_ancestry(channel, original, ancestors).is_err()
+    fn begin_put(
+        &mut self,
+        size: usize,
+        channel: &Value,
+        original: &[Value],
+        ancestors: &[Value],
+    ) -> Result<(StrictSignedUploadUrl, String)> {
+        if self.phase != FileCreatePhase::SessionReady
+            || size as u64 != self.target.size
+            || self
+                .target
+                .verify_ancestry(channel, original, ancestors)
+                .is_err()
         {
             return Err(self.stop());
         }
-        let Some(signed) = self.signed.take() else { return Err(self.stop()); };
+        let Some(signed) = self.signed.take() else {
+            return Err(self.stop());
+        };
         self.phase = FileCreatePhase::PutDispatched;
         Ok((signed, self.target.content_range()))
     }
 
-    fn finish(&mut self, status: u16, post: &Value, fresh: &Value, channel: &Value, original: &[Value], ancestors: &[Value]) -> Result<StrictCreatedFile> {
-        if self.phase != FileCreatePhase::PutDispatched { return Err(self.stop()); }
+    fn finish(
+        &mut self,
+        status: u16,
+        post: &Value,
+        fresh: &Value,
+        channel: &Value,
+        original: &[Value],
+        ancestors: &[Value],
+    ) -> Result<StrictCreatedFile> {
+        if self.phase != FileCreatePhase::PutDispatched {
+            return Err(self.stop());
+        }
         if status != 201 {
-            if matches!(post_status(status, Some(post)), Err(StrictFolderCreateError::Conflict)) {
+            if matches!(
+                post_status(status, Some(post)),
+                Err(StrictFolderCreateError::Conflict)
+            ) {
                 self.terminal = Some(StrictFolderCreateError::Conflict);
             }
             return Err(self.stop());
         }
         let result = verify_file_creation(&self.target, post, fresh).and_then(|receipt| {
-            self.target.verify_ancestry(channel, original, ancestors)
+            self.target
+                .verify_ancestry(channel, original, ancestors)
                 .map_err(|_| StrictFolderCreateError::Unconfirmed)?;
             Ok(receipt)
         });
         match result {
-            Ok(receipt) => { self.phase = FileCreatePhase::Completed; self.terminal = None; Ok(receipt) }
+            Ok(receipt) => {
+                self.phase = FileCreatePhase::Completed;
+                self.terminal = None;
+                Ok(receipt)
+            }
             Err(_) => Err(self.stop()),
         }
     }
@@ -2101,10 +2255,27 @@ mod tests {
         let selected = folder("created", "original", "Upload", "new1");
         let mut operation = FolderCreateOperation::new(anchor()).unwrap();
         operation.prepare(&[], "Upload").unwrap();
-        operation.begin_dispatch(&root, std::slice::from_ref(&root), &[], 404).unwrap();
-        let receipt = operation.finish(201, Some(&selected), Some(&selected), Some(&later),
-            std::slice::from_ref(&later), &[]).unwrap();
-        let target = StrictFileCreateTarget::new(&operation.anchor, &[receipt], &["created".into()], "Rapport été.txt", 3).unwrap();
+        operation
+            .begin_dispatch(&root, std::slice::from_ref(&root), &[], 404)
+            .unwrap();
+        let receipt = operation
+            .finish(
+                201,
+                Some(&selected),
+                Some(&selected),
+                Some(&later),
+                std::slice::from_ref(&later),
+                &[],
+            )
+            .unwrap();
+        let target = StrictFileCreateTarget::new(
+            &operation.anchor,
+            &[receipt],
+            &["created".into()],
+            "Rapport été.txt",
+            3,
+        )
+        .unwrap();
         (target, later, selected)
     }
 
@@ -2120,19 +2291,49 @@ mod tests {
     #[test]
     fn strict_file_create_protocol_fixes_create_only_path_body_and_whole_range() {
         let (target, _, _) = file_protocol_fixture();
-        assert_eq!(target.session_path(), "/v1.0/drives/b%21drive/items/created:/Rapport%20%C3%A9t%C3%A9.txt:/createUploadSession?@microsoft.graph.conflictBehavior=fail");
-        assert_eq!(target.session_body(), json!({"item":{"name":"Rapport été.txt","@microsoft.graph.conflictBehavior":"fail"},"deferCommit":false}));
+        assert_eq!(
+            target.session_path(),
+            "/v1.0/drives/b%21drive/items/created:/Rapport%20%C3%A9t%C3%A9.txt:/createUploadSession?@microsoft.graph.conflictBehavior=fail"
+        );
+        assert_eq!(
+            target.session_body(),
+            json!({"item":{"name":"Rapport été.txt","@microsoft.graph.conflictBehavior":"fail"},"deferCommit":false})
+        );
         assert_eq!(target.content_range(), "bytes 0-2/3");
         assert!(StrictFileCreateTarget::new(&target.parent.anchor, &[], &[], "x.txt", 1).is_err());
-        assert!(StrictFileCreateTarget::new(&target.parent.anchor, &target.parent.ancestors, &["created".into()], "x.txt", 0).is_err());
-        assert!(StrictFileCreateTarget::new(&target.parent.anchor, &target.parent.ancestors, &["created".into()], "x.txt", MAX_PLANNED_FILE_BYTES+1).is_err());
+        assert!(
+            StrictFileCreateTarget::new(
+                &target.parent.anchor,
+                &target.parent.ancestors,
+                &["created".into()],
+                "x.txt",
+                0
+            )
+            .is_err()
+        );
+        assert!(
+            StrictFileCreateTarget::new(
+                &target.parent.anchor,
+                &target.parent.ancestors,
+                &["created".into()],
+                "x.txt",
+                MAX_PLANNED_FILE_BYTES + 1
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn strict_file_create_protocol_signed_url_is_exact_same_origin_and_ephemeral() {
         let (target, _, _) = file_protocol_fixture();
         let raw = file_session_value();
-        assert_eq!(StrictSignedUploadUrl::from_session(&target, &raw).unwrap().0.as_str(), raw["uploadUrl"].as_str().unwrap());
+        assert_eq!(
+            StrictSignedUploadUrl::from_session(&target, &raw)
+                .unwrap()
+                .0
+                .as_str(),
+            raw["uploadUrl"].as_str().unwrap()
+        );
         for bad in [
             "https://other.sharepoint.com/sites/demo/_api/v2.0/drives/d/items/i/uploadSession?x=1",
             "https://contoso.sharepoint.com:443/_api/v2.0/drives/d/items/i/uploadSession?x=1",
@@ -2161,16 +2362,33 @@ mod tests {
             "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/uploadSession?overwrite=false&token=a%26overwrite%3Dtrue",
             "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/uploadSession?overwrite=false&token=a%253Boverwrite%253Dtrue",
         ] {
-            assert!(StrictSignedUploadUrl::from_session(&target, &json!({"uploadUrl":bad})).is_err(), "unexpected URL shape admitted");
+            assert!(
+                StrictSignedUploadUrl::from_session(&target, &json!({"uploadUrl":bad})).is_err(),
+                "unexpected URL shape admitted"
+            );
         }
     }
 
     fn file_attempt_to_put() -> (StrictFileCreateAttempt, Value, Value) {
         let (target, root, selected) = file_protocol_fixture();
         let mut attempt = StrictFileCreateAttempt::new(target);
-        attempt.begin_session(&root, std::slice::from_ref(&root), std::slice::from_ref(&selected), 404).unwrap();
+        attempt
+            .begin_session(
+                &root,
+                std::slice::from_ref(&root),
+                std::slice::from_ref(&selected),
+                404,
+            )
+            .unwrap();
         attempt.observe_session(200, &file_session_value()).unwrap();
-        let (signed, range) = attempt.begin_put(3, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)).unwrap();
+        let (signed, range) = attempt
+            .begin_put(
+                3,
+                &root,
+                std::slice::from_ref(&root),
+                std::slice::from_ref(&selected),
+            )
+            .unwrap();
         assert_eq!(range, "bytes 0-2/3");
         assert_eq!(signed.0.host_str(), Some("contoso.sharepoint.com"));
         assert!(attempt.signed.is_none());
@@ -2181,33 +2399,101 @@ mod tests {
     fn strict_file_create_protocol_one_shot_accepts_only_exact_201_and_fresh_receipt() {
         let (mut attempt, root, selected) = file_attempt_to_put();
         let raw = file_receipt_value();
-        let receipt = attempt.finish(201, &raw, &raw, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)).unwrap();
+        let receipt = attempt
+            .finish(
+                201,
+                &raw,
+                &raw,
+                &root,
+                std::slice::from_ref(&root),
+                std::slice::from_ref(&selected),
+            )
+            .unwrap();
         assert_eq!(receipt.item, "new-file");
         assert_eq!(receipt.e_tag, "file-v1");
         assert_eq!(receipt.size, 3);
         assert!(attempt.phase == FileCreatePhase::Completed);
         assert_eq!(attempt.stop(), StrictFolderCreateError::Stopped);
         assert!(attempt.phase == FileCreatePhase::Completed);
-        assert!(attempt.begin_session(&root, std::slice::from_ref(&root), std::slice::from_ref(&selected), 404).is_err());
+        assert!(
+            attempt
+                .begin_session(
+                    &root,
+                    std::slice::from_ref(&root),
+                    std::slice::from_ref(&selected),
+                    404
+                )
+                .is_err()
+        );
 
         for status in [200, 202, 302, 401, 403, 404, 408, 412, 416, 429, 500] {
             let (mut attempt, root, selected) = file_attempt_to_put();
-            assert!(matches!(attempt.finish(status, &raw, &raw, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)), Err(StrictFolderCreateError::Unconfirmed)));
-            assert!(matches!(attempt.observe_session(200, &file_session_value()), Err(StrictFolderCreateError::Unconfirmed)));
+            assert!(matches!(
+                attempt.finish(
+                    status,
+                    &raw,
+                    &raw,
+                    &root,
+                    std::slice::from_ref(&root),
+                    std::slice::from_ref(&selected)
+                ),
+                Err(StrictFolderCreateError::Unconfirmed)
+            ));
+            assert!(matches!(
+                attempt.observe_session(200, &file_session_value()),
+                Err(StrictFolderCreateError::Unconfirmed)
+            ));
         }
         let (mut conflict, root, selected) = file_attempt_to_put();
-        assert!(matches!(conflict.finish(409, &json!({"error":{"code":"nameAlreadyExists"}}), &raw, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)), Err(StrictFolderCreateError::Conflict)));
+        assert!(matches!(
+            conflict.finish(
+                409,
+                &json!({"error":{"code":"nameAlreadyExists"}}),
+                &raw,
+                &root,
+                std::slice::from_ref(&root),
+                std::slice::from_ref(&selected)
+            ),
+            Err(StrictFolderCreateError::Conflict)
+        ));
 
         for (field, value) in [
-            ("id", json!("created")), ("name", json!("renamed.txt")), ("size", json!(4)), ("eTag", json!("*")),
-            ("folder", json!({})), ("root", json!({})), ("remoteItem", json!({})), ("file", Value::Null),
-            ("parentReference", json!({"driveId":"b!drive","id":"wrong"})), ("webUrl", json!("https://other.sharepoint.com/x"))
+            ("id", json!("created")),
+            ("name", json!("renamed.txt")),
+            ("size", json!(4)),
+            ("eTag", json!("*")),
+            ("folder", json!({})),
+            ("root", json!({})),
+            ("remoteItem", json!({})),
+            ("file", Value::Null),
+            ("parentReference", json!({"driveId":"b!drive","id":"wrong"})),
+            ("webUrl", json!("https://other.sharepoint.com/x")),
         ] {
             let (mut attempt, root, selected) = file_attempt_to_put();
             let mut bad = raw.clone();
             bad[field] = value;
-            assert!(matches!(attempt.finish(201, &raw, &bad, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)), Err(StrictFolderCreateError::Unconfirmed)));
-            assert!(matches!(attempt.finish(201, &raw, &raw, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)), Err(StrictFolderCreateError::Unconfirmed)));
+            assert!(matches!(
+                attempt.finish(
+                    201,
+                    &raw,
+                    &bad,
+                    &root,
+                    std::slice::from_ref(&root),
+                    std::slice::from_ref(&selected)
+                ),
+                Err(StrictFolderCreateError::Unconfirmed)
+            ));
+            assert!(matches!(
+                attempt.finish(
+                    201,
+                    &raw,
+                    &raw,
+                    &root,
+                    std::slice::from_ref(&root),
+                    std::slice::from_ref(&selected)
+                ),
+                Err(StrictFolderCreateError::Unconfirmed)
+            ));
         }
     }
 
@@ -2215,22 +2501,75 @@ mod tests {
     fn strict_file_create_protocol_never_replays_or_puts_changed_target_or_wrong_size() {
         let (target, root, selected) = file_protocol_fixture();
         let mut attempt = StrictFileCreateAttempt::new(target);
-        assert!(matches!(attempt.begin_session(&root, std::slice::from_ref(&root), std::slice::from_ref(&selected), 200), Err(StrictFolderCreateError::Conflict)));
-        assert!(attempt.begin_session(&root, std::slice::from_ref(&root), std::slice::from_ref(&selected), 404).is_err());
+        assert!(matches!(
+            attempt.begin_session(
+                &root,
+                std::slice::from_ref(&root),
+                std::slice::from_ref(&selected),
+                200
+            ),
+            Err(StrictFolderCreateError::Conflict)
+        ));
+        assert!(
+            attempt
+                .begin_session(
+                    &root,
+                    std::slice::from_ref(&root),
+                    std::slice::from_ref(&selected),
+                    404
+                )
+                .is_err()
+        );
         for (size, changed) in [(2, 0), (3, 1), (3, 2)] {
             let (target, root, selected) = file_protocol_fixture();
             let mut attempt = StrictFileCreateAttempt::new(target);
-            attempt.begin_session(&root, std::slice::from_ref(&root), std::slice::from_ref(&selected), 404).unwrap();
+            attempt
+                .begin_session(
+                    &root,
+                    std::slice::from_ref(&root),
+                    std::slice::from_ref(&selected),
+                    404,
+                )
+                .unwrap();
             attempt.observe_session(200, &file_session_value()).unwrap();
             let mut crumb = selected.clone();
-            if changed == 1 { crumb["parentReference"]["id"] = json!("moved"); }
-            if changed == 2 { crumb["webUrl"] = json!("https://contoso.sharepoint.com/sites/other/Upload"); }
-            assert!(matches!(attempt.begin_put(size, &root, std::slice::from_ref(&root), std::slice::from_ref(&crumb)), Err(StrictFolderCreateError::Unconfirmed)));
+            if changed == 1 {
+                crumb["parentReference"]["id"] = json!("moved");
+            }
+            if changed == 2 {
+                crumb["webUrl"] = json!("https://contoso.sharepoint.com/sites/other/Upload");
+            }
+            assert!(matches!(
+                attempt.begin_put(
+                    size,
+                    &root,
+                    std::slice::from_ref(&root),
+                    std::slice::from_ref(&crumb)
+                ),
+                Err(StrictFolderCreateError::Unconfirmed)
+            ));
             assert!(attempt.signed.is_none());
-            assert!(attempt.begin_put(3, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)).is_err());
+            assert!(
+                attempt
+                    .begin_put(
+                        3,
+                        &root,
+                        std::slice::from_ref(&root),
+                        std::slice::from_ref(&selected)
+                    )
+                    .is_err()
+            );
         }
         let (mut attempt, root, selected) = file_attempt_to_put();
-        assert!(matches!(attempt.begin_put(3, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)), Err(StrictFolderCreateError::Unconfirmed)));
+        assert!(matches!(
+            attempt.begin_put(
+                3,
+                &root,
+                std::slice::from_ref(&root),
+                std::slice::from_ref(&selected)
+            ),
+            Err(StrictFolderCreateError::Unconfirmed)
+        ));
     }
 
     fn planned_directory(parent: Option<usize>, name: &str) -> PlannedImportNode {
