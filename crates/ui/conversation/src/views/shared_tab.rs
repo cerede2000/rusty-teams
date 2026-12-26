@@ -84,6 +84,7 @@ pub enum SharedCommand {
     OpenItem(usize),
     JumpToPost(usize),
     MessageItem(usize, u64, MessageItemAction),
+    RecapItem(usize, u64, MessageItemAction),
 }
 
 pub type SharedRun = Rc<dyn Fn(SharedCommand, &mut Window, &mut App)>;
