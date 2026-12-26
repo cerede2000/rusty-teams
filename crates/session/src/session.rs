@@ -284,6 +284,17 @@ impl Session {
         &self.file_mutation_admission
     }
 
+    /// Reserve an entire ordinary file write, including its preflight and
+    /// any asynchronous cleanup. The returned guard is opaque and must
+    /// stay owned until that logical operation actually stops.
+    pub fn begin_ordinary_file_mutation(&self) -> Result<crate::OrdinaryFileLease> {
+        use crate::file_mutation_admission::FileAdmissionError as E;
+        self.file_mutation_admission.try_ordinary().map_err(|error| match error {
+            E::Busy => Error::FileMutationBusy,
+            E::Unavailable => Error::FileMutationUnavailable,
+        })
+    }
+
     /// The same browser session with tokens for `tenant_id`, e.g. a tenant the account is a guest in.
     /// Tokens are held apart from the home tenant's, so both can run side by side.
     pub fn in_tenant(&self, tenant_id: &str) -> Session {
@@ -664,6 +675,14 @@ impl Session {
         scope: &Scope,
         trace: Option<&RequestTrace>,
     ) -> Result<Vec<ApiResponse>> {
+        // Cover individual native/page writes, including anonymous chunks
+        // using the file scope, across retries/fallback. Logical file
+        // operations also hold a lease outside this method to cover gaps.
+        let _file_mutation = if file_mutation_batch(requests, scope) {
+            Some(self.begin_ordinary_file_mutation()?)
+        } else {
+            None
+        };
         let mut results: Vec<Option<ApiResponse>> = vec![None; requests.len()];
         let mut pending: Vec<usize> = Vec::with_capacity(requests.len());
         for (index, request) in requests.iter().enumerate() {
@@ -1434,6 +1453,31 @@ fn refused_ambiguous_placeholder() -> ApiResponse {
     }
 }
 
+/// Existing file operations use Files.ReadWrite. Also cover Graph drive,
+/// site and sharing routes with alternative scopes, and any Files./Sites.
+/// scope used for a non-GET (including signed anonymous upload URLs). This
+/// is local Session-family protection, not an exhaustive server-side lock.
+fn file_mutation_batch(requests: &[Request], scope: &Scope) -> bool {
+    let file_scope = scope.resource.trim_end_matches('/').eq_ignore_ascii_case(crate::scope::GRAPH)
+        && scope.name.split_ascii_whitespace().any(|name| {
+            let lower = name.to_ascii_lowercase();
+            let permission = lower.strip_prefix("https://graph.microsoft.com/").unwrap_or(&lower);
+            permission.starts_with("files.") || permission.starts_with("sites.")
+        });
+    requests.iter().any(|request| {
+        if request.method == Method::Get {
+            return false;
+        }
+        file_scope || reqwest::Url::parse(&request.url).ok().is_some_and(|url| {
+            url.scheme() == "https"
+                && url.host_str().is_some_and(|host| host.eq_ignore_ascii_case("graph.microsoft.com"))
+                && url.path_segments().is_some_and(|mut segments| segments.any(|segment| {
+                    ["drive", "drives", "sites", "shares"].iter().any(|kind| segment.eq_ignore_ascii_case(kind))
+                }))
+        })
+    })
+}
+
 fn native_http(config: &SessionConfig) -> Option<Arc<NativeHttp>> {
     config
         .native_http
@@ -1639,6 +1683,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn private_file_mutation_requests_refuse_before_native_or_page_token_while_reserved() {
+        let tab = ScriptedTab::answering(vec![]);
+        let session = native_session(tab.clone()).await;
+        let gate = session.file_mutation_admission();
+        let import = gate.try_import().unwrap();
+        let file_scope = Scope::graph("Files.ReadWrite");
+        let drive = Request {
+            method: Method::Post,
+            ..Request::get("https://graph.microsoft.com/v1.0/drives/drive/items/item/children")
+        };
+        let anonymous = Request::anonymous_bytes(Method::Put,
+            "https://contoso.sharepoint.com/upload".into(), vec![], "AA==".into());
+        for (request, scope) in [(drive.clone(), file_scope.clone()), (anonymous, file_scope.clone()), (drive, Scope::graph("Other"))] {
+            assert!(matches!(session.send(request, &scope).await, Err(Error::FileMutationBusy)));
+        }
+        assert!(tab.expressions().is_empty());
+        assert!(matches!(session.begin_ordinary_file_mutation(), Err(Error::FileMutationBusy)));
+        drop(import);
+        assert!(session.begin_ordinary_file_mutation().is_ok());
+    }
+
+    #[test]
+    fn file_mutation_batch_classifies_file_scopes_routes_and_anonymous_chunks_without_blocking_reads() {
+        let get = Request::get("https://graph.microsoft.com/v1.0/me/drive/root");
+        let post = Request {
+            method: Method::Post,
+            ..Request::get("https://graph.microsoft.com/v1.0/me/drive/root/children")
+        };
+        let chat = Request {
+            method: Method::Post,
+            ..Request::get("https://graph.microsoft.com/v1.0/chats/id/messages")
+        };
+        assert!(!file_mutation_batch(&[get.clone()], &Scope::graph("Files.ReadWrite")));
+        assert!(file_mutation_batch(&[get, post.clone()], &Scope::graph("Files.ReadWrite")));
+        assert!(file_mutation_batch(&[post], &Scope::graph("Other")));
+        assert!(!file_mutation_batch(&[chat.clone()], &Scope::graph("Chat.ReadWrite")));
+        assert!(file_mutation_batch(&[chat], &Scope::graph("Sites.Selected")));
+        let upload = Request::anonymous_bytes(Method::Put,
+            "https://contoso.sharepoint.com/upload".into(), vec![], "AA==".into());
+        assert!(file_mutation_batch(&[upload], &Scope::graph("https://graph.microsoft.com/Files.ReadWrite")));
+    }
+
+    #[tokio::test]
     async fn private_file_mutation_admission_is_shared_across_session_family_and_queue_not_new_session() {
         use crate::file_mutation_admission::FileAdmissionError as E;
         let tab = ScriptedTab::answering(vec![]);
@@ -1659,7 +1746,7 @@ mod tests {
         }
         assert!(!import.is_current(new_session.file_mutation_admission()));
         assert!(new_session.file_mutation_admission().try_ordinary().is_ok());
-        import.cancellation().store(true, Ordering::Release);
+        import.cancellation().cancel();
         assert!(matches!(clone.file_mutation_admission().try_ordinary(), Err(E::Busy)));
         drop(import);
         assert!(independent.file_mutation_admission().try_ordinary().is_ok());
