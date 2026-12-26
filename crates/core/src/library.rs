@@ -40,6 +40,26 @@ impl<R: Remote> SyncEngine<R> {
             .await
     }
 
+    pub fn can_attempt_version_history(&self) -> bool {
+        self.remote.can_attempt_version_history()
+    }
+
+    pub fn version_history_guard(&self) -> Option<session::SessionEpochGuard> {
+        self.remote.version_history_guard()
+    }
+
+    pub async fn library_version_history(
+        &self,
+        parent: &DriveFolder,
+        listed: &DriveEntry,
+        expected_key: (u64, u64),
+        cancelled: &AtomicBool,
+    ) -> std::result::Result<session::LibraryVersionHistory, session::VersionHistoryError> {
+        self.remote
+            .library_version_history(parent, listed, expected_key, cancelled)
+            .await
+    }
+
     /// Native availability is only eligibility to attempt, not a promise the
     /// tenant supports direct authenticated Graph content.
     pub fn can_attempt_folder_download(&self) -> bool {

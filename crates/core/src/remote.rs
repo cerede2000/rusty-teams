@@ -307,6 +307,23 @@ pub trait Remote {
         Err(session::AccessOverviewError::Unsupported)
     }
 
+    fn can_attempt_version_history(&self) -> bool {
+        false
+    }
+    fn version_history_guard(&self) -> Option<session::SessionEpochGuard> {
+        None
+    }
+
+    async fn library_version_history(
+        &self,
+        _parent: &DriveFolder,
+        _listed: &DriveEntry,
+        _expected_key: (u64, u64),
+        _cancelled: &AtomicBool,
+    ) -> std::result::Result<session::LibraryVersionHistory, session::VersionHistoryError> {
+        Err(session::VersionHistoryError::Unsupported)
+    }
+
     fn can_attempt_folder_download(&self) -> bool {
         false
     }
@@ -1404,6 +1421,31 @@ impl Remote for Graph {
         Graph::library_access_overview(self, parent, listed, expected_key, cancelled).await
     }
 
+    fn can_attempt_version_history(&self) -> bool {
+        self.session().is_native() && !self.session().is_revoked()
+    }
+
+    fn version_history_guard(&self) -> Option<session::SessionEpochGuard> {
+        if self.can_attempt_version_history() {
+            self.session().epoch_guard(self.session().cache_key())
+        } else {
+            None
+        }
+    }
+
+    async fn library_version_history(
+        &self,
+        parent: &DriveFolder,
+        listed: &DriveEntry,
+        expected_key: (u64, u64),
+        cancelled: &AtomicBool,
+    ) -> std::result::Result<session::LibraryVersionHistory, session::VersionHistoryError> {
+        if !self.can_attempt_version_history() {
+            return Err(session::VersionHistoryError::Unsupported);
+        }
+        Graph::library_version_history(self, parent, listed, expected_key, cancelled).await
+    }
+
     fn can_attempt_folder_download(&self) -> bool {
         self.session().is_native() && !self.session().is_revoked()
     }
@@ -2213,6 +2255,8 @@ mod tests {
         let graph = Graph::new(session);
         assert!(!Remote::can_attempt_folder_download(&graph));
         assert!(!Remote::can_attempt_access_overview(&graph));
+        assert!(!Remote::can_attempt_version_history(&graph));
+        assert!(Remote::version_history_guard(&graph).is_none());
         let parent = DriveFolder {
             drive_id: "b!drive".into(),
             item_id: "parent".into(),
@@ -2237,6 +2281,29 @@ mod tests {
             .await,
             Err(session::AccessOverviewError::Unsupported)
         ));
+        assert_eq!(
+            Remote::library_version_history(
+                &graph,
+                &parent,
+                &entry,
+                (0, 0),
+                &AtomicBool::new(false)
+            )
+            .await,
+            Err(session::VersionHistoryError::Unsupported)
+        );
+        // A direct wrapper also rejects a listed folder before requesting any token.
+        assert_eq!(
+            Graph::library_version_history(
+                &graph,
+                &parent,
+                &entry,
+                (0, 0),
+                &AtomicBool::new(false)
+            )
+            .await,
+            Err(session::VersionHistoryError::Changed)
+        );
     }
 
     #[test]

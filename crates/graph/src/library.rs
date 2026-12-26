@@ -276,6 +276,34 @@ impl Graph {
             .await
     }
 
+    /// Bounded read-only metadata for one ordinary direct library file.
+    /// No historical content, version URL, restoration or permission change.
+    pub async fn library_version_history(
+        &self,
+        parent: &DriveFolder,
+        listed: &DriveEntry,
+        expected_key: (u64, u64),
+        cancelled: &AtomicBool,
+    ) -> std::result::Result<session::LibraryVersionHistory, session::VersionHistoryError> {
+        if listed.is_folder()
+            || listed.drive_id != parent.drive_id
+            || listed.parent_item_id.as_deref() != Some(parent.item_id.as_str())
+            || listed.id == parent.item_id
+        {
+            return Err(session::VersionHistoryError::Changed);
+        }
+        self.session()
+            .read_library_version_history(
+                expected_key,
+                &parent.drive_id,
+                &parent.item_id,
+                &listed.id,
+                &listed.name,
+                cancelled,
+            )
+            .await
+    }
+
     /// Graph DELETE of a driveItem sends it to the SharePoint recycle bin.
     /// PATCH updates only the name. Never use a path or a wildcard version for a mutation.
     pub async fn change_library_item(
