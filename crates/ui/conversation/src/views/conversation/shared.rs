@@ -3953,7 +3953,7 @@ mod tests {
             Arc,
             atomic::{AtomicBool, Ordering},
         };
-        use store::{MessageRecord, Store, SyncState};
+        use store::{ChannelReadState, MessageRecord, Store, SyncState};
 
         struct NoReads;
         impl session::Transport for NoReads {
@@ -3981,9 +3981,17 @@ mod tests {
         cx.update(gpui_kit::init);
         let store = Arc::new(Store::open_in_memory().unwrap());
         crate::demo::seed(&store);
-        let mut channel = store.channel("demo-channel-1-1").unwrap().unwrap();
-        channel.unread = true;
-        store.upsert_channels(&[channel.clone()]).unwrap();
+        let channel = store.channel("demo-channel-1-1").unwrap().unwrap();
+        // Metadata upserts intentionally preserve unread on existing channels.
+        store
+            .apply_channel_read_states(&[ChannelReadState {
+                channel_id: channel.id.clone(),
+                unread: true,
+                last_message_at: None,
+                read_until: None,
+            }])
+            .unwrap();
+        assert!(store.channel(&channel.id).unwrap().unwrap().unread);
         let normal = SyncState {
             older_cursor: Some(format!(
                 "https://graph.microsoft.com/v1.0/teams/{}/channels/{}/messages?$skiptoken=first",
@@ -4064,9 +4072,20 @@ mod tests {
                     subject: None, sender_application_id: None, call_event_json: None, importance: Default::default(),
                 };
                 store.upsert_messages(&[record]).unwrap();
+                store.apply_channel_read_states(&[ChannelReadState {
+                    channel_id: channel.id.clone(),
+                    unread: true,
+                    last_message_at: None,
+                    read_until: None,
+                }]).unwrap();
+                assert!(store.channel(&channel.id).unwrap().unwrap().unread);
+                // Run the real callback writable so the ordinary read-receipt
+                // path would not be suppressed by read-only mode.
+                view.app.update(cx, |state, _| state.mode.read_only = false);
                 view.finish_remote_history(context.clone(), flag.clone(), Some((plan, Ok(SharedChannelHistoryProgress {
                     inserted: 1, pages_read: 1, can_continue: true, replies_partial: true, limit_reached: false,
                 }))), cx);
+                view.app.update(cx, |state, _| state.mode.read_only = true);
                 assert!(matches!(view.shared.message_cache.remote.status, Some(RemoteHistoryStatus::Progress(_))));
                 assert_eq!(view.shared.query, "Remote-only");
                 assert_eq!(view.shared.message_page().matched, 1);
