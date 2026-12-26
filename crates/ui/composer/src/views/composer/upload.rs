@@ -9,7 +9,7 @@ use super::UploadHandle;
 
 use super::super::attachment_tray::{
     Destination, DoneFile, JobKind, LoadedFile, MAX_ATTACHMENTS, PasteAction, UploadJob,
-    UploadResult, discard_uploaded, names_of, paste_action, pasted_image_name,
+    UploadResult, discard_uploaded, discard_uploaded_with_workflow, names_of, paste_action, pasted_image_name,
     prepare_fetched_image, prepare_pasted_image, read_attachment,
 };
 use crate::remote_image::RemoteImage;
@@ -17,6 +17,7 @@ use crate::runtime;
 use gpui_kit::component::input::InlineToken;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Weak;
 use teams_core::{
     Edit, FileReference, OBJECT_MARK, PastedHtml, TABLE_MARK, UploadedFile, data_url_image,
     has_markdown,
@@ -50,6 +51,28 @@ pub(super) fn image_id(token: &InlineToken) -> Option<u64> {
     token.id().strip_prefix(IMAGE_TOKEN_PREFIX)?.parse().ok()
 }
 
+struct AttachmentPickerContext {
+    identity: Arc<()>,
+    conversation: Option<String>,
+    thread: Option<String>,
+    org_epoch: usize,
+    demo: bool,
+    mode: state::account_context::TeamsContext,
+    account: Option<String>,
+    store: Weak<store::Store>,
+    engine: Option<Weak<crate::backend::Engine>>,
+    session: Option<teams_core::SessionEpochGuard>,
+}
+
+/// Refusing a share must retain the already-uploaded identity: retry is
+/// sharing only, never an implicit re-upload of the existing bytes.
+fn refused_file_job(job: &UploadJob) -> UploadResult {
+    match &job.kind {
+        JobKind::Upload => UploadResult::Failed,
+        JobKind::Share(uploaded) => UploadResult::ShareFailed(uploaded.clone()),
+    }
+}
+
 impl Composer {
     pub fn carry_images_into(&mut self, conversation_id: String) {
         self.carry_images_into = Some(conversation_id);
@@ -57,6 +80,93 @@ impl Composer {
     pub(super) fn discard_uploaded(&self, files: Vec<UploadedFile>, cx: &App) {
         discard_uploaded(self.app.read(cx).engine.clone(), files);
     }
+    pub(super) fn discard_uploaded_with_owners(
+        &self,
+        files: Vec<UploadedFile>,
+        mut owners: Vec<(UploadedFile, Arc<UploadWorkflow>)>,
+        cx: &App,
+    ) {
+        for file in files {
+            if let Some(index) = owners.iter().position(|(uploaded, _)| uploaded == &file) {
+                let (_, owner) = owners.swap_remove(index);
+                discard_uploaded_with_workflow(
+                    Some(owner.engine.clone()), vec![file], Some(owner.ordinary.clone()),
+                );
+            } else {
+                // A completed attachment from the current draft has no
+                // active upload owner; use normal durable discard handling.
+                self.discard_uploaded(vec![file], cx);
+            }
+        }
+    }
+
+    fn attachment_workflow(&self, cx: &App) -> Result<Vec<teams_core::OrdinaryFileLease>, String> {
+        let state = self.app.read(cx);
+        if state.mode.demo {
+            return Ok(Vec::new());
+        }
+        // Offline/new-chat images may still be read locally. Actual file
+        // upload requires an engine and reserves again before its worker.
+        let Some(engine) = state.engine.as_ref() else { return Ok(Vec::new()); };
+        engine.begin_ordinary_file_workflow().map_err(|error| state::notice::short_error(&error))
+    }
+
+    pub(super) fn attachment_picker_context(&self, cx: &App) -> Option<AttachmentPickerContext> {
+        let state = self.app.read(cx);
+        if self.editing.is_some() || !state.shown || state.mode.read_only {
+            return None;
+        }
+        let session = if state.mode.demo {
+            None
+        } else if let Some(engine) = state.engine.as_ref() {
+            if !Arc::ptr_eq(engine.store(), &state.store) {
+                return None;
+            }
+            let session = engine.remote().session();
+            Some(session.epoch_guard(session.cache_key())?)
+        } else if let Some(session) = state.personal_session.as_ref() {
+            Some(session.epoch_guard(session.cache_key())?)
+        } else {
+            None
+        };
+        Some(AttachmentPickerContext {
+            identity: self.attachment_picker_identity.clone(),
+            conversation: self.conversation_id.clone(),
+            thread: self.draft_thread.clone(),
+            org_epoch: state.org_visibility_epoch(),
+            demo: state.mode.demo,
+            mode: state.mode.context,
+            account: state.account.name().map(str::to_owned),
+            store: Arc::downgrade(&state.store),
+            engine: state.engine.as_ref().map(Arc::downgrade),
+            session,
+        })
+    }
+
+    pub(super) fn attachment_picker_context_current(&self, original: &AttachmentPickerContext, cx: &App) -> bool {
+        let Some(current) = self.attachment_picker_context(cx) else { return false; };
+        Arc::ptr_eq(&original.identity, &current.identity)
+            && original.conversation == current.conversation
+            && original.thread == current.thread
+            && original.org_epoch == current.org_epoch
+            && original.demo == current.demo
+            && original.mode == current.mode
+            && original.account == current.account
+            && Weak::ptr_eq(&original.store, &current.store)
+            && original.store.strong_count() > 0
+            && match (&original.engine, &current.engine) {
+                (None, None) => true,
+                (Some(previous), Some(now)) => Weak::ptr_eq(previous, now) && previous.strong_count() > 0,
+                _ => false,
+            }
+            && match (&original.session, &current.session) {
+                (None, None) => true,
+                (Some(previous), Some(now)) => previous.is_current()
+                    && now.is_current() && previous.expected_key() == now.expected_key(),
+                _ => false,
+            }
+    }
+
     pub(super) fn live_image_ids(&self, cx: &App) -> Vec<u64> {
         self.input
             .read(cx)
@@ -171,15 +281,28 @@ impl Composer {
             .as_deref()
             .is_some_and(|chat_id| self.app.read(cx).chat_has_external_member(chat_id))
     }
-    pub(super) fn cancel_uploads(&mut self) {
-        for (_, handle) in self.uploads.drain() {
-            handle.cancel();
+    pub(super) fn cancel_uploads(&mut self) -> Vec<(UploadedFile, Arc<UploadWorkflow>)> {
+        let mut owners = Vec::new();
+        for (id, handle) in std::mem::take(&mut self.uploads) {
+            let uploaded = self.tray.uploaded_file(id);
+            if let (Some(file), Some(owner)) = (uploaded, handle.cancel()) {
+                owners.push((file, owner));
+            }
         }
+        owners
     }
     pub fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
+        let Some(original) = self.attachment_picker_context(cx) else {
             return;
-        }
+        };
+        let ordinary = match self.attachment_workflow(cx) {
+            Ok(leases) => leases,
+            Err(error) => {
+                self.tray.set_notice(error);
+                cx.notify();
+                return;
+            }
+        };
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -187,9 +310,16 @@ impl Composer {
             prompt: None,
         });
         cx.spawn_in(window, async move |this, cx| {
+            let _ordinary_workflow = ordinary;
             if let Ok(Ok(Some(paths))) = receiver.await {
-                this.update_in(cx, |this, window, cx| this.add_paths(paths, window, cx))
-                    .ok();
+                this.update_in(cx, |this, window, cx| {
+                    if this.attachment_picker_context_current(&original, cx) {
+                        this.add_paths(paths, window, cx);
+                    } else {
+                        this.tray.set_notice(tr("shared_tab.item_changed"));
+                        cx.notify();
+                    }
+                }).ok();
             }
         })
         .detach();
@@ -198,9 +328,19 @@ impl Composer {
         if self.editing.is_some() || paths.is_empty() {
             return;
         }
+        let ordinary = match self.attachment_workflow(cx) {
+            Ok(leases) => Arc::new(leases),
+            Err(error) => {
+                self.tray.set_notice(error);
+                cx.notify();
+                return;
+            }
+        };
         let ids = self.add_pending(&names_of(&paths), cx);
         for (id, path) in ids.into_iter().zip(paths) {
+            let ordinary = ordinary.clone();
             cx.spawn_in(window, async move |this, cx| {
+                let _ordinary_workflow = ordinary;
                 let loaded = cx
                     .background_executor()
                     .spawn(async move { read_attachment(&path) })
@@ -541,24 +681,40 @@ impl Composer {
     }
     pub(super) fn start_upload(&mut self, job: UploadJob, cx: &mut Context<Self>) {
         let Some(conversation_id) = self.conversation_id.clone().filter(|id| !id.is_empty()) else {
-            self.tray.finish_upload(job.id, UploadResult::Failed);
+            self.tray.finish_upload(job.id, refused_file_job(&job));
             return;
         };
         let state = self.app.read(cx);
+        if state.mode.read_only || !state.shown {
+            self.tray.finish_upload(job.id, refused_file_job(&job));
+            return;
+        }
         let (demo, engine) = (state.mode.demo, state.engine.clone());
         if demo {
             self.simulate_upload(job, cx);
             return;
         }
         let Some(engine) = engine else {
-            self.tray.finish_upload(job.id, UploadResult::Failed);
+            self.tray.finish_upload(job.id, refused_file_job(&job));
             return;
         };
+        let ordinary = match engine.begin_ordinary_file_workflow() {
+            Ok(leases) => Arc::new(leases),
+            Err(error) => {
+                self.tray.finish_upload(job.id, refused_file_job(&job));
+                self.tray.set_notice(state::notice::short_error(&error));
+                cx.notify();
+                return;
+            }
+        };
+        let workflow = Arc::new(UploadWorkflow { engine: engine.clone(), ordinary });
+        let worker_workflow = workflow.clone();
         let id = job.id;
         let (event_sender, mut event_receiver) =
             tokio::sync::mpsc::unbounded_channel::<UploadEvent>();
         let finished_sender = event_sender.clone();
         let (_, handle) = runtime::spawn_abortable(async move {
+            let _ordinary_workflow = worker_workflow;
             let result = async {
                 let uploaded = match job.kind {
                     JobKind::Upload => {
@@ -612,7 +768,7 @@ impl Composer {
             .await;
             let _ = finished_sender.send(UploadEvent::Finished(result));
         });
-        self.uploads.insert(id, UploadHandle::Network(handle));
+        self.uploads.insert(id, UploadHandle::Network { abort: handle, workflow: workflow.clone() });
         cx.spawn(async move |this, cx| {
             while let Some(event) = event_receiver.recv().await {
                 let updated = this.update(cx, |this, cx| {
@@ -624,11 +780,15 @@ impl Composer {
                         UploadEvent::Uploaded(uploaded) => this.tray.mark_uploaded(id, uploaded),
                         UploadEvent::Finished(result) => this.finish_upload(id, result),
                     };
-                    this.discard_uploaded(orphan.into_iter().collect(), cx);
                     cx.notify();
+                    orphan
                 });
-                if updated.is_err() {
-                    break;
+                match updated {
+                    Ok(Some(orphan)) => discard_uploaded_with_workflow(
+                        Some(workflow.engine.clone()), vec![orphan], Some(workflow.ordinary.clone()),
+                    ),
+                    Ok(None) => {}
+                    Err(_) => break,
                 }
             }
         })
@@ -685,11 +845,13 @@ impl Composer {
         cx.notify();
     }
     pub(super) fn remove_attachment(&mut self, id: u64, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(handle) = self.uploads.remove(&id) {
-            handle.cancel();
-        }
+        let owner = self.uploads.remove(&id).and_then(UploadHandle::cancel);
         let uploaded = self.tray.remove(id);
-        self.discard_uploaded(uploaded.into_iter().collect(), cx);
+        if let (Some(file), Some(owner)) = (uploaded.as_ref(), owner) {
+            self.discard_uploaded_with_owners(vec![file.clone()], vec![(file.clone(), owner)], cx);
+        } else {
+            self.discard_uploaded(uploaded.into_iter().collect(), cx);
+        }
         self.schedule_draft_save(cx);
         cx.notify();
     }
