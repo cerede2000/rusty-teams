@@ -1337,6 +1337,7 @@ impl ConversationView {
                     Some(selection) => self.open(selection, window, cx),
                     None => {
                         self.shared.cancel_bulk_delete();
+                        self.shared.cancel_remote_message_history();
                         self.leave_thread_pane(cx);
                         self.current = None;
                         self.rebuild(true, cx);

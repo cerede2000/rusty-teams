@@ -446,18 +446,7 @@ impl Session {
             }
             strict_channel_history::read(&client, cursor, &token, current).await
         };
-        let cancel = async {
-            while current() {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        };
-        tokio::select! {
-            biased;
-            _ = cancel => Err(ChannelHistoryError::Stopped),
-            result = tokio::time::timeout(strict_channel_history::HISTORY_TIMEOUT, read) => {
-                result.unwrap_or(Err(ChannelHistoryError::Limit))
-            }
-        }
+        strict_channel_history::bounded(current, read).await
     }
 
     /// Key shared by clones of the same session/tenant, distinct across [`Session::with_transport`]

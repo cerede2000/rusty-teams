@@ -987,6 +987,16 @@ regional:
     tw: Taiwán
     us: Estados Unidos
 shared_tab:
+  remote_history_load: "Cargar mensajes anteriores del canal desde Teams"
+  remote_history_loading: "Leyendo una página anterior del historial del canal…"
+  remote_history_progress: "%{count} mensajes nuevos en caché · %{pages} páginas del servidor leídas."
+  remote_history_partial: "Pueden faltar respuestas; los resultados no son exhaustivos."
+  remote_history_limit: "Se alcanzó el límite de lectura del historial del servidor."
+  remote_history_end: "Fin de esta lectura del historial del servidor."
+  remote_history_stale: "El historial del canal ha cambiado. Vuelve a abrir Compartido para comenzar de nuevo."
+  remote_history_busy: "El historial del canal está ocupado. Vuelve a intentarlo."
+  remote_history_reconnect: "Se requiere iniciar sesión de nuevo para acceder al historial del canal. Vuelve a conectarte e inténtalo otra vez."
+  remote_history_unavailable: "No se pudo cargar el historial anterior del canal."
   cache_scanned: "Se han examinado %{count} mensajes en caché. Los resultados pueden estar incompletos."
   cache_more: "Cargar más mensajes en caché"
   cache_end: "Fin de la caché local"

@@ -19,7 +19,8 @@ use store::ChannelTabRecord;
 use teams_core::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
     AccessPermission, AccessPrincipal, AccessPrincipalKind, AccessRole, DriveEntry, DriveFolder,
-    LibraryAccessOverview,
+    LibraryAccessOverview, SharedChannelHistoryError, SharedChannelHistoryPlan,
+    SharedChannelHistoryProgress,
 };
 
 use super::ConversationView;
@@ -121,7 +122,124 @@ struct BulkDeletePlan {
     engine: Option<Weak<Engine>>,
 }
 
-/// Local Shared scan only. A pending read is owned by a unique marker and
+#[derive(Clone)]
+struct RemoteHistoryContext {
+    conversation: String,
+    org_epoch: usize,
+    engine: Weak<Engine>,
+    store: Weak<store::Store>,
+    session: teams_core::SessionEpochGuard,
+}
+
+struct PendingRemoteHistory {
+    flag: Arc<AtomicBool>,
+    abort: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for PendingRemoteHistory {
+    fn drop(&mut self) {
+        if let Some(abort) = self.abort.take() {
+            self.flag.store(true, Ordering::Release);
+            abort.abort();
+        }
+    }
+}
+
+enum RemoteHistoryStatus {
+    Progress(SharedChannelHistoryProgress),
+    Failed(SharedChannelHistoryError),
+}
+
+#[derive(Default)]
+struct RemoteHistory {
+    available: bool,
+    context: Option<RemoteHistoryContext>,
+    plan: Option<SharedChannelHistoryPlan>,
+    pending: Option<PendingRemoteHistory>,
+    status: Option<RemoteHistoryStatus>,
+}
+
+impl RemoteHistory {
+    fn owns(&self, flag: &Arc<AtomicBool>) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(&pending.flag, flag))
+    }
+
+    fn finish(&mut self, flag: &Arc<AtomicBool>) -> bool {
+        if !self.owns(flag) || flag.load(Ordering::Acquire) {
+            return false;
+        }
+        let mut pending = self.pending.take().expect("owned remote history read");
+        // The task has completed; releasing its ownership is not cancellation.
+        pending.abort.take();
+        true
+    }
+
+    fn can_start(&self) -> bool {
+        self.pending.is_none()
+            && (self
+                .plan
+                .as_ref()
+                .is_some_and(SharedChannelHistoryPlan::can_continue)
+                || (self.context.is_none() && self.available))
+    }
+
+    fn status_text(&self) -> Option<String> {
+        if self.pending.is_some() {
+            return Some(tr("shared_tab.remote_history_loading"));
+        }
+        match self.status.as_ref()? {
+            RemoteHistoryStatus::Progress(progress) => {
+                let mut status = tr_with(
+                    "shared_tab.remote_history_progress",
+                    &[
+                        ("count", &progress.inserted.to_string()),
+                        ("pages", &progress.pages_read.to_string()),
+                    ],
+                );
+                if progress.replies_partial {
+                    status.push(' ');
+                    status.push_str(&tr("shared_tab.remote_history_partial"));
+                }
+                if progress.limit_reached {
+                    status.push(' ');
+                    status.push_str(&tr("shared_tab.remote_history_limit"));
+                } else if !progress.can_continue {
+                    status.push(' ');
+                    status.push_str(&tr("shared_tab.remote_history_end"));
+                } else if !self.can_start() {
+                    status.push(' ');
+                    status.push_str(&tr("shared_tab.remote_history_stale"));
+                }
+                Some(status)
+            }
+            RemoteHistoryStatus::Failed(error) => {
+                use session::ChannelHistoryError;
+                let key = match error {
+                    SharedChannelHistoryError::Busy => "shared_tab.remote_history_busy",
+                    SharedChannelHistoryError::Stale
+                    | SharedChannelHistoryError::Transport(ChannelHistoryError::Stopped) => {
+                        "shared_tab.remote_history_stale"
+                    }
+                    SharedChannelHistoryError::Limit
+                    | SharedChannelHistoryError::Transport(ChannelHistoryError::Limit) => {
+                        "shared_tab.remote_history_limit"
+                    }
+                    SharedChannelHistoryError::End => "shared_tab.remote_history_end",
+                    SharedChannelHistoryError::Transport(ChannelHistoryError::Unauthorized) => {
+                        "shared_tab.remote_history_reconnect"
+                    }
+                    _ => "shared_tab.remote_history_unavailable",
+                };
+                Some(tr(key))
+            }
+        }
+    }
+}
+
+/// Local Shared scan and a separately owned explicit remote continuation.
+/// A pending read is owned by a unique marker and
 /// cannot publish into another selection/organization. The last successful
 /// window remains usable while a larger read is running or after a failure.
 struct MessageCache {
@@ -136,6 +254,7 @@ struct MessageCache {
     page: usize,
     expanded_items: Option<Vec<SharedItem>>,
     failed_limit: Option<usize>,
+    remote: RemoteHistory,
 }
 
 impl Default for MessageCache {
@@ -152,6 +271,7 @@ impl Default for MessageCache {
             page: 0,
             expanded_items: None,
             failed_limit: None,
+            remote: RemoteHistory::default(),
         }
     }
 }
@@ -170,7 +290,10 @@ impl MessageCache {
     }
 
     fn expandable(&self) -> bool {
-        self.more && self.limit < MAX_SHARED_CACHE_LIMIT && self.pending.is_none()
+        self.more
+            && self.limit < MAX_SHARED_CACHE_LIMIT
+            && self.pending.is_none()
+            && self.remote.pending.is_none()
     }
 }
 
@@ -266,7 +389,12 @@ impl SharedState {
         self.bulk_delete_progress = None;
     }
 
+    pub(super) fn cancel_remote_message_history(&mut self) {
+        self.message_cache.remote = RemoteHistory::default();
+    }
+
     pub(super) fn cover_bulk_delete_context(&mut self) {
+        self.cancel_remote_message_history();
         self.message_cache.invalidate_pending();
         self.message_generation += 1;
         self.initial_generation += 1;
@@ -780,6 +908,7 @@ impl ConversationView {
         }
         self.shared.cancel_bulk_delete();
         self.pane = pane;
+        self.shared.cancel_remote_message_history();
         self.shared.message_cache.invalidate_pending();
         self.shared.message_generation += 1;
         self.shared.initial_generation += 1;
@@ -846,6 +975,7 @@ impl ConversationView {
                     self.shared.message_cache.failed_limit = Some(limit);
                 }
             }
+            self.refresh_remote_history_availability(cx);
             cx.notify();
             return;
         }
@@ -883,6 +1013,9 @@ impl ConversationView {
         }
         if !self.initial_message_cache_current(cx) {
             self.refresh_shared_items(cx);
+        } else {
+            self.refresh_remote_history_availability(cx);
+            cx.notify();
         }
     }
 
@@ -941,6 +1074,7 @@ impl ConversationView {
                         this.shared.message_cache.failed_limit = Some(limit);
                     }
                 }
+                this.refresh_remote_history_availability(cx);
                 cx.notify();
             })
             .ok();
@@ -980,6 +1114,253 @@ impl ConversationView {
         self.shared_active()
             && self.shared.scope == SharedScope::Messages
             && self.initial_message_cache_current(cx)
+    }
+
+    fn remote_history_work_context(&self, cx: &App) -> Option<(Arc<Engine>, RemoteHistoryContext)> {
+        if !self.current_message_cache(cx) || self.in_chat() {
+            return None;
+        }
+        let state = self.app.read(cx);
+        if state.mode.demo || state.mode.context != state::account_context::TeamsContext::Work {
+            return None;
+        }
+        let conversation = match &self.current.as_ref()?.selection {
+            Selection::Channel(channel) => channel.clone(),
+            _ => return None,
+        };
+        let engine = state.engine.clone()?;
+        if !Arc::ptr_eq(engine.store(), &state.store) {
+            return None;
+        }
+        let session = engine.remote().session();
+        if !session.is_native() || session.is_revoked() {
+            return None;
+        }
+        let guard = session.epoch_guard(session.cache_key())?;
+        let context = RemoteHistoryContext {
+            conversation,
+            org_epoch: state.org_visibility_epoch(),
+            engine: Arc::downgrade(&engine),
+            store: Arc::downgrade(&state.store),
+            session: guard,
+        };
+        Some((engine, context))
+    }
+
+    fn remote_history_context_current(&self, previous: &RemoteHistoryContext, cx: &App) -> bool {
+        let Some((engine, current)) = self.remote_history_work_context(cx) else {
+            return false;
+        };
+        previous.conversation == current.conversation
+            && previous.org_epoch == current.org_epoch
+            && previous.session.is_current()
+            && previous.session.expected_key() == current.session.expected_key()
+            && previous
+                .engine
+                .upgrade()
+                .is_some_and(|original| Arc::ptr_eq(&original, &engine))
+            && previous
+                .store
+                .upgrade()
+                .is_some_and(|original| Arc::ptr_eq(&original, engine.store()))
+    }
+
+    fn remote_history_local_ready(&self, cx: &App) -> bool {
+        self.current_message_cache(cx)
+            && !self.shared.message_cache.more
+            && self.shared.message_cache.scanned < MAX_SHARED_CACHE_LIMIT
+            && self.shared.message_cache.pending.is_none()
+            && !self.shared.message_cache.failed
+            && self.remote_history_work_context(cx).is_some()
+    }
+
+    fn refresh_remote_history_availability(&mut self, cx: &mut Context<Self>) {
+        if self
+            .shared
+            .message_cache
+            .remote
+            .context
+            .as_ref()
+            .is_some_and(|context| !self.remote_history_context_current(context, cx))
+        {
+            self.shared.cancel_remote_message_history();
+            self.shared.message_generation += 1;
+        }
+        if self.shared.message_cache.remote.context.is_some() {
+            return;
+        }
+        // Probe only local state after a successful scan. A fresh plan is
+        // created at the user's click, not while painting the button.
+        let available = self.remote_history_local_ready(cx)
+            && self
+                .remote_history_work_context(cx)
+                .is_some_and(|(engine, context)| {
+                    engine
+                        .shared_channel_history_plan(&context.conversation)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                });
+        self.shared.message_cache.remote.available = available;
+    }
+
+    fn start_remote_history(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if generation != self.shared.message_generation
+            || !self.remote_history_local_ready(cx)
+            || !self.shared.message_cache.remote.can_start()
+        {
+            return;
+        }
+        if self
+            .shared
+            .message_cache
+            .remote
+            .context
+            .as_ref()
+            .is_some_and(|previous| !self.remote_history_context_current(previous, cx))
+        {
+            self.shared.cancel_remote_message_history();
+            self.shared.message_generation += 1;
+            cx.notify();
+            return;
+        }
+        let Some((engine, context)) = self.remote_history_work_context(cx) else {
+            return;
+        };
+        let remote = &mut self.shared.message_cache.remote;
+        let mut plan = match remote.plan.take() {
+            Some(plan) => plan,
+            None if remote.context.is_none() && remote.available => {
+                match engine.shared_channel_history_plan(&context.conversation) {
+                    Ok(Some(plan)) => plan,
+                    result => {
+                        remote.available = false;
+                        remote.context = Some(context);
+                        remote.status = Some(RemoteHistoryStatus::Failed(
+                            result.err().unwrap_or(SharedChannelHistoryError::Stale),
+                        ));
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+            None => return,
+        };
+        if !context.session.is_current() || !plan.can_continue() {
+            remote.available = false;
+            remote.context = Some(context);
+            remote.status = Some(RemoteHistoryStatus::Failed(
+                SharedChannelHistoryError::Stale,
+            ));
+            cx.notify();
+            return;
+        }
+        remote.context = Some(context.clone());
+        remote.available = false;
+        let flag = Arc::new(AtomicBool::new(false));
+        let stopped = flag.clone();
+        let (receiver, abort) = runtime::spawn_abortable(async move {
+            let result = plan.load_next(&stopped).await;
+            (plan, result)
+        });
+        remote.pending = Some(PendingRemoteHistory {
+            flag: flag.clone(),
+            abort: Some(abort),
+        });
+        self.shared.message_generation += 1;
+        cx.notify();
+
+        let (watch_context, watch_flag) = (context.clone(), flag.clone());
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(200))
+                    .await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        if !this.shared.message_cache.remote.owns(&watch_flag) {
+                            return false;
+                        }
+                        if watch_flag.load(Ordering::Acquire)
+                            || !this.remote_history_context_current(&watch_context, cx)
+                        {
+                            this.shared.cancel_remote_message_history();
+                            this.shared.message_generation += 1;
+                            cx.notify();
+                            return false;
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await.ok();
+            this.update(cx, |this, cx| {
+                this.finish_remote_history(context, flag, result, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_remote_history(
+        &mut self,
+        context: RemoteHistoryContext,
+        flag: Arc<AtomicBool>,
+        result: Option<(
+            SharedChannelHistoryPlan,
+            Result<SharedChannelHistoryProgress, SharedChannelHistoryError>,
+        )>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.shared.message_cache.remote.owns(&flag) {
+            return;
+        }
+        if !self.remote_history_context_current(&context, cx)
+            || !self.shared.message_cache.remote.finish(&flag)
+        {
+            self.shared.cancel_remote_message_history();
+            self.shared.message_generation += 1;
+            cx.notify();
+            return;
+        }
+        let remote = &mut self.shared.message_cache.remote;
+        let committed = match result {
+            Some((plan, outcome)) => {
+                if plan.can_continue() {
+                    remote.plan = Some(plan);
+                }
+                match outcome {
+                    Ok(progress) => {
+                        remote.status = Some(RemoteHistoryStatus::Progress(progress));
+                        true
+                    }
+                    Err(error) => {
+                        remote.status = Some(RemoteHistoryStatus::Failed(error));
+                        false
+                    }
+                }
+            }
+            None => {
+                remote.status = Some(RemoteHistoryStatus::Failed(
+                    SharedChannelHistoryError::Unavailable,
+                ));
+                false
+            }
+        };
+        self.shared.message_generation += 1;
+        if committed {
+            // No MessagesChanged event, receipt, viewport movement, or normal
+            // Posts cursor update: refresh only this original Shared cache.
+            self.refresh_shared_items(cx);
+        }
+        cx.notify();
     }
 
     fn download_library_entry(
@@ -1185,6 +1566,20 @@ impl ConversationView {
                         cache_can_expand: current && self.shared.message_cache.expandable(),
                         cache_loading: current && self.shared.message_cache.pending.is_some(),
                         cache_failed: current && self.shared.message_cache.failed,
+                        remote_history_available: self.remote_history_local_ready(cx)
+                            && self.shared.message_cache.remote.can_start(),
+                        remote_history_status: current
+                            .then(|| {
+                                let remote = &self.shared.message_cache.remote;
+                                if remote.context.as_ref().is_some_and(|context| {
+                                    self.remote_history_context_current(context, cx)
+                                }) {
+                                    remote.status_text()
+                                } else {
+                                    None
+                                }
+                            })
+                            .flatten(),
                     },
                     &run,
                 )
@@ -1218,6 +1613,7 @@ impl ConversationView {
             SharedCommand::Scope(scope) => {
                 if self.shared.scope != scope {
                     self.shared.cancel_bulk_delete();
+                    self.shared.cancel_remote_message_history();
                     self.shared.message_cache.invalidate_pending();
                     self.shared.message_generation += 1;
                     self.shared.close_search();
@@ -1242,6 +1638,9 @@ impl ConversationView {
                         .min(MAX_SHARED_CACHE_LIMIT);
                     self.read_expanded_shared_cache(limit, cx);
                 }
+            }
+            SharedCommand::LoadRemoteHistory(generation) => {
+                self.start_remote_history(generation, cx)
             }
             SharedCommand::RetryMessageCache(generation) => {
                 if self.current_message_cache(cx)
@@ -2395,6 +2794,17 @@ impl ConversationView {
         }
         if self
             .shared
+            .message_cache
+            .remote
+            .context
+            .as_ref()
+            .is_some_and(|context| !self.remote_history_context_current(context, cx))
+        {
+            self.shared.cancel_remote_message_history();
+            self.shared.message_generation += 1;
+        }
+        if self
+            .shared
             .access_overview
             .as_ref()
             .is_some_and(|panel| !self.access_panel_current(panel, cx))
@@ -3506,6 +3916,163 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn shared_remote_history_is_scoped_and_rescans_without_a_read_event(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{
+            ChannelPane, ConversationView, Engine, MAX_SHARED_CACHE_LIMIT, MessageFilter,
+            PendingRemoteHistory, RemoteHistoryStatus, SharedChannelHistoryProgress, SharedScope,
+        };
+        use crate::app_state::{AppState, Mode, Selection};
+        use gpui_kit::{AppContext as _, WindowOptions};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        use store::{MessageRecord, Store, SyncState};
+
+        struct NoReads;
+        impl session::Transport for NoReads {
+            fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn open(
+                &self,
+                _: session::App,
+                _: bool,
+            ) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
+                panic!("no remote read in UI fixture")
+            }
+            fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> {
+                panic!("no wake in UI fixture")
+            }
+            fn diagnose(
+                &self,
+                _: &'static [session::App],
+            ) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+                panic!("no diagnosis in UI fixture")
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        crate::demo::seed(&store);
+        let mut channel = store.channel("demo-channel-1-1").unwrap().unwrap();
+        channel.unread = true;
+        store.upsert_channels(&[channel.clone()]).unwrap();
+        let normal = SyncState {
+            older_cursor: Some(format!(
+                "https://graph.microsoft.com/v1.0/teams/{}/channels/{}/messages?$skiptoken=first",
+                channel.team_id, channel.id
+            )),
+            ..Default::default()
+        };
+        store.set_sync_state(&channel.id, &normal).unwrap();
+        let session = crate::runtime::handle()
+            .block_on(session::Session::with_transport(
+                Arc::new(NoReads),
+                session::SessionConfig {
+                    native_http: true,
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let engine = Arc::new(Engine::new(graph::Graph::new(session), store.clone()));
+        let target = store.clone();
+        let (handle, view) = cx.update(|cx| {
+            let app = cx.new(|_| {
+                let mut state = AppState::new(
+                    target,
+                    Mode {
+                        demo: true,
+                        read_only: true,
+                        ..Default::default()
+                    },
+                );
+                state.sidebar.teams = state.store.sidebar().unwrap().teams;
+                state.selection = Some(Selection::Channel("demo-channel-1-1".into()));
+                state
+            });
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ConversationView::new(app, window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.select_pane(ChannelPane::Shared, cx);
+                view.run_shared(SharedCommand::Scope(SharedScope::Messages), window, cx);
+                assert!(!view.shared.message_cache.remote.available);
+                // Install the original work engine only after opening the safe
+                // demo view. No actual token or channel request is executed.
+                view.app.update(cx, |state, _| {
+                    state.mode.demo = false;
+                    state.engine = Some(engine.clone());
+                });
+                view.refresh_remote_history_availability(cx);
+                assert!(view.remote_history_local_ready(cx));
+                assert!(view.shared.message_cache.remote.can_start());
+                let (original, context) = view.remote_history_work_context(cx).unwrap();
+                let plan = original.shared_channel_history_plan(&context.conversation).unwrap().unwrap();
+
+                // The worker is represented by a completed synthetic result.
+                // A stale or duplicate UI action must not dispatch another read.
+                let flag = Arc::new(AtomicBool::new(false));
+                let (_, abort) = crate::runtime::spawn_abortable(async {});
+                let remote = &mut view.shared.message_cache.remote;
+                remote.context = Some(context.clone());
+                remote.available = false;
+                remote.pending = Some(PendingRemoteHistory { flag: flag.clone(), abort: Some(abort) });
+                let generation = view.shared.message_generation;
+                view.run_shared(SharedCommand::LoadRemoteHistory(generation), window, cx);
+                assert!(view.shared.message_cache.remote.owns(&flag));
+                view.shared.set_filter(MessageFilter::Files);
+                view.shared.set_query("Remote-only".into());
+                assert_eq!(view.shared.message_page().matched, 0);
+                // Core's independently tested insert-only transaction produces
+                // this same local cache result. Complete the real UI callback.
+                let record = MessageRecord {
+                    conversation_id: context.conversation.clone(), message_id: "synthetic-remote-history".into(),
+                    reply_to_id: None, sender_id: None, sender_name: Some("Synthetic".into()),
+                    created_at: chrono::Utc::now(), edited_at: None, deleted: false, body_html: "<p>Message</p>".into(),
+                    attachments_json: r#"[{"content_type":"reference","name":"Remote-only.docx","url":"https://demo.invalid/Remote-only.docx","text":null,"size":10}]"#.into(),
+                    reactions_json: "[]".into(), mentions_json: "[]".into(), links_json: "[]".into(),
+                    subject: None, sender_application_id: None, call_event_json: None, importance: Default::default(),
+                };
+                store.upsert_messages(&[record]).unwrap();
+                view.finish_remote_history(context.clone(), flag.clone(), Some((plan, Ok(SharedChannelHistoryProgress {
+                    inserted: 1, pages_read: 1, can_continue: true, replies_partial: true, limit_reached: false,
+                }))), cx);
+                assert!(matches!(view.shared.message_cache.remote.status, Some(RemoteHistoryStatus::Progress(_))));
+                assert_eq!(view.shared.query, "Remote-only");
+                assert_eq!(view.shared.message_page().matched, 1);
+                assert_eq!(store.sync_state(&channel.id).unwrap(), Some(normal.clone()));
+                assert!(store.channel(&channel.id).unwrap().unwrap().unread);
+                let scanned = view.shared.message_cache.scanned;
+                view.shared.message_cache.scanned = MAX_SHARED_CACHE_LIMIT;
+                assert!(!view.remote_history_local_ready(cx));
+                view.shared.message_cache.scanned = scanned;
+
+                // Covering the view cancels in-flight ownership synchronously;
+                // a late result cannot overwrite the next view's state.
+                let old_plan = view.shared.message_cache.remote.plan.take().unwrap();
+                let old = Arc::new(AtomicBool::new(false));
+                let (_, abort) = crate::runtime::spawn_abortable(std::future::pending::<()>());
+                view.shared.message_cache.remote.pending = Some(PendingRemoteHistory { flag: old.clone(), abort: Some(abort) });
+                view.set_covered(true, cx);
+                assert!(old.load(Ordering::Acquire));
+                assert!(!view.shared.message_cache.remote.owns(&old));
+                view.finish_remote_history(context, old, Some((old_plan, Err(super::SharedChannelHistoryError::Stale))), cx);
+                assert!(view.shared.message_cache.remote.status.is_none());
+                view.app.update(cx, |state, _| {
+                    state.mode.demo = true;
+                    state.engine = None;
+                });
+            });
+        }).unwrap();
     }
 
     #[gpui_kit::test]

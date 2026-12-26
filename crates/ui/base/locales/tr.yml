@@ -2973,6 +2973,16 @@ share_bar:
   keep_visible: Çubuğu görünür tut
   unpin: Çubuğun sabitlemesini kaldır
 shared_tab:
+  remote_history_load: "Teams'ten eski kanal mesajlarını yükle"
+  remote_history_loading: "Kanal geçmişinin eski bir sayfası okunuyor…"
+  remote_history_progress: "Önbelleğe eklenen yeni mesaj: %{count} · Okunan sunucu sayfası: %{pages}."
+  remote_history_partial: "Bazı yanıtlar eksik olabilir; sonuçlar kapsamlı değildir."
+  remote_history_limit: "Sunucu geçmişi tarama sınırına ulaşıldı."
+  remote_history_end: "Bu sunucu geçmişi taramasının sonu."
+  remote_history_stale: "Kanal geçmişi değişti. Yeniden başlamak için Paylaşılan bölümünü tekrar açın."
+  remote_history_busy: "Kanal geçmişi meşgul. Tekrar deneyin."
+  remote_history_reconnect: "Kanal geçmişi için yeniden oturum açmanız gerekiyor. Yeniden bağlanıp tekrar deneyin."
+  remote_history_unavailable: "Eski kanal geçmişi yüklenemedi."
   cache_scanned: "Önbellekteki %{count} ileti tarandı. Sonuçlar eksik olabilir."
   cache_more: "Önbellekten daha fazla ileti yükle"
   cache_end: "Yerel önbelleğin sonu"

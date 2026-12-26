@@ -57,6 +57,7 @@ pub enum SharedCommand {
     Filter(MessageFilter),
     ExpandMessageCache(u64),
     RetryMessageCache(u64),
+    LoadRemoteHistory(u64),
     MessagePage(usize, u64),
     ToggleSearch,
     Sort(LibrarySortField),
@@ -131,6 +132,8 @@ pub struct MessagesView<'a> {
     pub cache_can_expand: bool,
     pub cache_loading: bool,
     pub cache_failed: bool,
+    pub remote_history_available: bool,
+    pub remote_history_status: Option<String>,
 }
 
 pub fn download_label(state: Option<&DownloadState>) -> Option<String> {
@@ -1530,6 +1533,22 @@ pub fn render_messages(view: MessagesView, run: &SharedRun) -> AnyElement {
                         ))
                     }),
             )
+            .when_some(view.remote_history_status, |column, status| {
+                column.child(
+                    div()
+                        .text_size(theme::text_caption())
+                        .text_color(theme::text_soft())
+                        .child(status),
+                )
+            })
+            .when(view.remote_history_available, |column| {
+                column.child(h_flex().child(action_button(
+                    "shared-history-remote-load",
+                    tr("shared_tab.remote_history_load"),
+                    SharedCommand::LoadRemoteHistory(generation),
+                    true,
+                )))
+            })
     });
     let pager = view.cache_ready.then(|| {
         h_flex()

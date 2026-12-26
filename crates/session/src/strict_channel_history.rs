@@ -270,6 +270,26 @@ fn ensure_current(current: &impl Fn() -> bool) -> Result<(), ChannelHistoryError
     }
 }
 
+/// Bound the entire read, including native token lookup and a stalled
+/// response. Dropping the losing future stops it; no retry or fallback.
+pub(crate) async fn bounded<T>(
+    current: impl Fn() -> bool,
+    read: impl std::future::Future<Output = Result<T, ChannelHistoryError>>,
+) -> Result<T, ChannelHistoryError> {
+    let cancel = async {
+        while current() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = cancel => Err(ChannelHistoryError::Stopped),
+        result = tokio::time::timeout(HISTORY_TIMEOUT, read) => {
+            result.unwrap_or(Err(ChannelHistoryError::Limit))
+        }
+    }
+}
+
 /// Only the typed cursor constructed above can reach this reader from Session.
 pub(crate) async fn read(
     client: &reqwest::Client,
@@ -512,5 +532,62 @@ mod tests {
             Err(ChannelHistoryError::Limit)
         );
         task.await.unwrap();
+    }
+    #[tokio::test]
+    async fn strict_channel_history_cancels_stalled_headers_and_body() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        for start_body in [false, true] {
+            let client = crate::strict_content::client().unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/page", listener.local_addr().unwrap());
+            let (signal, observed) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(socket.read_u8().await.unwrap());
+                    assert!(head.len() < 16384);
+                }
+                if start_body {
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"value\":").await.unwrap();
+                }
+                signal.send(()).unwrap();
+                // Never finish the header or body. The caller must stop
+                // without waiting for the ordinary request timeout.
+                std::future::pending::<()>().await;
+                drop(socket);
+            });
+            let current = AtomicBool::new(true);
+            let is_current = || current.load(Ordering::Acquire);
+            let cancel = async {
+                observed.await.unwrap();
+                current.store(false, Ordering::Release);
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(
+                    bounded(
+                        is_current,
+                        read_response(&client, &url, "synthetic-token", is_current)
+                    ),
+                    cancel
+                )
+            })
+            .await
+            .expect("cancel promptly");
+            assert_eq!(result, Err(ChannelHistoryError::Stopped));
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn strict_channel_history_total_deadline_includes_pending_token() {
+        let read = std::future::pending::<Result<Value, ChannelHistoryError>>();
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            bounded(|| true, read).await,
+            Err(ChannelHistoryError::Limit)
+        );
+        assert_eq!(started.elapsed(), HISTORY_TIMEOUT);
     }
 }

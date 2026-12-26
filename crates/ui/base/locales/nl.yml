@@ -976,6 +976,16 @@ regional:
     tw: Taiwan
     us: Verenigde Staten
 shared_tab:
+  remote_history_load: "Oudere kanaalberichten laden uit Teams"
+  remote_history_loading: "Een oudere pagina van de kanaalgeschiedenis lezen…"
+  remote_history_progress: "%{count} nieuwe berichten in de cache · %{pages} serverpagina’s gelezen."
+  remote_history_partial: "Er kunnen antwoorden ontbreken; de resultaten zijn niet volledig."
+  remote_history_limit: "Leeslimiet voor servergeschiedenis bereikt."
+  remote_history_end: "Einde van deze servergeschiedenisscan."
+  remote_history_stale: "De kanaalgeschiedenis is gewijzigd. Open Gedeeld opnieuw om opnieuw te beginnen."
+  remote_history_busy: "De kanaalgeschiedenis is bezig. Probeer het opnieuw."
+  remote_history_reconnect: "Voor de kanaalgeschiedenis moet je opnieuw aanmelden. Maak opnieuw verbinding en probeer het nog eens."
+  remote_history_unavailable: "De oudere kanaalgeschiedenis kon niet worden geladen."
   cache_scanned: "%{count} berichten in de cache doorzocht. Resultaten kunnen onvolledig zijn."
   cache_more: "Meer berichten uit de cache laden"
   cache_end: "Einde van de lokale cache"
