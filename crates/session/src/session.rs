@@ -413,6 +413,73 @@ impl Session {
         result
     }
 
+    /// Read bounded version display metadata for the exact ordinary library
+    /// file through the native Graph path. No version URL, raw identifier,
+    /// download or restore operation leaves the projector.
+    pub async fn read_library_version_history(
+        &self,
+        expected_key: (u64, u64),
+        drive: &str,
+        parent: &str,
+        item: &str,
+        name: &str,
+        cancelled: &AtomicBool,
+    ) -> std::result::Result<crate::LibraryVersionHistory, crate::VersionHistoryError> {
+        use crate::{
+            AccessOverviewError, VersionHistoryError, strict_content, strict_permissions,
+            strict_versions,
+        };
+        if !strict_content::current(self, expected_key, cancelled) {
+            return Err(VersionHistoryError::Stopped);
+        }
+        if !strict_versions::valid_target(drive, parent, item, name) {
+            return Err(VersionHistoryError::Changed);
+        }
+        let native = self
+            .native
+            .as_ref()
+            .ok_or(VersionHistoryError::Unsupported)?;
+        if native.is_down(crate::scope::GRAPH) {
+            return Err(VersionHistoryError::Unavailable);
+        }
+        let client = strict_content::client().ok_or(VersionHistoryError::Unavailable)?;
+        let deadline = strict_permissions::deadline();
+        let scope = Scope::graph("Files.ReadWrite");
+        // Like Access overview, explicit read-only metadata must not publish
+        // a failed lookup to an ordinary file transfer sharing this scope.
+        let Some((_, token)) =
+            tokio::time::timeout_at(deadline, native.access_overview_token(self, &scope))
+                .await
+                .map_err(|_| VersionHistoryError::Limit)?
+        else {
+            return Err(VersionHistoryError::Unavailable);
+        };
+        if !strict_content::current(self, expected_key, cancelled) {
+            return Err(VersionHistoryError::Stopped);
+        }
+        let result = strict_versions::read(
+            client,
+            self,
+            expected_key,
+            drive,
+            parent,
+            item,
+            name,
+            cancelled,
+            &token,
+            deadline,
+        )
+        .await;
+        if matches!(result, Err(AccessOverviewError::Unauthorized))
+            && strict_content::current(self, expected_key, cancelled)
+        {
+            // The same scope/tenant refresh marker is consumed only by the
+            // next explicit metadata lookup. Do not retry the current read.
+            native.reject_access_overview_token(&scope, &token);
+        }
+        result.map_err(VersionHistoryError::from)
+    }
+
     /// Key shared by clones of the same session/tenant, distinct across [`Session::with_transport`]
     /// and [`Session::in_tenant`], and bumped on [`Session::end_token_cooldowns`] / [`Session::close`].
     pub fn cache_key(&self) -> (u64, u64) {

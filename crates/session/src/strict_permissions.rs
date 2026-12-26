@@ -11,7 +11,8 @@ use unicode_general_category::{GeneralCategory, get_general_category};
 
 use crate::{Session, scope::GRAPH, strict_content};
 
-const ITEM_SELECT: &str = "id,name,file,folder,package,remoteItem,root,deleted,parentReference";
+pub(crate) const ITEM_SELECT: &str =
+    "id,name,file,folder,package,remoteItem,root,deleted,parentReference";
 const PERMISSION_SELECT: &str =
     "id,roles,grantedToV2,grantedToIdentitiesV2,grantedTo,grantedToIdentities,link,inheritedFrom";
 const MAX_RESPONSE: usize = 1024 * 1024;
@@ -114,7 +115,13 @@ fn absent(raw: &Value, field: &str) -> bool {
     raw.get(field).is_none_or(Value::is_null)
 }
 
-fn verified_file(raw: &Value, drive: &str, parent: &str, item: &str, name: &str) -> bool {
+pub(crate) fn verified_file(
+    raw: &Value,
+    drive: &str,
+    parent: &str,
+    item: &str,
+    name: &str,
+) -> bool {
     raw.get("id").and_then(Value::as_str) == Some(item)
         && raw.get("name").and_then(Value::as_str) == Some(name)
         && raw
@@ -131,7 +138,7 @@ fn verified_file(raw: &Value, drive: &str, parent: &str, item: &str, name: &str)
 // Reject control/bidi formatting, but preserve legitimate script and emoji
 // joiners. Rendering is plain non-clickable text, no lookup, copy-link
 // action, or persistence.
-fn display_name(raw: &Value) -> Option<String> {
+pub(crate) fn display_name(raw: &Value) -> Option<String> {
     let name = raw.get("displayName")?.as_str()?;
     let sanitized: String = name
         .chars()
@@ -280,7 +287,7 @@ fn project_permission(raw: &Value, drive: &str) -> Result<AccessPermission> {
 
 // Decode only fixed path/query names, reject malformed escaping before using
 // the untouched server continuation. Never follow a different collection.
-fn decode(raw: &str) -> Option<String> {
+pub(crate) fn decode(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -366,7 +373,7 @@ fn same_permissions_collection(drive: &str, item: &str, link: &str) -> bool {
     keys.contains("$skiptoken")
 }
 
-fn check(
+pub(crate) fn check(
     session: &Session,
     key: (u64, u64),
     cancelled: &AtomicBool,
@@ -381,7 +388,7 @@ fn check(
     Ok(())
 }
 
-async fn get_json(
+pub(crate) async fn get_json(
     client: &reqwest::Client,
     session: &Session,
     key: (u64, u64),
