@@ -242,6 +242,53 @@ impl Session {
         self.native.is_some()
     }
 
+    /// Open a strict direct Graph v1.0 content response in this original
+    /// session. Caller must first verify exact drive/item identity and size.
+    /// No redirect/fallback or alternate audience; older tenant behavior
+    /// fails closed rather than forwarding a bearer to a signed URL.
+    pub async fn open_library_content_once(
+        &self,
+        expected_key: (u64, u64),
+        drive: &str,
+        item: &str,
+        expected_size: u64,
+        stopped: &AtomicBool,
+    ) -> std::result::Result<crate::GraphContentRead, crate::GraphContentError> {
+        use crate::strict_content::{self, GraphContentError};
+        if !strict_content::current(self, expected_key, stopped) {
+            return Err(GraphContentError::Stopped);
+        }
+        if !strict_content::path_id(drive)
+            || !strict_content::path_id(item)
+            || expected_size > strict_content::MAX_CONTENT_BYTES
+        {
+            return Err(GraphContentError::InvalidRequest);
+        }
+        let native = self.native.as_ref().ok_or(GraphContentError::Unavailable)?;
+        if native.is_down(crate::scope::GRAPH) {
+            return Err(GraphContentError::Unavailable);
+        }
+        let client = strict_content::client().ok_or(GraphContentError::Unavailable)?;
+        let scope = Scope::graph("Files.ReadWrite");
+        let Some((_, token)) = native.token(self, &scope, false).await else {
+            return Err(GraphContentError::Unavailable);
+        };
+        if !strict_content::current(self, expected_key, stopped) {
+            return Err(GraphContentError::Stopped);
+        }
+        strict_content::open(
+            client,
+            self,
+            expected_key,
+            drive,
+            item,
+            expected_size,
+            &token,
+            stopped,
+        )
+        .await
+    }
+
     /// Key shared by clones of the same session/tenant, distinct across [`Session::with_transport`]
     /// and [`Session::in_tenant`], and bumped on [`Session::end_token_cooldowns`] / [`Session::close`].
     pub fn cache_key(&self) -> (u64, u64) {
@@ -1180,6 +1227,52 @@ mod tests {
         assert!(matches!(write(&before).await, Error::Cdp(_)));
         assert!(matches!(write(&after).await, Error::WriteInterrupted(_)));
         assert_eq!(stalled.expressions().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn strict_content_refuses_before_native_token_lookup() {
+        let tab = ScriptedTab::answering(vec![]);
+        let page_only = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let native = native_session(tab.clone()).await;
+        let stopped = AtomicBool::new(false);
+        let key = native.cache_key();
+        use crate::GraphContentError;
+        assert!(matches!(
+            page_only
+                .open_library_content_once(page_only.cache_key(), "b!drive", "item", 3, &stopped)
+                .await,
+            Err(GraphContentError::Unavailable)
+        ));
+        assert!(matches!(
+            native
+                .open_library_content_once(key, "b!drive", "../item", 3, &stopped)
+                .await,
+            Err(GraphContentError::InvalidRequest)
+        ));
+        assert!(matches!(
+            native
+                .open_library_content_once(key, "b!drive", "item", u64::MAX, &stopped)
+                .await,
+            Err(GraphContentError::InvalidRequest)
+        ));
+        stopped.store(true, Ordering::Release);
+        assert!(matches!(
+            native
+                .open_library_content_once(key, "b!drive", "item", 3, &stopped)
+                .await,
+            Err(GraphContentError::Stopped)
+        ));
+        stopped.store(false, Ordering::Release);
+        native.end_token_cooldowns();
+        assert!(matches!(
+            native
+                .open_library_content_once(key, "b!drive", "item", 3, &stopped)
+                .await,
+            Err(GraphContentError::Stopped)
+        ));
+        assert!(tab.expressions().is_empty());
     }
 
     #[tokio::test]
