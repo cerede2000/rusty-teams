@@ -1,17 +1,17 @@
-name: Mixed empty-folder delete actual demo evidence
+name: Local Shared cache actual demo evidence
 on:
   push:
-    branches: [ci/1127-mixed-empty-folder-delete-screenshots]
+    branches: [ci/1127-shared-cache-ui-demo]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-mixed-empty-folder-delete-demo
+  group: library-shared-cache-ui-demo
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: f1b47a12342f709822fb064ccc54db505882cbcf
+  SOURCE_SHA: b8dd5bd360ada481a3ff5053919f9bd93bdd22c8
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -186,40 +186,25 @@ jobs:
           fi
           locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Demo folder listing not visible"; exit 1; }
 
-          # Create an actual empty synthetic folder through the application.
-          click_label screenshots/demo-theme-folders.png "New folder" 850 130 1060 230
-          xdotool type --clearmodifiers 'Empty demo'
-          xdotool key Return
-          sleep 2
-          shot screenshots/demo-mixed-before.png
-          check_rows screenshots/demo-mixed-before.png "Empty demo" "Meeting notes" "Specs" "Postmortem-Draft.docx" "Release-Checklist-Q4.xlsx" "Roadmap-Q4.pptx" "Rollout-Plan.pdf" "Screenshots.zip" "Staging-dashboard.png"
-          # The checkbox column is aligned at x=421 in the visible 1280x800 library;
-          # find the exact row vertically using the actual captured label.
-          for label in "Empty demo" "Roadmap-Q4.pptx"; do
-            point="$(locate screenshots/demo-mixed-before.png "$label" 420 210 850 780)"
-            read -r px py <<<"$point"
-            xdotool mousemove 421 "$py" click 1
-            sleep 0.3
-          done
-          shot screenshots/demo-mixed-selected.png
-          click_label screenshots/demo-mixed-selected.png "Delete 2" 650 135 1260 230
-          shot screenshots/demo-mixed-confirm.png
-          locate screenshots/demo-mixed-confirm.png "Cancel" 350 200 950 700
-          click_label screenshots/demo-mixed-confirm.png "Cancel" 350 200 950 700
-          shot screenshots/demo-mixed-cancelled.png
-          check_rows screenshots/demo-mixed-cancelled.png "Empty demo" "Meeting notes" "Specs" "Postmortem-Draft.docx" "Release-Checklist-Q4.xlsx" "Roadmap-Q4.pptx" "Rollout-Plan.pdf" "Screenshots.zip" "Staging-dashboard.png"
-          click_label screenshots/demo-mixed-cancelled.png "Delete 2" 650 135 1260 230
-          shot screenshots/demo-mixed-confirm-second.png
-          click_label screenshots/demo-mixed-confirm-second.png "Delete" 350 230 950 700
-          sleep 2
-          shot screenshots/demo-mixed-after.png
-          check_rows screenshots/demo-mixed-after.png "Meeting notes" "Specs" "Postmortem-Draft.docx" "Release-Checklist-Q4.xlsx" "Rollout-Plan.pdf" "Screenshots.zip" "Staging-dashboard.png"
-          printf '%s\n' "Created actual demo empty folder; selected it and Roadmap-Q4.pptx by visible row checkboxes. Cancel retained all nine rows; confirm removed exactly the selected two and retained seven unrelated rows. Synthetic demo only, no live SharePoint data." > screenshots/UI-CHECKS.txt
+          # Open the actual Shared messages view in a synthetic demo conversation.
+          click_label screenshots/demo-theme-folders.png "In messages" 400 125 775 200
+          shot screenshots/demo-shared-cache-all.png
+          locate screenshots/demo-shared-cache-all.png "Scanned" 410 150 1260 340 >/dev/null
+          locate screenshots/demo-shared-cache-all.png "cached messages" 410 150 1260 340 >/dev/null
+          locate screenshots/demo-shared-cache-all.png "End of local cache" 410 150 1260 400 >/dev/null
+          locate screenshots/demo-shared-cache-all.png "Page 1 of 1" 410 640 1260 800 >/dev/null
+          click_label screenshots/demo-shared-cache-all.png "Files" 600 125 1260 220
+          shot screenshots/demo-shared-cache-files.png
+          locate screenshots/demo-shared-cache-files.png "cached messages" 410 150 1260 340 >/dev/null
+          click_label screenshots/demo-shared-cache-files.png "Links" 600 125 1260 220
+          shot screenshots/demo-shared-cache-links.png
+          locate screenshots/demo-shared-cache-links.png "cached messages" 410 150 1260 340 >/dev/null
+          printf '%s\n' "Actual synthetic demo Shared > In messages shows the local cached-message count, result completeness and local end, result page, Files and Links filters. The expanded >5000 window and page membership are separately exercised by exact GPUI test. No live SharePoint data." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: library-mixed-empty-folder-delete-demo
+          name: library-shared-cache-ui-demo
           path: screenshots/
           if-no-files-found: warn
           retention-days: 7
