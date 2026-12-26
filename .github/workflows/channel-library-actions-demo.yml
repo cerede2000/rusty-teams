@@ -1,20 +1,20 @@
-name: Bounded shared cache window validation
+name: Channel history collection validation
 on:
   push:
-    branches: [ci/1127-shared-cache-window]
+    branches: [ci/1127-channel-history-cursor]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: shared-cache-window
+  group: channel-history-cursor
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: dafa8cf69ddb47ea1e4e4c2a05c0f2bef01e1bd0
+  SOURCE_SHA: d0490b75740848ca8a1eeda93ca260b2a09e1dfa
 jobs:
   demo:
-    name: Linux cached Shared history validation
+    name: Linux channel history cursor validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -35,14 +35,15 @@ jobs:
         with:
           key: library-actions-demo
           cache-on-failure: true
-      - name: Validate cache window and existing Shared item actions
+      - name: Validate exact cursor and full Graph, Session and Engine tests
         run: |
           set -o pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          rustfmt --edition 2024 --config skip_children=true --check crates/ui/state/src/channel_files.rs
-          cargo test --locked --lib -p app-state channel_files::tests 2>&1 | tee "$RUNNER_TEMP/shared-cache.log"
-          grep -E 'shared_cache_window_finds_older_attachment_and_keeps_timestamp_ties_local .*ok' "$RUNNER_TEMP/shared-cache.log"
-          grep -E 'shared_message_copy_uses_original_safe_reference_only .*ok' "$RUNNER_TEMP/shared-cache.log"
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/client.rs crates/core/src/channel_sync.rs crates/core/src/engine.rs crates/core/src/remote.rs crates/core/tests/engine/common.rs
+          cargo test --locked --lib -p graph -p teams-core -p session 2>&1 | tee "$RUNNER_TEMP/channel-history.log"
+          grep -E 'channel_history_cursor_stays_in_exact_collection .*ok' "$RUNNER_TEMP/channel-history.log"
+          grep -E 'channel_history_rejects_mismatched_page_before_ingest .*ok' "$RUNNER_TEMP/channel-history.log"
+          cargo test --locked -p teams-core --test engine
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test --locked -p chatsvc --test internal_endpoints
