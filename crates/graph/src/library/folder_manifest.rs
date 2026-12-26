@@ -1,0 +1,840 @@
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde_json::Value;
+use session::{GRAPH, Method, Scope};
+use tokio::time::{Instant, timeout_at};
+
+use super::DriveEntry;
+use crate::client::Graph;
+use crate::files::{DriveFolder, FILES_SCOPE};
+use crate::urls;
+
+// A bounded read-only preparation, deliberately smaller than SharePoint's
+// browser ZIP limits. No file content, signed URLs, or local filesystem paths.
+const MAX_NODES: usize = 500;
+const MAX_PAGES: usize = 100;
+const MAX_FOLDER_PAGES: usize = 10;
+const MAX_DEPTH: usize = 16;
+const MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+const MAX_LINK_BYTES: usize = 8192;
+const DEADLINE: Duration = Duration::from_secs(60);
+const SELECT: &str =
+    "id,name,size,folder,file,package,remoteItem,root,deleted,parentReference,eTag";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryManifestKind {
+    Folder,
+    File { size: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryManifestItem {
+    pub id: String,
+    pub parent_id: String,
+    pub e_tag: String,
+    // These are original Graph name components, not filesystem paths. The
+    // eventual archive writer must still validate platform collisions and
+    // create its destination without clobbering any existing object.
+    pub components: Vec<String>,
+    pub kind: LibraryManifestKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryFolderManifest {
+    pub drive_id: String,
+    pub entries: Vec<LibraryManifestItem>,
+    pub total_file_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryManifestError {
+    Changed,
+    InvalidEntry,
+    InvalidPage,
+    ForeignContinuation,
+    Limit,
+    Unavailable,
+}
+
+type Result<T> = std::result::Result<T, LibraryManifestError>;
+
+fn path_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 512
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'!' | b'-' | b'_'))
+}
+
+fn valid_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 255
+        || name.trim() != name
+        || name.ends_with('.')
+        || matches!(name, "." | "..")
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+    {
+        return false;
+    }
+    // Common reserved Windows device names (even with an extension).
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    !(matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(*prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    }))
+}
+
+fn text<'a>(raw: &'a Value, field: &str) -> Result<&'a str> {
+    raw.get(field)
+        .and_then(Value::as_str)
+        .ok_or(LibraryManifestError::InvalidEntry)
+}
+
+fn absent(raw: &Value, field: &str) -> bool {
+    raw.get(field).is_none_or(Value::is_null)
+}
+
+fn parse_item(
+    raw: &Value,
+    drive: &str,
+    parent: &str,
+    ancestors: &[String],
+) -> Result<LibraryManifestItem> {
+    let id = text(raw, "id")?;
+    let name = text(raw, "name")?;
+    let e_tag = text(raw, "eTag")?;
+    if !path_id(id)
+        || id == parent
+        || !valid_name(name)
+        || e_tag.trim().is_empty()
+        || e_tag.trim() == "*"
+        || e_tag.len() > 1024
+        || e_tag.chars().any(char::is_control)
+        || raw
+            .pointer("/parentReference/driveId")
+            .and_then(Value::as_str)
+            != Some(drive)
+        || raw.pointer("/parentReference/id").and_then(Value::as_str) != Some(parent)
+        || ["package", "remoteItem", "root", "deleted"]
+            .iter()
+            .any(|f| !absent(raw, f))
+    {
+        return Err(LibraryManifestError::InvalidEntry);
+    }
+    let kind = if raw.get("folder").is_some_and(Value::is_object) && absent(raw, "file") {
+        LibraryManifestKind::Folder
+    } else if raw.get("file").is_some_and(Value::is_object) && absent(raw, "folder") {
+        LibraryManifestKind::File {
+            size: raw
+                .get("size")
+                .and_then(Value::as_u64)
+                .ok_or(LibraryManifestError::InvalidEntry)?,
+        }
+    } else {
+        return Err(LibraryManifestError::InvalidEntry);
+    };
+    let mut components = ancestors.to_vec();
+    components.push(name.to_owned());
+    if components.len() > MAX_DEPTH
+        || components.iter().map(|part| part.len() + 1).sum::<usize>() > 2048
+    {
+        return Err(LibraryManifestError::Limit);
+    }
+    Ok(LibraryManifestItem {
+        id: id.into(),
+        parent_id: parent.into(),
+        e_tag: e_tag.into(),
+        components,
+        kind,
+    })
+}
+
+fn decoded(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    if bytes.iter().enumerate().any(|(i, b)| {
+        *b == b'%'
+            && !bytes
+                .get(i + 1..i + 3)
+                .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+    }) {
+        return None;
+    }
+    percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .ok()
+        .map(|v| v.into_owned())
+}
+
+fn same_collection(drive: &str, folder: &str, link: &str) -> bool {
+    if link.len() > MAX_LINK_BYTES
+        || link.contains(['#', '\\'])
+        || link.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let Some((path, query)) = link
+        .strip_prefix(GRAPH)
+        .and_then(|s| s.strip_prefix("/v1.0/"))
+        .and_then(|s| s.split_once('?'))
+    else {
+        return false;
+    };
+    let actual = path.split('/').map(decoded).collect::<Option<Vec<_>>>();
+    if !matches!(actual.as_deref(), Some([a,b,c,d,e]) if a == "drives" && b == drive && c == "items" && d == folder && e == "children")
+    {
+        return false;
+    }
+    // Preserve the server's original skip token; accept no other query
+    // capability or expansions. Equivalent escaping of fixed keys is fine.
+    let mut keys = HashSet::new();
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return false;
+        };
+        let Some(key) = decoded(key) else {
+            return false;
+        };
+        if !keys.insert(key.clone()) || value.is_empty() {
+            return false;
+        }
+        match key.as_str() {
+            "$skiptoken" => {
+                let bytes = value.as_bytes();
+                if bytes.iter().enumerate().any(|(i, b)| {
+                    *b == b'%'
+                        && !bytes
+                            .get(i + 1..i + 3)
+                            .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+                }) {
+                    return false;
+                }
+            }
+            "$top" => {
+                if !decoded(value)
+                    .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|v| v.parse::<u16>().ok())
+                    .is_some_and(|v| (1..=200).contains(&v))
+                {
+                    return false;
+                }
+            }
+            "$select" => {
+                let Some(value) = decoded(value) else {
+                    return false;
+                };
+                let expected: HashSet<_> = SELECT.split(',').collect();
+                let fields: Vec<_> = value.split(',').collect();
+                if fields.len() != expected.len()
+                    || fields.iter().copied().collect::<HashSet<_>>() != expected
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    keys.contains("$skiptoken")
+}
+
+struct Builder {
+    manifest: LibraryFolderManifest,
+    ids: HashSet<String>,
+    siblings: HashSet<(String, String)>,
+    pending: VecDeque<(String, Vec<String>)>,
+}
+
+impl Builder {
+    fn new(drive: &str, parent: &str) -> Self {
+        Self {
+            manifest: LibraryFolderManifest {
+                drive_id: drive.into(),
+                entries: Vec::new(),
+                total_file_bytes: 0,
+            },
+            ids: HashSet::from([parent.into()]),
+            siblings: HashSet::new(),
+            pending: VecDeque::new(),
+        }
+    }
+
+    fn insert(&mut self, item: LibraryManifestItem) -> Result<()> {
+        if self.manifest.entries.len() >= MAX_NODES {
+            return Err(LibraryManifestError::Limit);
+        }
+        let name = item
+            .components
+            .last()
+            .ok_or(LibraryManifestError::InvalidEntry)?;
+        if !self.ids.insert(item.id.clone())
+            || !self
+                .siblings
+                .insert((item.parent_id.clone(), name.to_lowercase()))
+        {
+            return Err(LibraryManifestError::InvalidEntry);
+        }
+        match item.kind {
+            LibraryManifestKind::Folder => {
+                self.pending
+                    .push_back((item.id.clone(), item.components.clone()));
+            }
+            LibraryManifestKind::File { size } => {
+                self.manifest.total_file_bytes = self
+                    .manifest
+                    .total_file_bytes
+                    .checked_add(size)
+                    .filter(|sum| *sum <= MAX_BYTES)
+                    .ok_or(LibraryManifestError::Limit)?;
+            }
+        }
+        self.manifest.entries.push(item);
+        Ok(())
+    }
+}
+
+impl Graph {
+    /// Enumerate a single selected direct folder and all ordinary descendants
+    /// in the same drive, from observed accessible pages only. This is not a
+    /// snapshot, does not verify ACL completeness, and creates nothing.
+    /// No Remote/UI caller is enabled. Any error/cancel/limit discards all
+    /// partial metadata rather than presenting an incomplete archive plan.
+    pub async fn prepare_folder_download(
+        &self,
+        parent: &DriveFolder,
+        listed: &DriveEntry,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<LibraryFolderManifest>> {
+        if !listed.is_folder()
+            || !listed.can_modify_in(parent)
+            || !path_id(&parent.drive_id)
+            || !path_id(&parent.item_id)
+            || !path_id(&listed.id)
+            || !valid_name(&listed.name)
+        {
+            return Err(LibraryManifestError::Changed);
+        }
+        let session = self.session();
+        let key = session.cache_key();
+        let stopped = || {
+            cancelled.load(Ordering::Acquire) || session.is_revoked() || session.cache_key() != key
+        };
+        if stopped() {
+            return Ok(None);
+        }
+        let deadline = Instant::now() + DEADLINE;
+        let scope = Scope::graph(FILES_SCOPE);
+        let root_url = format!(
+            "{}?$select={SELECT}",
+            urls::drive_item(&parent.drive_id, &listed.id)
+        );
+        let root = timeout_at(
+            deadline,
+            session.request(Method::Get, &root_url, &scope, None),
+        )
+        .await
+        .map_err(|_| LibraryManifestError::Limit)?
+        .map_err(|_| LibraryManifestError::Unavailable)?;
+        if stopped() {
+            return Ok(None);
+        }
+        if root.status != 200 {
+            return Err(LibraryManifestError::Unavailable);
+        }
+        let item = parse_item(&root.body, &parent.drive_id, &parent.item_id, &[])?;
+        if item.kind != LibraryManifestKind::Folder
+            || item.id != listed.id
+            || item.components != [listed.name.clone()]
+            || Some(item.e_tag.as_str()) != listed.e_tag.as_deref()
+        {
+            return Err(LibraryManifestError::Changed);
+        }
+        let mut builder = Builder::new(&parent.drive_id, &parent.item_id);
+        builder.insert(item)?;
+        let mut total_pages = 0;
+        while let Some((folder, path)) = builder.pending.pop_front() {
+            let mut url = format!(
+                "{}&$select={SELECT}",
+                urls::folder_children(&parent.drive_id, &folder)
+            );
+            let mut visited_pages = HashSet::new();
+            for page_no in 0..MAX_FOLDER_PAGES {
+                if stopped() {
+                    return Ok(None);
+                }
+                if total_pages >= MAX_PAGES || Instant::now() >= deadline {
+                    return Err(LibraryManifestError::Limit);
+                }
+                if !visited_pages.insert(url.clone()) {
+                    return Err(LibraryManifestError::InvalidPage);
+                }
+                total_pages += 1;
+                let response =
+                    timeout_at(deadline, session.request(Method::Get, &url, &scope, None))
+                        .await
+                        .map_err(|_| LibraryManifestError::Limit)?
+                        .map_err(|_| LibraryManifestError::Unavailable)?;
+                if stopped() {
+                    return Ok(None);
+                }
+                if response.status != 200 {
+                    return Err(LibraryManifestError::Unavailable);
+                }
+                let page = response.body;
+                let values = page
+                    .get("value")
+                    .and_then(Value::as_array)
+                    .ok_or(LibraryManifestError::InvalidPage)?;
+                if values.len() > 200 {
+                    return Err(LibraryManifestError::Limit);
+                }
+                for raw in values {
+                    builder.insert(parse_item(raw, &parent.drive_id, &folder, &path)?)?;
+                }
+                match page.get("@odata.nextLink") {
+                    None | Some(Value::Null) => break,
+                    Some(Value::String(next))
+                        if same_collection(&parent.drive_id, &folder, next) =>
+                    {
+                        if page_no + 1 == MAX_FOLDER_PAGES {
+                            return Err(LibraryManifestError::Limit);
+                        }
+                        url = next.clone();
+                    }
+                    _ => return Err(LibraryManifestError::ForeignContinuation),
+                }
+            }
+        }
+        if stopped() {
+            return Ok(None);
+        }
+        if Instant::now() >= deadline {
+            return Err(LibraryManifestError::Limit);
+        }
+        Ok(Some(builder.manifest))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn item(id: &str, parent: &str, name: &str, folder: bool) -> Value {
+        let mut raw = json!({
+            "id": id, "name": name, "size": 42, "eTag": "\"v1\"",
+            "parentReference": { "driveId":"b!drive", "id":parent },
+            "@microsoft.graph.downloadUrl":"https://fake.invalid/signed-secret",
+            "webUrl":"https://fake.invalid/never-use-this"
+        });
+        if folder {
+            raw["folder"] = json!({});
+        } else {
+            raw["file"] = json!({});
+        }
+        raw
+    }
+
+    fn fixture() -> (DriveFolder, DriveEntry, Value) {
+        let parent = DriveFolder {
+            drive_id: "b!drive".into(),
+            item_id: "parent".into(),
+        };
+        let raw = item("selected", "parent", "Archive", true);
+        let listed = serde_json::from_value(raw.clone()).unwrap();
+        (parent, listed, raw)
+    }
+
+    #[test]
+    fn folder_manifest_rejects_untrusted_entries_and_names() {
+        for name in [
+            "",
+            ".",
+            "..",
+            "../x",
+            "a\\b",
+            "foo:bar",
+            "CON.txt",
+            "LPT¹.docx",
+            "trail.",
+            "trail ",
+            "x\nfile",
+        ] {
+            assert!(
+                parse_item(
+                    &item("f", "selected", name, false),
+                    "b!drive",
+                    "selected",
+                    &[]
+                )
+                .is_err(),
+                "{name:?}"
+            );
+        }
+        let valid = item("f", "selected", "Résumé.docx", false);
+        for (field, value) in [
+            ("id", json!("selected")),
+            ("id", json!("../x")),
+            ("size", Value::Null),
+            ("eTag", json!("*")),
+            ("folder", json!({})),
+            ("package", json!({})),
+            ("root", json!({})),
+            ("remoteItem", json!({})),
+            ("deleted", json!({})),
+            ("file", Value::Null),
+            (
+                "parentReference",
+                json!({"driveId":"other","id":"selected"}),
+            ),
+            ("parentReference", json!({"driveId":"b!drive","id":"other"})),
+            ("parentReference", json!({"id":"selected"})),
+        ] {
+            let mut raw = valid.clone();
+            raw[field] = value;
+            assert!(
+                parse_item(&raw, "b!drive", "selected", &[]).is_err(),
+                "{field}"
+            );
+        }
+        assert!(parse_item(&valid, "b!drive", "selected", &[]).is_ok());
+    }
+
+    #[test]
+    fn folder_manifest_bounds_tree_and_rejects_cycles_duplicate_names() {
+        let mut builder = Builder::new("b!drive", "parent");
+        let root = parse_item(
+            &item("selected", "parent", "Archive", true),
+            "b!drive",
+            "parent",
+            &[],
+        )
+        .unwrap();
+        builder.insert(root).unwrap();
+        let path = vec!["Archive".to_owned()];
+        let first = parse_item(
+            &item("one", "selected", "Report", false),
+            "b!drive",
+            "selected",
+            &path,
+        )
+        .unwrap();
+        builder.insert(first.clone()).unwrap();
+        assert_eq!(
+            builder.insert(first),
+            Err(LibraryManifestError::InvalidEntry)
+        );
+        let cycle = parse_item(
+            &item("parent", "selected", "Back", true),
+            "b!drive",
+            "selected",
+            &path,
+        )
+        .unwrap();
+        assert_eq!(
+            builder.insert(cycle),
+            Err(LibraryManifestError::InvalidEntry)
+        );
+        let alias = parse_item(
+            &item("two", "selected", "report", true),
+            "b!drive",
+            "selected",
+            &path,
+        )
+        .unwrap();
+        assert_eq!(
+            builder.insert(alias),
+            Err(LibraryManifestError::InvalidEntry)
+        );
+        let huge = LibraryManifestItem {
+            id: "large".into(),
+            parent_id: "selected".into(),
+            e_tag: "v".into(),
+            components: vec!["Large".into()],
+            kind: LibraryManifestKind::File { size: u64::MAX },
+        };
+        assert_eq!(builder.insert(huge), Err(LibraryManifestError::Limit));
+        let ancestors = vec!["folder".to_owned(); MAX_DEPTH];
+        assert_eq!(
+            parse_item(
+                &item("deep", "selected", "deep", false),
+                "b!drive",
+                "selected",
+                &ancestors
+            ),
+            Err(LibraryManifestError::Limit)
+        );
+
+        let mut builder = Builder::new("b!drive", "parent");
+        for i in 0..MAX_NODES {
+            let id = format!("node{i}");
+            let entry =
+                parse_item(&item(&id, "parent", &id, false), "b!drive", "parent", &[]).unwrap();
+            builder.insert(entry).unwrap();
+        }
+        let entry = parse_item(
+            &item("extra", "parent", "extra", false),
+            "b!drive",
+            "parent",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(builder.insert(entry), Err(LibraryManifestError::Limit));
+    }
+
+    #[test]
+    fn folder_manifest_continuation_accepts_only_same_collection() {
+        let base = format!("{GRAPH}/v1.0/drives/b%21drive/items/selected/children");
+        assert!(same_collection(
+            "b!drive",
+            "selected",
+            &format!("{base}?%24skiptoken=opaque%2Fvalue&$top=200&$select={SELECT}")
+        ));
+        for url in [
+            format!("{base}?$skiptoken=opaque&$expand=permissions"),
+            format!("{base}?$skiptoken=opaque&$skiptoken=another"),
+            format!("{base}?$skiptoken=%zz"),
+            format!("{base}?$skiptoken=x&$select=id"),
+            format!("{base}?$top=1"),
+            format!("{base}?$skiptoken=x#fragment"),
+            format!("{GRAPH}/v1.0/drives/b!drive/items/other/children?$skiptoken=x"),
+            format!("{GRAPH}/v1.0/drives/b!drive/items/selected/children/../content?$skiptoken=x"),
+            format!("{GRAPH}/v1.0/drives/b!drive/items/selected%2Fother/children?$skiptoken=x"),
+            "https://evil.invalid/v1.0/drives/b!drive/items/selected/children?$skiptoken=x".into(),
+        ] {
+            assert!(!same_collection("b!drive", "selected", &url), "{url}");
+        }
+    }
+
+    struct ReadTab(session::TabControl);
+    impl session::Transport for ReadTab {
+        fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn open(
+            &self,
+            app: session::App,
+            with_events: bool,
+        ) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
+            assert_eq!(app, session::App::Teams);
+            assert!(!with_events);
+            Box::pin(async { Ok(Some((self.0.clone(), None))) })
+        }
+        fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> {
+            panic!("no reload")
+        }
+        fn diagnose(
+            &self,
+            _: &'static [session::App],
+        ) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+            panic!("no diagnoses")
+        }
+    }
+
+    async fn serve_manifest(
+        responses: Vec<(String, Value)>,
+        stop_after: Option<usize>,
+        revoke_after: Option<usize>,
+    ) -> Result<Option<LibraryFolderManifest>> {
+        let (parent, listed, _) = fixture();
+        let cancelled = AtomicBool::new(false);
+        let mut tab = session::TabChannel::new(false);
+        let session = session::Session::with_transport(
+            std::sync::Arc::new(ReadTab(tab.control.clone())),
+            session::SessionConfig {
+                native_http: false,
+                apps: &[session::App::Teams],
+                ..session::SessionConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let graph = Graph::new(session.clone());
+        let serve = async {
+            for (i, (url, body)) in responses.into_iter().enumerate() {
+                let mut cmd = tab.commands.recv().await.expect("read request");
+                let expression = cmd.params["expression"].as_str().unwrap();
+                let offset = expression.rfind(")({").unwrap() + 2;
+                let payload: Value =
+                    serde_json::from_str(&expression[offset..expression.len() - 1]).unwrap();
+                let requests = payload["requests"].as_array().unwrap();
+                assert_eq!(requests.len(), 1);
+                assert_eq!(requests[0]["method"], "GET");
+                assert_eq!(requests[0]["url"], url);
+                assert_eq!(requests[0]["anonymous"], false);
+                assert!(requests[0]["body"].is_null());
+                assert!(cmd.begin_dispatch());
+                if stop_after == Some(i) {
+                    cancelled.store(true, Ordering::Release);
+                }
+                if revoke_after == Some(i) {
+                    session.end_token_cooldowns();
+                }
+                cmd.respond(Ok(
+                    json!({"result":{"value":{"results":[{"status":200,"body":body}]}}}),
+                ));
+            }
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                graph.prepare_folder_download(&parent, &listed, &cancelled),
+                serve
+            )
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            tab.commands.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        result
+    }
+
+    fn root_response() -> (String, Value) {
+        (
+            format!(
+                "{}?$select={SELECT}",
+                urls::drive_item("b!drive", "selected")
+            ),
+            fixture().2,
+        )
+    }
+    fn children(id: &str) -> String {
+        format!("{}&$select={SELECT}", urls::folder_children("b!drive", id))
+    }
+
+    #[tokio::test]
+    async fn folder_manifest_reads_exact_nested_pages_and_preserves_empty_folder() {
+        let next =
+            format!("{GRAPH}/v1.0/drives/b%21drive/items/selected/children?$skiptoken=opaque");
+        let manifest = serve_manifest(vec![
+            root_response(),
+            (children("selected"),json!({"value":[item("nested","selected","Sous-dossier",true)],"@odata.nextLink":next})),
+            (next.clone(),json!({"value":[item("first","selected","Rapport.docx",false)]})),
+            (children("nested"),json!({"value":[item("empty","nested","Vide",true),item("second","nested","Résumé.docx",false)]})),
+            (children("empty"),json!({"value":[]})),
+        ],None,None).await.unwrap().unwrap();
+        assert_eq!(manifest.entries.len(), 5);
+        assert_eq!(manifest.total_file_bytes, 84);
+        assert!(manifest.entries.iter().any(|entry| entry.components
+            == ["Archive", "Sous-dossier", "Vide"]
+            && entry.kind == LibraryManifestKind::Folder));
+        assert!(manifest.entries.iter().any(|entry| entry.components
+            == ["Archive", "Sous-dossier", "Résumé.docx"]
+            && entry.kind == LibraryManifestKind::File { size: 42 }));
+        assert!(!format!("{manifest:?}").contains("signed-secret"));
+    }
+
+    #[tokio::test]
+    async fn folder_manifest_never_returns_partial_or_stale_listing() {
+        let next = format!("{GRAPH}/v1.0/drives/b!drive/items/selected/children?$skiptoken=x");
+        for (page, expected) in [
+            (json!({}), LibraryManifestError::InvalidPage),
+            (
+                json!({"value":[item("other","foreign","x",false)]}),
+                LibraryManifestError::InvalidEntry,
+            ),
+            (
+                json!({"value":[],"@odata.nextLink":format!("{GRAPH}/v1.0/drives/b!drive/items/other/children?$skiptoken=x")}),
+                LibraryManifestError::ForeignContinuation,
+            ),
+        ] {
+            assert_eq!(
+                serve_manifest(
+                    vec![root_response(), (children("selected"), page)],
+                    None,
+                    None
+                )
+                .await,
+                Err(expected)
+            );
+        }
+        assert_eq!(
+            serve_manifest(
+                vec![
+                    root_response(),
+                    (
+                        children("selected"),
+                        json!({"value":[],"@odata.nextLink":next})
+                    ),
+                    (next.clone(), json!({"value":[],"@odata.nextLink":next}))
+                ],
+                None,
+                None
+            )
+            .await,
+            Err(LibraryManifestError::InvalidPage)
+        );
+        let (url, mut root) = root_response();
+        root["eTag"] = json!("changed");
+        assert_eq!(
+            serve_manifest(vec![(url, root)], None, None).await,
+            Err(LibraryManifestError::Changed)
+        );
+        let oversized: Vec<_> = (0..201)
+            .map(|id| item(&format!("f{id}"), "selected", &format!("File{id}"), false))
+            .collect();
+        assert_eq!(
+            serve_manifest(
+                vec![
+                    root_response(),
+                    (children("selected"), json!({"value":oversized}))
+                ],
+                None,
+                None
+            )
+            .await,
+            Err(LibraryManifestError::Limit)
+        );
+        let base = format!("{GRAPH}/v1.0/drives/b!drive/items/selected/children?$skiptoken=");
+        let mut pages = vec![root_response()];
+        for page in 0..MAX_FOLDER_PAGES {
+            let url = if page == 0 {
+                children("selected")
+            } else {
+                format!("{base}{page}")
+            };
+            pages.push((
+                url,
+                json!({"value":[],"@odata.nextLink":format!("{base}{}",page+1)}),
+            ));
+        }
+        assert_eq!(
+            serve_manifest(pages, None, None).await,
+            Err(LibraryManifestError::Limit)
+        );
+        assert_eq!(
+            serve_manifest(vec![root_response()], Some(0), None).await,
+            Ok(None)
+        );
+        assert_eq!(
+            serve_manifest(
+                vec![
+                    root_response(),
+                    (
+                        children("selected"),
+                        json!({"value":[item("nested","selected","Nested",true)]})
+                    )
+                ],
+                None,
+                Some(1)
+            )
+            .await,
+            Ok(None)
+        );
+    }
+}
