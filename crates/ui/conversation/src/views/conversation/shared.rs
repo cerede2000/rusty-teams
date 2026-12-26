@@ -3408,7 +3408,7 @@ mod tests {
             Arc::new(NoLibraryNetwork),
             session::SessionConfig {
                 native_http: true,
-                apps: &[session::App::Teams],
+                apps: &session::App::PERSONAL,
                 ..Default::default()
             },
         )).unwrap();
