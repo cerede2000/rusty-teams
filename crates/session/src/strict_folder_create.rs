@@ -15,6 +15,7 @@ use unicode_normalization::UnicodeNormalization;
 
 const MAX_ANCESTORS: usize = 16;
 const MAX_USED_IDS: usize = 500;
+const MAX_ORIGINAL_CRUMBS: usize = 17;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum StrictFolderCreateError {
@@ -153,7 +154,7 @@ fn origin(web: &str) -> Result<String> {
         .strip_prefix("https://")
         .ok_or(StrictFolderCreateError::Changed)?;
     let raw_path = relative.find('/').map(|i| &relative[i..]).unwrap_or("/");
-    if raw_path != url.path() {
+    if raw_path != url.path() || raw_path.contains("//") {
         return Err(StrictFolderCreateError::Changed);
     }
     let path = raw_path.trim_start_matches('/').trim_end_matches('/');
@@ -163,9 +164,6 @@ fn origin(web: &str) -> Result<String> {
             if index == 0 && segment.eq_ignore_ascii_case("personal") {
                 return Err(StrictFolderCreateError::Changed);
             }
-        }
-        if raw_path.starts_with("//") {
-            return Err(StrictFolderCreateError::Changed);
         }
     }
     Ok(host.into())
@@ -177,48 +175,168 @@ fn valid_origin_host(host: &str) -> bool {
         && origin(&format!("https://{host}/")).is_ok_and(|actual| actual == host)
 }
 
+/// The UI must capture these identities only from channel-root and admitted
+/// direct-child navigation (not reconstructed from breadcrumbs after
+/// navigation). The eventual native caller must bind them to its original
+/// account, engine and epoch, in addition to the fresh Graph observations.
+#[derive(Clone)]
+struct OriginalFolderIdentity {
+    drive: String,
+    item: String,
+    parent: String,
+    name: String,
+    e_tag: String,
+}
+impl OriginalFolderIdentity {
+    fn new(drive: &str, item: &str, parent: &str, name: &str, e_tag: &str) -> Result<Self> {
+        if ![drive, item, parent].into_iter().all(path_id)
+            || item == parent
+            || !safe_name(name)
+            || !valid_tag(e_tag)
+        {
+            return Err(StrictFolderCreateError::InvalidInput);
+        }
+        Ok(Self {
+            drive: drive.into(),
+            item: item.into(),
+            parent: parent.into(),
+            name: name.into(),
+            e_tag: e_tag.into(),
+        })
+    }
+
+    fn verify(&self, raw: &Value, origin_host: &str, initial: bool) -> Result<()> {
+        exact_folder(raw, &self.drive, &self.item, &self.parent, &self.name, origin_host)?;
+        if initial && text(raw, "eTag")? != self.e_tag {
+            return Err(StrictFolderCreateError::Changed);
+        }
+        Ok(())
+    }
+}
+
+fn team_id_ok(team: &str) -> bool {
+    team.len() == 36 && team.bytes().enumerate().all(|(index, byte)| {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            byte == b'-'
+        } else {
+            byte.is_ascii_hexdigit()
+        }
+    })
+}
+
+fn channel_id_ok(channel: &str) -> bool {
+    channel.len() <= 512
+        && channel
+            .strip_prefix("19:")
+            .and_then(|id| id.strip_suffix("@thread.tacv2"))
+            .is_some_and(|id| {
+                !id.is_empty() && id.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'!')
+                })
+            })
+}
+
+/// Exact original channel-root to selected destination chain. Native code
+/// must obtain the first observation from the fixed channel filesFolder
+/// endpoint, then independently GET every item using its pinned ID, including
+/// the channel root. A linked alias can never be made safe by fresh metadata
+/// alone: the caller must additionally prove its original UI provenance.
+#[derive(Clone)]
+struct OriginalFolderRequest {
+    team: String,
+    channel: String,
+    folders: Vec<OriginalFolderIdentity>,
+    origin_host: String,
+    excluded: HashSet<String>,
+}
+impl OriginalFolderRequest {
+    fn new(team: &str, channel: &str, expected: &[OriginalFolderIdentity], original_root_web_url: &str) -> Result<Self> {
+        if !team_id_ok(team) || !channel_id_ok(channel)
+            || expected.is_empty() || expected.len() > MAX_ORIGINAL_CRUMBS
+        {
+            return Err(StrictFolderCreateError::InvalidInput);
+        }
+        let root = &expected[0];
+        let origin_host = origin(original_root_web_url)?;
+        if !valid_origin_host(&origin_host) {
+            return Err(StrictFolderCreateError::Changed);
+        }
+        let mut excluded = HashSet::new();
+        excluded.insert(root.parent.clone());
+        let mut previous = root.parent.as_str();
+        for folder in expected {
+            if folder.drive != root.drive || folder.parent != previous || !excluded.insert(folder.item.clone()) {
+                return Err(StrictFolderCreateError::InvalidInput);
+            }
+            previous = &folder.item;
+        }
+        Ok(Self {
+            team: team.into(),
+            channel: channel.into(),
+            folders: expected.to_vec(),
+            origin_host,
+            excluded,
+        })
+    }
+
+    fn channel_path(&self) -> String {
+        format!("/v1.0/teams/{}/channels/{}/filesFolder", encode(&self.team), encode(&self.channel))
+    }
+
+    fn fixed_paths(&self) -> Vec<String> {
+        self.folders.iter().map(|folder| {
+            format!("/v1.0/drives/{}/items/{}", encode(&folder.drive), encode(&folder.item))
+        }).collect()
+    }
+
+    fn verify(&self, channel_root: &Value, fixed: &[Value], initial: bool) -> Result<()> {
+        if fixed.len() != self.folders.len() {
+            return Err(StrictFolderCreateError::Changed);
+        }
+        self.folders[0].verify(channel_root, &self.origin_host, initial)?;
+        for (folder, raw) in self.folders.iter().zip(fixed) {
+            folder.verify(raw, &self.origin_host, initial)?;
+        }
+        Ok(())
+    }
+}
+
+/// A distinct proof type is only obtained after matching the fresh channel
+/// endpoint response and every independent fixed GET. The native caller is
+/// responsible for making those reads from the original account.
+#[derive(Clone)]
+struct OriginalFolderChain {
+    request: OriginalFolderRequest,
+}
+impl OriginalFolderChain {
+    fn new(request: OriginalFolderRequest, channel_root: &Value, fixed: &[Value]) -> Result<Self> {
+        request.verify(channel_root, fixed, true)?;
+        Ok(Self { request })
+    }
+}
+
 #[derive(Clone)]
 pub struct FolderCreateAnchor {
     operation: Arc<()>,
     key: (u64, u64),
     drive: String,
     item: String,
-    parent: String,
-    name: String,
-    initial_e_tag: String,
     origin_host: String,
+    original: OriginalFolderChain,
 }
 impl FolderCreateAnchor {
-    /// Private until native preflight proves the original channel filesFolder
-    /// and every original ordinary crumb; no linked-library aliases. This
-    /// pure constructor alone is not proof of the caller or ancestry.
-    fn new(
-        key: (u64, u64),
-        drive: &str,
-        item: &str,
-        parent: &str,
-        name: &str,
-        e_tag: &str,
-        origin_host: &str,
-    ) -> Result<Self> {
-        if ![drive, item, parent].into_iter().all(path_id)
-            || item == parent
-            || !safe_name(name)
-            || !valid_tag(e_tag)
-            || !valid_origin_host(origin_host)
-        {
-            return Err(StrictFolderCreateError::InvalidInput);
-        }
-        Ok(Self {
+    /// Private until native preflight proves the original channel path and
+    /// exact session. The chain is constructed only from matched observations.
+    fn new(key: (u64, u64), original: OriginalFolderChain) -> Self {
+        let target = original.request.folders.last().expect("verified nonempty chain");
+        Self {
             operation: Arc::new(()),
             key,
-            drive: drive.into(),
-            item: item.into(),
-            parent: parent.into(),
-            name: name.into(),
-            initial_e_tag: e_tag.into(),
-            origin_host: origin_host.into(),
-        })
+            drive: target.drive.clone(),
+            item: target.item.clone(),
+            origin_host: original.request.origin_host.clone(),
+            original,
+        }
     }
 }
 
@@ -290,8 +408,7 @@ impl StrictFolderCreateTarget {
         let mut used = HashSet::new();
         for id in used_ids {
             if !path_id(id)
-                || id == &anchor.item
-                || id == &anchor.parent
+                || anchor.original.request.excluded.contains(id)
                 || !used.insert(id.clone())
             {
                 return Err(StrictFolderCreateError::InvalidInput);
@@ -314,8 +431,7 @@ impl StrictFolderCreateTarget {
             }
             previous = &folder.item;
         }
-        used.insert(anchor.item.clone());
-        used.insert(anchor.parent.clone());
+        used.extend(anchor.original.request.excluded.iter().cloned());
         Ok(Self {
             anchor: anchor.clone(),
             ancestors: ancestors.to_vec(),
@@ -401,26 +517,24 @@ fn exact_folder(
     Ok(())
 }
 
+/// The native operation (not a caller-supplied ID count) must own this phase.
+/// Once a write might have been sent, it must never replay it or return to
+/// Initial. Later observations allow changed eTags since creation may have
+/// changed parent revisions. These checks are not an atomic server snapshot.
+#[derive(Clone, Copy)]
+enum OriginalRevision {
+    Initial,
+    Later,
+}
 fn verify_ancestry(
     target: &StrictFolderCreateTarget,
-    root: &Value,
+    channel_root: &Value,
+    original_fixed: &[Value],
     ancestors: &[Value],
-    before_dispatch: bool,
+    revision: OriginalRevision,
 ) -> Result<()> {
     let anchor = &target.anchor;
-    exact_folder(
-        root,
-        &anchor.drive,
-        &anchor.item,
-        &anchor.parent,
-        &anchor.name,
-        &anchor.origin_host,
-    )?;
-    // Our own child creates can change directory eTags; initial anchor
-    // revision is mandatory only for the first create before dispatch.
-    if before_dispatch && target.used.len() == 2 && text(root, "eTag")? != anchor.initial_e_tag {
-        return Err(StrictFolderCreateError::Changed);
-    }
+    anchor.original.request.verify(channel_root, original_fixed, matches!(revision, OriginalRevision::Initial))?;
     if ancestors.len() != target.ancestors.len() {
         return Err(StrictFolderCreateError::Changed);
     }
@@ -550,17 +664,41 @@ fn verify_creation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn anchor() -> FolderCreateAnchor {
-        FolderCreateAnchor::new(
-            (1, 2),
-            "b!drive",
-            "original",
-            "channel-parent",
-            "Documents",
-            "v1",
-            "contoso.sharepoint.com",
+    const TEAM: &str = "01234567-89ab-cdef-0123-456789abcdef";
+    const CHANNEL: &str = "19:abc_def-123@thread.tacv2";
+    fn identity(id: &str, parent: &str, name: &str, tag: &str) -> OriginalFolderIdentity {
+        OriginalFolderIdentity::new("b!drive", id, parent, name, tag).unwrap()
+    }
+    const ROOT_WEB: &str = "https://contoso.sharepoint.com/sites/demo/Shared%20Documents";
+    fn verified_chain(
+        team: &str,
+        channel: &str,
+        expected: &[OriginalFolderIdentity],
+        channel_root: &Value,
+        fixed: &[Value],
+    ) -> Result<OriginalFolderChain> {
+        OriginalFolderChain::new(
+            OriginalFolderRequest::new(team, channel, expected, ROOT_WEB)?,
+            channel_root,
+            fixed,
         )
-        .unwrap()
+    }
+    fn anchor() -> FolderCreateAnchor {
+        let root = folder("original", "channel-parent", "Documents", "v1");
+        let chain = verified_chain(
+            TEAM, CHANNEL, &[identity("original", "channel-parent", "Documents", "v1")],
+            &root, std::slice::from_ref(&root),
+        ).unwrap();
+        FolderCreateAnchor::new((1, 2), chain)
+    }
+    fn verify_single_root_ancestry(
+        target: &StrictFolderCreateTarget,
+        root: &Value,
+        ancestors: &[Value],
+        initial: bool,
+    ) -> Result<()> {
+        verify_ancestry(target, root, std::slice::from_ref(root), ancestors,
+            if initial { OriginalRevision::Initial } else { OriginalRevision::Later })
     }
     fn folder(id: &str, parent: &str, name: &str, tag: &str) -> Value {
         json!({"id":id,"name":name,"eTag":tag,"folder":{"childCount":0},"parentReference":{"driveId":"b!drive","id":parent},
@@ -624,43 +762,26 @@ mod tests {
         ] {
             assert!(StrictFolderCreateTarget::new(&anchor(), &[], &[], name).is_err());
         }
-        assert!(
-            FolderCreateAnchor::new(
-                (1, 2),
-                "b!drive",
-                "root",
-                "root",
-                "Documents",
-                "v",
-                "contoso.sharepoint.com"
-            )
-            .is_err()
-        );
-        assert!(
-            FolderCreateAnchor::new(
-                (1, 2),
-                "b!drive",
-                "original",
-                "parent",
-                "Documents",
-                "v",
-                "contoso-my.sharepoint.com"
-            )
-            .is_err()
-        );
+        assert!(OriginalFolderIdentity::new("b!drive", "root", "root", "Documents", "v").is_err());
+        let mut person = folder("original", "parent", "Documents", "v");
+        person["webUrl"] = json!("https://contoso-my.sharepoint.com/Documents");
+        assert!(verified_chain(
+            TEAM, CHANNEL, &[identity("original", "parent", "Documents", "v")],
+            &person, std::slice::from_ref(&person),
+        ).is_err());
     }
 
     #[test]
     fn strict_folder_create_requires_exact_ordinary_ancestry_and_fresh_initial_tag() {
         let target = target();
         let root = folder("original", "channel-parent", "Documents", "v1");
-        assert_eq!(verify_ancestry(&target, &root, &[], true), Ok(()));
+        assert_eq!(verify_single_root_ancestry(&target, &root, &[], true), Ok(()));
         let changed = folder("original", "channel-parent", "Documents", "v2");
         assert_eq!(
-            verify_ancestry(&target, &changed, &[], true),
+            verify_single_root_ancestry(&target, &changed, &[], true),
             Err(StrictFolderCreateError::Changed)
         );
-        assert_eq!(verify_ancestry(&target, &changed, &[], false), Ok(()));
+        assert_eq!(verify_single_root_ancestry(&target, &changed, &[], false), Ok(()));
         let created = folder("generated", "original", "New folder", "v3");
         let receipt = verify_creation(&target, &created, &created).unwrap();
         let child = StrictFolderCreateTarget::new(
@@ -692,8 +813,14 @@ mod tests {
         let sibling =
             StrictFolderCreateTarget::new(&target.anchor, &[], &["generated".into()], "Other")
                 .unwrap();
-        assert_eq!(verify_ancestry(&sibling, &changed, &[], true), Ok(()));
+        assert_eq!(verify_single_root_ancestry(&sibling, &changed, &[], false), Ok(()));
+        assert_eq!(
+            verify_single_root_ancestry(&sibling, &changed, &[], true),
+            Err(StrictFolderCreateError::Changed)
+        );
         for unsafe_path in [
+            "https://contoso.sharepoint.com//",
+            "https://contoso.sharepoint.com/sites/demo//",
             "https://contoso.sharepoint.com/personal/user",
             "https://contoso.sharepoint.com/%70ersonal/user",
             "https://contoso.sharepoint.com/sites/../personal",
@@ -704,23 +831,23 @@ mod tests {
             assert!(origin(unsafe_path).is_err());
         }
         assert_eq!(
-            verify_ancestry(
+            verify_single_root_ancestry(
                 &child,
                 &changed,
                 &[folder("generated", "original", "New folder", "v4")],
-                true
+                false
             ),
             Ok(())
         );
         let moved = folder("generated", "foreign", "New folder", "v4");
         assert_eq!(
-            verify_ancestry(&child, &changed, &[moved], true),
+            verify_single_root_ancestry(&child, &changed, &[moved], false),
             Err(StrictFolderCreateError::Changed)
         );
         let mut foreign = folder("generated", "original", "New folder", "v4");
         foreign["webUrl"] = json!("https://other.sharepoint.com/sites/demo/Shared%20Documents");
         assert_eq!(
-            verify_ancestry(&child, &changed, &[foreign], true),
+            verify_single_root_ancestry(&child, &changed, &[foreign], false),
             Err(StrictFolderCreateError::Changed)
         );
     }
@@ -765,4 +892,77 @@ mod tests {
             StrictFolderCreateError::Unconfirmed
         );
     }
+    #[test]
+    fn strict_folder_create_original_chain_rejects_moved_aliased_and_wrong_channel_root() {
+        let root = folder("channelroot", "libraryroot", "General", "r1");
+        let middle = folder("middle", "channelroot", "Projects", "m1");
+        let dest = folder("destination", "middle", "Current", "d1");
+        let expected = [
+            identity("channelroot", "libraryroot", "General", "r1"),
+            identity("middle", "channelroot", "Projects", "m1"),
+            identity("destination", "middle", "Current", "d1"),
+        ];
+        let fixed = vec![root.clone(), middle.clone(), dest.clone()];
+        let chain = verified_chain(TEAM, CHANNEL, &expected, &root, &fixed).unwrap();
+        assert_eq!(chain.request.channel_path(), format!("/v1.0/teams/{TEAM}/channels/19%3Aabc_def-123%40thread.tacv2/filesFolder"));
+        assert_eq!(chain.request.fixed_paths(), [
+            "/v1.0/drives/b%21drive/items/channelroot",
+            "/v1.0/drives/b%21drive/items/middle",
+            "/v1.0/drives/b%21drive/items/destination",
+        ]);
+        let anchor = FolderCreateAnchor::new((1, 2), chain.clone());
+        let target = StrictFolderCreateTarget::new(&anchor, &[], &[], "New folder").unwrap();
+        assert_eq!(verify_ancestry(&target, &root, &fixed, &[], OriginalRevision::Initial), Ok(()));
+        assert_eq!(verify_ancestry(&target, &root, &fixed[..2], &[], OriginalRevision::Later), Err(StrictFolderCreateError::Changed));
+        let other_channel = folder("other", "libraryroot", "General", "r1");
+        assert_eq!(verify_ancestry(&target, &other_channel, &fixed, &[], OriginalRevision::Later), Err(StrictFolderCreateError::Changed));
+        for (index, field, value) in [
+            (0, "root", json!({})),
+            (1, "parentReference", json!({"driveId":"b!drive","id":"other"})),
+            (1, "remoteItem", json!({})),
+            (1, "package", json!({})),
+            (1, "name", json!("Renamed")),
+            (2, "parentReference", json!({"driveId":"foreign","id":"middle"})),
+            (2, "webUrl", json!("https://foreign.sharepoint.com/sites/demo")),
+        ] {
+            let mut altered = fixed.clone();
+            altered[index][field] = value;
+            assert_eq!(verify_ancestry(&target, &root, &altered, &[], OriginalRevision::Later), Err(StrictFolderCreateError::Changed));
+        }
+        let mut changed = fixed.clone();
+        changed[2]["eTag"] = json!("d2");
+        assert_eq!(verify_ancestry(&target, &root, &changed, &[], OriginalRevision::Initial), Err(StrictFolderCreateError::Changed));
+        assert_eq!(verify_ancestry(&target, &root, &changed, &[], OriginalRevision::Later), Ok(()));
+        for id in ["libraryroot", "channelroot", "middle", "destination"] {
+            assert!(StrictFolderCreateTarget::new(&anchor, &[], &[id.into()], "New folder").is_err());
+            let reused = folder(id, "destination", "New folder", "new");
+            assert!(verify_creation(&target, &reused, &reused).is_err());
+        }
+    }
+
+    #[test]
+    fn strict_folder_create_original_chain_validates_path_grammar_and_expected_contiguity() {
+        let root = folder("channelroot", "libraryroot", "General", "r1");
+        let child = folder("child", "channelroot", "Projects", "m1");
+        let expected = [
+            identity("channelroot", "libraryroot", "General", "r1"),
+            identity("child", "channelroot", "Projects", "m1"),
+        ];
+        let fixed = [root.clone(), child];
+        for channel in ["", "19:abc/def@thread.tacv2", "19:abc%2Fdef@thread.tacv2", "19:@thread.tacv2", "19:abc@thread.tacv2?foo=bar"] {
+            assert!(verified_chain(TEAM, channel, &expected, &root, &fixed).is_err());
+        }
+        assert!(verified_chain("not-a-guid", CHANNEL, &expected, &root, &fixed).is_err());
+        let bad = [expected[0].clone(), identity("child", "other", "Projects", "m1")];
+        assert!(verified_chain(TEAM, CHANNEL, &bad, &root, &fixed).is_err());
+        let cycle = [expected[0].clone(), identity("libraryroot", "channelroot", "Projects", "m1")];
+        assert!(verified_chain(TEAM, CHANNEL, &cycle, &root, &fixed).is_err());
+        let mut foreign_root = root.clone();
+        foreign_root["webUrl"] = json!("https://other.sharepoint.com/sites/demo");
+        assert!(verified_chain(TEAM, CHANNEL, &expected, &foreign_root, &fixed).is_err());
+        let mut alias = root.clone();
+        alias["remoteItem"] = json!({});
+        assert!(verified_chain(TEAM, CHANNEL, &expected, &alias, &fixed).is_err());
+    }
+
 }
