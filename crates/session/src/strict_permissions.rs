@@ -47,10 +47,23 @@ pub enum AccessPrincipalKind {
     Application,
     Unknown,
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct AccessPrincipal {
     pub kind: AccessPrincipalKind,
     pub display_name: Option<String>,
+}
+
+impl std::fmt::Debug for AccessPrincipal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AccessPrincipal")
+            .field("kind", &self.kind)
+            .field(
+                "display_name",
+                &self.display_name.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AccessLinkScope {
@@ -125,13 +138,19 @@ fn display_name(raw: &Value) -> Option<String> {
         .take(128)
         .collect();
     let name = sanitized.trim();
-    (!name.is_empty()).then(|| name.to_owned())
+    let lower = name.to_ascii_lowercase();
+    (!name.is_empty()
+        && !lower.contains("://")
+        && !lower.starts_with("https:")
+        && !lower.starts_with("http:")
+        && !lower.starts_with("www."))
+    .then(|| name.to_owned())
 }
 
 fn principal(raw: &Value) -> AccessPrincipal {
-    // SharePoint identity sets may carry user+siteUser or group+siteGroup
-    // for the same principal. Pick one semantic kind rather than inflate
-    // the number of people. Prefer the site facet's name if the first lacks it.
+    // Collapse user+siteUser or group+siteGroup facets of a single identity
+    // set. Contradictory semantic categories are not a known principal.
+    let mut selected = None;
     for (fields, kind) in [
         (["user", "siteUser"], AccessPrincipalKind::Person),
         (["group", "siteGroup"], AccessPrincipalKind::Group),
@@ -144,21 +163,27 @@ fn principal(raw: &Value) -> AccessPrincipal {
             .iter()
             .any(|f| raw.get(f).is_some_and(Value::is_object))
         {
-            return AccessPrincipal {
+            if selected.is_some() {
+                return AccessPrincipal {
+                    kind: AccessPrincipalKind::Unknown,
+                    display_name: None,
+                };
+            }
+            selected = Some(AccessPrincipal {
                 kind,
                 display_name: fields
                     .iter()
                     .find_map(|f| raw.get(f).and_then(display_name)),
-            };
+            });
         }
     }
-    AccessPrincipal {
+    selected.unwrap_or(AccessPrincipal {
         kind: AccessPrincipalKind::Unknown,
         display_name: None,
-    }
+    })
 }
 
-fn project_permission(raw: &Value) -> Result<AccessPermission> {
+fn project_permission(raw: &Value, drive: &str) -> Result<AccessPermission> {
     if !raw.is_object() {
         return Err(AccessOverviewError::InvalidResponse);
     }
@@ -222,7 +247,14 @@ fn project_permission(raw: &Value) -> Result<AccessPermission> {
             },
             prevents_download: v.get("preventsDownload").and_then(Value::as_bool),
         });
-    let origin = if raw.get("inheritedFrom").is_some_and(Value::is_object) {
+    let origin = if raw.get("inheritedFrom").is_some_and(|item| {
+        item.get("id")
+            .and_then(Value::as_str)
+            .is_some_and(strict_content::path_id)
+            && item
+                .get("driveId")
+                .is_none_or(|value| value.as_str() == Some(drive))
+    }) {
         AccessOrigin::Inherited
     } else {
         AccessOrigin::Unknown
@@ -495,7 +527,7 @@ async fn read_from(
             if !seen_ids.insert(id.to_owned()) {
                 return Err(AccessOverviewError::InvalidResponse);
             }
-            let permission = project_permission(raw)?;
+            let permission = project_permission(raw, drive)?;
             principal_count = principal_count
                 .checked_add(permission.principals.len())
                 .filter(|n| *n <= MAX_PRINCIPALS)
@@ -790,7 +822,7 @@ mod tests {
             "link":{"type":"view","scope":"organization","preventsDownload":true,"webUrl":"https://fake.invalid/secret","webHtml":"secret-html","application":{"displayName":"secret-app"}},
             "invitation":{"email":"secret-invite@example.invalid"},"unknown":"secret-unknown"
         });
-        let result = project_permission(&raw).unwrap();
+        let result = project_permission(&raw, "b!drive").unwrap();
         assert_eq!(
             result.roles,
             [AccessRole::Read, AccessRole::Write, AccessRole::Unknown]
@@ -822,23 +854,156 @@ mod tests {
         }
         let unknown = project_permission(
             &json!({"roles":[],"link":{"type":"future","scope":"future"},"inheritedFrom":{}}),
+            "b!drive",
         )
         .unwrap();
         assert_eq!(unknown.roles, [AccessRole::Unknown]);
-        assert_eq!(unknown.origin, AccessOrigin::Inherited);
+        assert_eq!(unknown.origin, AccessOrigin::Unknown);
         assert_eq!(unknown.link.unwrap().scope, AccessLinkScope::Unknown);
     }
 
     #[test]
     fn access_overview_legacy_only_if_v2_absent() {
         let raw = json!({"grantedTo":{"user":{"displayName":"Legacy"}},"grantedToIdentities":[{"group":{"displayName":"Group"}}]});
-        let p = project_permission(&raw).unwrap();
+        let p = project_permission(&raw, "b!drive").unwrap();
         assert_eq!(p.principals.len(), 2);
         let empty = project_permission(
             &json!({"grantedToV2":null,"grantedTo":{"user":{"displayName":"Ignored"}}}),
+            "b!drive",
         )
         .unwrap();
         assert!(empty.principals.is_empty());
+    }
+
+    #[test]
+    fn access_overview_redacted_debug_and_meaningful_inheritance() {
+        let p = project_permission(
+            &json!({
+                "grantedToV2":{"user":{"displayName":"Human Demo"}},
+                "inheritedFrom":{"id":"ancestor","driveId":"b!drive"}
+            }),
+            "b!drive",
+        )
+        .unwrap();
+        assert_eq!(p.origin, AccessOrigin::Inherited);
+        assert_eq!(p.principals[0].display_name.as_deref(), Some("Human Demo"));
+        assert!(!format!("{p:?}").contains("Human Demo"));
+        let mixed=project_permission(&json!({"grantedToV2":{"user":{"displayName":"A"},"group":{"displayName":"B"}},"inheritedFrom":{"id":"ancestor","driveId":"foreign"}}),"b!drive").unwrap();
+        assert_eq!(mixed.principals[0].kind, AccessPrincipalKind::Unknown);
+        assert_eq!(mixed.origin, AccessOrigin::Unknown);
+        let url = principal(&json!({"user":{"displayName":"https://fake.invalid/signed-secret"}}));
+        assert!(url.display_name.is_none());
+    }
+
+    #[tokio::test]
+    async fn access_overview_empty_and_postread_change() {
+        let session = session().await;
+        let cancelled = AtomicBool::new(false);
+        for changed in [false, true] {
+            let mut final_item = file();
+            if changed {
+                final_item["name"] = json!("Renamed.docx");
+            }
+            let (base, req) = fixture(vec![
+                response("200 OK", "", &file()),
+                response("200 OK", "", &json!({"value":[]})),
+                response("200 OK", "", &final_item),
+            ])
+            .await;
+            let result = read_from(
+                strict_content::client().unwrap(),
+                &session,
+                session.cache_key(),
+                "b!drive",
+                "parent",
+                "file",
+                "Report.docx",
+                &cancelled,
+                "synthetic-token",
+                deadline(),
+                &base,
+            )
+            .await;
+            assert_eq!(
+                result,
+                if changed {
+                    Err(AccessOverviewError::Changed)
+                } else {
+                    Ok(LibraryAccessOverview {
+                        permissions: vec![],
+                    })
+                }
+            );
+            assert_eq!(req.await.unwrap().len(), 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn access_overview_cancel_during_inflight_read_stops_followups() {
+        use std::sync::atomic::Ordering;
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            sync::oneshot,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!(
+            "http://{}/v1.0/drives/b!drive/items/file",
+            listener.local_addr().unwrap()
+        );
+        let (seen_tx, seen_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 4096];
+            loop {
+                let n = stream.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buf[..n]);
+                if request.windows(4).any(|p| p == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            seen_tx.send(()).unwrap();
+            release_rx.await.unwrap();
+            let reply = response("200 OK", "", &file());
+            let _ = stream.write_all(reply.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            assert!(
+                tokio::time::timeout(Duration::from_millis(150), listener.accept())
+                    .await
+                    .is_err()
+            );
+        });
+        let session = session().await;
+        let cancelled = AtomicBool::new(false);
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                read_from(
+                    strict_content::client().unwrap(),
+                    &session,
+                    session.cache_key(),
+                    "b!drive",
+                    "parent",
+                    "file",
+                    "Report.docx",
+                    &cancelled,
+                    "synthetic-token",
+                    deadline(),
+                    &base
+                ),
+                async {
+                    seen_rx.await.unwrap();
+                    cancelled.store(true, Ordering::Release);
+                    release_tx.send(()).unwrap();
+                }
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, Err(AccessOverviewError::Stopped));
+        server.await.unwrap();
     }
 
     #[test]
