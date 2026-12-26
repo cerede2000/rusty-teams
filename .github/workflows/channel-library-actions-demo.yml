@@ -1,17 +1,17 @@
-name: Strict original channel folder ancestry validation
+name: Strict decoded tree preflight and sequence validation
 on:
   push:
-    branches: [ci/1127-strict-folder-original-chain]
+    branches: [ci/1127-strict-folder-tree-preflight]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-strict-folder-original-chain
+  group: library-strict-folder-tree-preflight
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 77d0ea3e875cde65df58721e621e473b9dffd410
+  SOURCE_SHA: 99323fbc12ef705bfb96140c2f32cc8db69f1e95
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -48,5 +48,8 @@ jobs:
           grep -E 'strict_folder_create_requires_exact_ordinary_ancestry_and_fresh_initial_tag .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_create_verified_receipt_requires_distinct_exact_empty_folder .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_create_proves_channel_and_entire_original_crumb_chain .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_folder_create_full_decoded_destination_path_before_writes .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_folder_create_sequence_owns_plan_and_never_adopts_old_folder .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_folder_create_plan_rejects_alias_parent_and_request_budget .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
