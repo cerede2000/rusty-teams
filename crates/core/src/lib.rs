@@ -77,6 +77,7 @@ mod search;
 mod server_search;
 mod sidebar_sync;
 mod skin_tone;
+mod small_library_create;
 mod spans;
 mod stored;
 mod table;
@@ -231,10 +232,11 @@ pub use scheduled::NOTES_CHAT_ID;
 pub use server_search::needs_email_lookup;
 pub use session::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
-    AccessPermission, AccessPrincipal, AccessPrincipalKind, AccessRole, GraphContentError,
-    LibraryAccessOverview, SessionEpochGuard,
+    AccessPermission, AccessPrincipal, AccessPrincipalKind, AccessRole, CreatedSmallLibraryFile,
+    GraphContentError, LibraryAccessOverview, SessionEpochGuard, SmallLibraryCreateError,
 };
 pub use skin_tone::{skin_tone, store_account_skin_tone};
+pub use small_library_create::SmallLibraryCreateContext;
 pub use spans::{
     Align, CODE_BLOCK_ITEMTYPE, CalendarBodyPart, FontSize, Span, calendar_body_parts,
     html_to_spans,
