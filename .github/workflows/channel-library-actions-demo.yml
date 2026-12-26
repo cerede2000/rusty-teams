@@ -43,9 +43,9 @@ jobs:
       - name: Validate strict native folder creation and existing session
         run: |
           set -o pipefail
-          cargo test --locked --lib -p session 2>&1 | tee "$RUNNER_TEMP/strict-folder-create.log"
+          cargo test --locked --lib -p graph -p teams-core -p session 2>&1 | tee "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_create_fixed_fail_request_and_absence_classification .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_create_requires_exact_ordinary_ancestry_and_fresh_initial_tag .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_create_verified_receipt_requires_distinct_exact_empty_folder .*ok' "$RUNNER_TEMP/strict-folder-create.log"
-          cargo t --locked --test internal_endpoints
+          cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
