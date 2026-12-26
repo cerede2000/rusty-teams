@@ -1,17 +1,17 @@
-name: Local Shared cache actual demo evidence
+name: Remote Shared history simulated demo evidence
 on:
   push:
-    branches: [ci/1127-shared-cache-ui-demo]
+    branches: [ci/1127-shared-remote-demo-capture]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-shared-cache-ui-demo
+  group: library-shared-remote-demo-capture
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: b8dd5bd360ada481a3ff5053919f9bd93bdd22c8
+  SOURCE_SHA: 1186e212c18fc38236ef03cd0d44119b7513afae
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -188,23 +188,26 @@ jobs:
 
           # Open the actual Shared messages view in a synthetic demo conversation.
           click_label screenshots/demo-theme-folders.png "In messages" 400 125 775 200
-          shot screenshots/demo-shared-cache-all.png
-          locate screenshots/demo-shared-cache-all.png "Scanned" 410 150 1260 340 >/dev/null
-          locate screenshots/demo-shared-cache-all.png "cached messages" 410 150 1260 340 >/dev/null
-          locate screenshots/demo-shared-cache-all.png "End of local cache" 410 150 1260 400 >/dev/null
-          locate screenshots/demo-shared-cache-all.png "Page 1 of 1" 410 640 1260 800 >/dev/null
-          click_label screenshots/demo-shared-cache-all.png "Files" 600 125 1260 220
-          shot screenshots/demo-shared-cache-files.png
-          locate screenshots/demo-shared-cache-files.png "cached messages" 410 150 1260 340 >/dev/null
-          click_label screenshots/demo-shared-cache-files.png "Links" 600 125 1260 220
-          shot screenshots/demo-shared-cache-links.png
-          locate screenshots/demo-shared-cache-links.png "cached messages" 410 150 1260 340 >/dev/null
-          printf '%s\n' "Actual synthetic demo Shared > In messages shows the local cached-message count, result completeness and local end, result page, Files and Links filters. The expanded >5000 window and page membership are separately exercised by exact GPUI test. No live SharePoint data." > screenshots/UI-CHECKS.txt
+          shot screenshots/demo-remote-history-before.png
+          locate screenshots/demo-remote-history-before.png "End of local cache" 410 150 1260 400 >/dev/null
+          locate screenshots/demo-remote-history-before.png "Load older channel messages from Teams" 410 150 1260 440 >/dev/null
+          click_label screenshots/demo-remote-history-before.png "Load older channel messages from Teams" 410 150 1260 440
+          shot screenshots/demo-remote-history-after.png
+          locate screenshots/demo-remote-history-after.png "2 new messages cached" 410 150 1260 440 >/dev/null
+          locate screenshots/demo-remote-history-after.png "End of this server history scan" 410 150 1260 440 >/dev/null
+          if locate screenshots/demo-remote-history-after.png "Load older channel messages from Teams" 410 150 1260 440 >/dev/null; then
+            echo "::error::Simulated history action still shown after the terminal page"; exit 1
+          fi
+          xdotool mousemove 1000 570 click --repeat 24 --delay 70 5
+          sleep 2
+          shot screenshots/demo-remote-history-older-results.png
+          locate screenshots/demo-remote-history-older-results.png "Earlier-Release-Notes.docx" 410 220 1260 795 >/dev/null
+          printf '%s\n' "Actual synthetic demo Shared > In messages displayed the Demo-labelled older history action, clicked it, verified two new cached sample messages, terminal simulated page, action disappeared, and earlier sample file present. This is an explicitly simulated page, not a Teams/Graph request or live tenant validation. Independent GPUI and transport tests cover actual Work logic." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: library-shared-cache-ui-demo
+          name: library-shared-remote-demo-capture
           path: screenshots/
           if-no-files-found: warn
           retention-days: 7
