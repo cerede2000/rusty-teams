@@ -1,0 +1,10 @@
+Meeting notes/ 0 bytes
+Meeting notes/Retro-2026-10.pdf 205000 bytes
+Meeting notes/Weekly-sync-notes.docx 38900 bytes
+Postmortem-Draft.docx 91400 bytes
+Specs/ 0 bytes
+Specs/2026/ 0 bytes
+Specs/2026/Settings-spec-v3.docx 120500 bytes
+Specs/API-Design.pdf 812000 bytes
+Specs/Data-model.xlsx 64300 bytes
+CRC valid; no overwrite; verified archive saved by the demo UI.
