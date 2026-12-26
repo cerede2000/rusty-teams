@@ -234,6 +234,7 @@ pub use session::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
     AccessPermission, AccessPrincipal, AccessPrincipalKind, AccessRole, CreatedSmallLibraryFile,
     GraphContentError, LibraryAccessOverview, SessionEpochGuard, SmallLibraryCreateError,
+    small_library_office_name,
 };
 pub use skin_tone::{skin_tone, store_account_skin_tone};
 pub use small_library_create::SmallLibraryCreateContext;

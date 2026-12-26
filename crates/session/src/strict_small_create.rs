@@ -118,6 +118,26 @@ fn valid_name(name: &str) -> bool {
         })
 }
 
+/// Build the exact filename for a selected blank document kind. The input is
+/// the base name visible beside a fixed extension, never a path. Reject an
+/// already-entered Office extension instead of silently renaming the file.
+pub fn small_library_office_name(stem: &str, extension: &str) -> Option<String> {
+    if !matches!(extension, "docx" | "xlsx" | "pptx")
+        || stem.len() > 250
+        || stem.rsplit_once('.').is_some_and(|(_, ext)| {
+            [
+                "docx", "xlsx", "pptx", "docm", "xlsm", "pptm", "doc", "xls", "ppt",
+            ]
+            .iter()
+            .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+        })
+    {
+        return None;
+    }
+    let name = format!("{stem}.{extension}");
+    valid_name(&name).then_some(name)
+}
+
 fn encode_name(name: &str) -> String {
     use std::fmt::Write as _;
     let mut encoded = String::new();
@@ -477,6 +497,53 @@ mod tests {
             item["parentReference"] = json!({"driveId":DRIVE,"id":PARENT});
         }
         item
+    }
+
+    #[test]
+    fn small_create_pins_selected_office_extension_without_renaming() {
+        for (stem, extension, expected) in [
+            ("Projet été", "docx", "Projet été.docx"),
+            ("Budget.2027", "xlsx", "Budget.2027.xlsx"),
+            ("Présentation", "pptx", "Présentation.pptx"),
+        ] {
+            assert_eq!(
+                small_library_office_name(stem, extension).as_deref(),
+                Some(expected)
+            );
+        }
+        for stem in [
+            "",
+            " ",
+            " padded",
+            "padded ",
+            "../escape",
+            "path/part",
+            "a\\b",
+            "CON",
+            "LPT1",
+            "~$lock",
+            ".hidden",
+            "trailing.",
+            "bad%name",
+            "Report.docx",
+            "Report.XLSX",
+            "Report.docm",
+            "Report.xls",
+        ] {
+            assert!(
+                small_library_office_name(stem, "docx").is_none(),
+                "{stem:?}"
+            );
+        }
+        assert!(small_library_office_name("Report", "docm").is_none());
+        assert!(small_library_office_name("Report", "DOCX").is_none());
+        assert_eq!(
+            small_library_office_name(&"a".repeat(250), "docx")
+                .unwrap()
+                .len(),
+            255
+        );
+        assert!(small_library_office_name(&"a".repeat(251), "docx").is_none());
     }
 
     #[test]

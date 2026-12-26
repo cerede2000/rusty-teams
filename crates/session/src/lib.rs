@@ -53,7 +53,9 @@ pub use strict_permissions::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
     AccessPermission, AccessPrincipal, AccessPrincipalKind, AccessRole, LibraryAccessOverview,
 };
-pub use strict_small_create::{CreatedSmallLibraryFile, SmallLibraryCreateError};
+pub use strict_small_create::{
+    CreatedSmallLibraryFile, SmallLibraryCreateError, small_library_office_name,
+};
 pub use token_plane::{CONSUMER_TENANT_ID, CONSUMERS_AUTHORITY, TokenPlane, TokenTransport};
 pub use trace::{RequestTrace, TraceSink};
 pub use transport::{BoxFuture, CdpTransport, Diagnosis, ExpectedUser, OpenedTab, Transport};
