@@ -467,20 +467,15 @@ impl Session {
         result.map_err(CopyReadError::from)
     }
 
-    /// Submit at most one same-drive file copy using the existing Files.ReadWrite
-    /// token. The caller must pass the session key from its fresh item preflight
-    /// and an origin obtained from the verified source and destination. Native-only:
-    /// page-fetch mode or a missing token fails closed before dispatch.
-    ///
-    /// Cancellation is cooperative; from dispatch onward a lost answer is
-    /// unconfirmed, not a safe opportunity to retry.
+    /// Submit at most one same-drive file copy. Acquire the original
+    /// session token and write lane, then verify both confirmed item identities
+    /// again immediately before dispatch. No page fallback, redirects or replay.
+    /// Graph does not promise atomic ancestry or revision preconditions for copy.
     pub async fn submit_library_copy_once(
         &self,
         expected_key: (u64, u64),
-        drive: &str,
-        source: &str,
-        destination: &str,
-        name: &str,
+        source: &crate::CopyItemExpectation<'_>,
+        destination: &crate::CopyItemExpectation<'_>,
         origin: &str,
         stopped: &AtomicBool,
     ) -> crate::CopySubmission {
@@ -490,14 +485,7 @@ impl Session {
                 && !self.is_revoked()
                 && self.cache_key() == expected_key
         };
-        if !current()
-            || source == destination
-            || ![drive, source, destination]
-                .into_iter()
-                .all(strict_copy::path_id)
-            || !strict_copy::valid_name(name)
-            || !strict_copy::valid_origin(origin)
-        {
+        if !current() || !strict_copy::valid_pair(source, destination, origin) {
             return crate::CopySubmission::NotSubmitted;
         }
         let Some(native) = &self.native else {
@@ -523,24 +511,46 @@ impl Session {
         if !current() {
             return crate::CopySubmission::NotSubmitted;
         }
-        let result = strict_copy::submit(
-            client,
-            expected_key,
-            drive,
+        let read_client = client.clone();
+        let read_deadline = crate::strict_permissions::deadline();
+        let token = &token;
+        // Both strict GETs run inside this already acquired write lane and
+        // use the same credential as the eventual POST. They do not prove
+        // atomicity at the service, but a stale queued selection cannot send.
+        strict_copy::verify_and_submit(
             source,
             destination,
-            name,
             origin,
-            &token,
+            current,
+            |target| {
+                let read_client = read_client.clone();
+                async move {
+                    strict_copy::read_item_origin(
+                        read_client,
+                        self,
+                        expected_key,
+                        &target,
+                        stopped,
+                        token,
+                        read_deadline,
+                    )
+                    .await
+                }
+            },
+            || {
+                strict_copy::submit(
+                    client,
+                    expected_key,
+                    source.drive,
+                    source.item,
+                    destination.item,
+                    source.name,
+                    origin,
+                    token,
+                )
+            },
         )
-        .await;
-        if current() {
-            result
-        } else {
-            // Dispatch could already have succeeded. Do not retain or expose
-            // a monitor from an ended session or a stopped operation.
-            crate::CopySubmission::Unconfirmed
-        }
+        .await
     }
 
     /// Key shared by clones of the same session/tenant, distinct across [`Session::with_transport`]
@@ -1722,6 +1732,29 @@ mod tests {
         assert_eq!(answers[1].status, 0);
     }
 
+    fn copy_expected_pair() -> (
+        crate::CopyItemExpectation<'static>,
+        crate::CopyItemExpectation<'static>,
+    ) {
+        let source = crate::CopyItemExpectation {
+            drive: "b!drive",
+            parent: "parent",
+            item: "source",
+            name: "Report.docx",
+            kind: crate::CopyItemKind::ListedFile {
+                size: 42,
+                e_tag: "v1",
+            },
+        };
+        let destination = crate::CopyItemExpectation {
+            item: "dest",
+            name: "Archive",
+            kind: crate::CopyItemKind::ListedFolder { e_tag: "folder-v1" },
+            ..source
+        };
+        (source, destination)
+    }
+
     #[tokio::test]
     async fn strict_copy_submission_fails_closed_before_token_lookup() {
         let tab = ScriptedTab::answering(vec![]);
@@ -1732,17 +1765,36 @@ mod tests {
         let stopped = AtomicBool::new(false);
         let origin = "https://contoso.sharepoint.com";
         let key = native.cache_key();
+        let (source, destination) = copy_expected_pair();
         assert!(matches!(
             page_only
                 .submit_library_copy_once(
                     page_only.cache_key(),
-                    "b!drive",
-                    "source",
-                    "dest",
-                    "Report.docx",
+                    &source,
+                    &destination,
                     origin,
                     &stopped
                 )
+                .await,
+            crate::CopySubmission::NotSubmitted
+        ));
+        let wrong = crate::CopyItemExpectation {
+            item: "../source",
+            ..source
+        };
+        assert!(matches!(
+            native
+                .submit_library_copy_once(key, &wrong, &destination, origin, &stopped)
+                .await,
+            crate::CopySubmission::NotSubmitted
+        ));
+        let wrong = crate::CopyItemExpectation {
+            parent: "other",
+            ..destination
+        };
+        assert!(matches!(
+            native
+                .submit_library_copy_once(key, &source, &wrong, origin, &stopped)
                 .await,
             crate::CopySubmission::NotSubmitted
         ));
@@ -1750,24 +1802,8 @@ mod tests {
             native
                 .submit_library_copy_once(
                     key,
-                    "b!drive",
-                    "../source",
-                    "dest",
-                    "Report.docx",
-                    origin,
-                    &stopped
-                )
-                .await,
-            crate::CopySubmission::NotSubmitted
-        ));
-        assert!(matches!(
-            native
-                .submit_library_copy_once(
-                    key,
-                    "b!drive",
-                    "source",
-                    "dest",
-                    "Report.docx",
+                    &source,
+                    &destination,
                     "https://contoso.sharepoint.com:443",
                     &stopped
                 )
@@ -1777,15 +1813,7 @@ mod tests {
         stopped.store(true, Ordering::Release);
         assert!(matches!(
             native
-                .submit_library_copy_once(
-                    key,
-                    "b!drive",
-                    "source",
-                    "dest",
-                    "Report.docx",
-                    origin,
-                    &stopped
-                )
+                .submit_library_copy_once(key, &source, &destination, origin, &stopped)
                 .await,
             crate::CopySubmission::NotSubmitted
         ));
@@ -1793,15 +1821,7 @@ mod tests {
         native.end_token_cooldowns();
         assert!(matches!(
             native
-                .submit_library_copy_once(
-                    key,
-                    "b!drive",
-                    "source",
-                    "dest",
-                    "Report.docx",
-                    origin,
-                    &stopped
-                )
+                .submit_library_copy_once(key, &source, &destination, origin, &stopped)
                 .await,
             crate::CopySubmission::NotSubmitted
         ));
@@ -1815,12 +1835,11 @@ mod tests {
         let held = native.writes.lock().await;
         let stopped = AtomicBool::new(false);
         let key = native.cache_key();
+        let (source, destination) = copy_expected_pair();
         let task = native.submit_library_copy_once(
             key,
-            "b!drive",
-            "source",
-            "dest",
-            "Report.docx",
+            &source,
+            &destination,
             "https://contoso.sharepoint.com",
             &stopped,
         );

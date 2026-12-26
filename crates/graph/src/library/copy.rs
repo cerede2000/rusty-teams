@@ -375,14 +375,34 @@ impl Graph {
         if !current() || Instant::now() >= deadline {
             return Ok(LibraryCopyOutcome::NotSubmitted);
         }
+        let source_target = CopyItemExpectation {
+            drive: &parent.drive_id,
+            parent: &parent.item_id,
+            item: &source.id,
+            name: &source.name,
+            kind: CopyItemKind::ListedFile {
+                size: source.size,
+                e_tag: source.e_tag.as_deref().ok_or(Error::LibraryItemChanged)?,
+            },
+        };
+        let destination_target = CopyItemExpectation {
+            drive: &parent.drive_id,
+            parent: &parent.item_id,
+            item: &destination.id,
+            name: &destination.name,
+            kind: CopyItemKind::ListedFolder {
+                e_tag: destination
+                    .e_tag
+                    .as_deref()
+                    .ok_or(Error::LibraryItemChanged)?,
+            },
+        };
         let submitted = timeout_at(
             deadline,
             session.submit_library_copy_once(
                 key,
-                &preparation.parent.drive_id,
-                &preparation.source_id,
-                &preparation.destination.item_id,
-                &preparation.name,
+                &source_target,
+                &destination_target,
                 &preparation.origin,
                 cancelled,
             ),

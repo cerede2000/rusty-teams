@@ -104,6 +104,58 @@ impl From<crate::AccessOverviewError> for CopyReadError {
     }
 }
 
+pub(crate) fn valid_pair(
+    source: &CopyItemExpectation<'_>,
+    destination: &CopyItemExpectation<'_>,
+    origin: &str,
+) -> bool {
+    source.valid()
+        && destination.valid()
+        && valid_origin(origin)
+        && matches!(source.kind, CopyItemKind::ListedFile { .. })
+        && matches!(destination.kind, CopyItemKind::ListedFolder { .. })
+        && source.drive == destination.drive
+        && source.parent == destination.parent
+        && source.item != destination.item
+}
+
+/// Run both strict metadata reads after the caller has acquired its original
+/// session token and write lane. Only a fresh pair matching the confirmed
+/// origin may reach the one-shot POST. A final service-side ancestry/version
+/// race is still possible; the copy endpoint has no such atomic precondition.
+pub(crate) async fn verify_and_submit<'a, R, RF, S, SF>(
+    source: &CopyItemExpectation<'a>,
+    destination: &CopyItemExpectation<'a>,
+    origin: &str,
+    current: impl Fn() -> bool,
+    mut read: R,
+    submit: S,
+) -> CopySubmission
+where
+    R: FnMut(CopyItemExpectation<'a>) -> RF,
+    RF: std::future::Future<Output = std::result::Result<String, crate::AccessOverviewError>>,
+    S: FnOnce() -> SF,
+    SF: std::future::Future<Output = CopySubmission>,
+{
+    if !current() || !valid_pair(source, destination, origin) {
+        return CopySubmission::NotSubmitted;
+    }
+    let source_origin = read(*source).await;
+    if !current() || source_origin.as_deref().ok() != Some(origin) {
+        return CopySubmission::NotSubmitted;
+    }
+    let destination_origin = read(*destination).await;
+    if !current() || destination_origin.as_deref().ok() != Some(origin) {
+        return CopySubmission::NotSubmitted;
+    }
+    let result = submit().await;
+    if current() {
+        result
+    } else {
+        CopySubmission::Unconfirmed
+    }
+}
+
 const COPY_ITEM_SELECT: &str =
     "id,name,size,eTag,file,folder,package,remoteItem,root,deleted,parentReference,webUrl";
 
@@ -621,6 +673,80 @@ mod tests {
             Err(CopyReadError::Stopped)
         );
         assert!(tab.expressions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn strict_copy_revalidates_both_items_before_submit_and_refuses_changed_destination() {
+        use std::{
+            cell::{Cell, RefCell},
+            future::ready,
+        };
+        let source = expected_file();
+        let destination = CopyItemExpectation {
+            item: "folder",
+            name: "Archive",
+            kind: CopyItemKind::ListedFolder { e_tag: "folder-v1" },
+            ..source
+        };
+        for scenario in [0, 1, 2, 3, 4] {
+            let order = RefCell::new(Vec::new());
+            let stopped = Cell::new(false);
+            let result = verify_and_submit(
+                &source,
+                &destination,
+                ORIGIN,
+                || !stopped.get(),
+                |target| {
+                    order.borrow_mut().push(target.item);
+                    if (scenario == 2 && target.item == "source")
+                        || (scenario == 3 && target.item == "folder")
+                    {
+                        stopped.set(true);
+                    }
+                    ready(if scenario == 1 && target.item == "folder" {
+                        Err(crate::AccessOverviewError::Changed)
+                    } else if scenario == 4 && target.item == "folder" {
+                        Ok("https://other.sharepoint.com".into())
+                    } else {
+                        Ok(ORIGIN.to_owned())
+                    })
+                },
+                || {
+                    order.borrow_mut().push("POST");
+                    ready(CopySubmission::Unconfirmed)
+                },
+            )
+            .await;
+            if scenario == 0 {
+                assert!(matches!(result, CopySubmission::Unconfirmed));
+                assert_eq!(&*order.borrow(), &["source", "folder", "POST"]);
+            } else {
+                assert!(matches!(result, CopySubmission::NotSubmitted));
+                assert_eq!(
+                    &*order.borrow(),
+                    if scenario == 2 {
+                        &["source"][..]
+                    } else {
+                        &["source", "folder"][..]
+                    }
+                );
+            }
+        }
+        let wrong = CopyItemExpectation {
+            parent: "other",
+            ..destination
+        };
+        assert!(!valid_pair(&source, &wrong, ORIGIN));
+        let wrong = CopyItemExpectation {
+            drive: "other",
+            ..destination
+        };
+        assert!(!valid_pair(&source, &wrong, ORIGIN));
+        let wrong = CopyItemExpectation {
+            kind: CopyItemKind::ResultFile { size: 0 },
+            ..destination
+        };
+        assert!(!valid_pair(&source, &wrong, ORIGIN));
     }
 
     #[test]
