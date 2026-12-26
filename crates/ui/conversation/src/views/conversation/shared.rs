@@ -111,6 +111,7 @@ impl Drop for PendingFolderArchive {
 
 #[derive(Clone)]
 struct BulkDeletePlan {
+    original: LibraryWriteContext,
     conversation: String,
     folder: DriveFolder,
     generation: u64,
@@ -1446,6 +1447,7 @@ impl ConversationView {
         // This replaces the visible library pane. Cancel only unconfirmed
         // ZIP preparation/picker, not the AppState-owned confirmed download.
         self.shared.pending_folder_archive = None;
+        self.shared.clear_edit();
         self.shared.access_overview = Some(AccessPanel {
             context,
             cancelled: cancelled.clone(),
@@ -2432,6 +2434,7 @@ impl ConversationView {
             return None;
         }
         Some(BulkDeletePlan {
+            original: self.library_write_context(cx)?,
             conversation: self.conversation_id()?,
             folder: self.shared.path.as_ref()?.current().clone(),
             generation,
@@ -2464,6 +2467,9 @@ impl ConversationView {
         {
             self.shared.access_overview = None;
         }
+        if self.shared.ordinary_editor_context.as_ref().is_some_and(|context| !self.library_write_context_current(context, cx)) {
+            self.shared.clear_edit();
+        }
         let Some(batch) = self.shared.bulk_delete_cancel.as_ref() else {
             return;
         };
@@ -2481,7 +2487,8 @@ impl ConversationView {
 
     fn bulk_delete_context_matches(&self, plan: &BulkDeletePlan, cx: &App) -> bool {
         let state = self.app.read(cx);
-        !self.covered
+        self.library_write_context_identity_current(&plan.original, cx)
+            && !self.covered
             && state.shown
             && state.org_visibility_epoch() == plan.org_epoch
             && self.conversation_id().as_deref() == Some(plan.conversation.as_str())
@@ -2798,7 +2805,7 @@ impl ConversationView {
     fn library_write_context(&self, cx: &App) -> Option<LibraryWriteContext> {
         let state = self.app.read(cx);
         if !self.shared_active() || self.covered || self.shared.scope != SharedScope::Library
-            || !state.shown || state.mode.read_only
+            || !state.shown || state.mode.read_only || self.access_overview_active(cx)
             || !matches!(&self.shared.listing, Listing::Ready(_))
         {
             return None;
@@ -2827,11 +2834,17 @@ impl ConversationView {
     }
 
     fn library_write_context_current(&self, original: &LibraryWriteContext, cx: &App) -> bool {
+        original.generation == self.shared.generation
+            && self.library_write_context_identity_current(original, cx)
+    }
+
+    /// The bulk worker advances its own generation when it is admitted.
+    /// Its exact operation generation is separately checked at each dispatch.
+    fn library_write_context_identity_current(&self, original: &LibraryWriteContext, cx: &App) -> bool {
         let Some(current) = self.library_write_context(cx) else {
             return false;
         };
         original.folder == current.folder
-            && original.generation == current.generation
             && original.channel == current.channel
             && original.org_epoch == current.org_epoch
             && original.demo == current.demo
