@@ -1,0 +1,47 @@
+name: Blank Office package generation validation
+on:
+  push:
+    branches: [ci/1127-blank-office-packages]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: blank-office-packages
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.100.1
+  SOURCE_SHA: 044f30e007cd02c70cc90ac1fb3c7f344a2f34ce
+jobs:
+  demo:
+    name: Linux blank Office package validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CC: clang-21
+      CXX: clang++-21
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang-21
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: library-actions-demo
+          cache-on-failure: true
+      - name: Validate exact blank Word and Excel package generation
+        run: |
+          set -o pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          rustfmt --edition 2024 --config skip_children=true --check crates/ui/base/src/{blank_office,lib}.rs
+          cargo test --locked --lib -p app-base blank_office_packages_have_only_internal_macro_free_parts 2>&1 | tee "$RUNNER_TEMP/blank-office.log"
+          grep -E 'blank_office_packages_have_only_internal_macro_free_parts .*ok' "$RUNNER_TEMP/blank-office.log"
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Verify Microsoft host registry
+        run: cargo test --locked -p chatsvc --test internal_endpoints
