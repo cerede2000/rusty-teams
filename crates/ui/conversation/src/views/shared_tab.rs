@@ -64,6 +64,8 @@ pub enum SharedCommand {
     Rename(usize, u64),
     Delete(usize, u64),
     SelectFile(usize, bool, u64),
+    SelectEmptyFolder(usize, bool, u64),
+    ClearSelection(u64),
     SelectAllFiles(bool, u64),
     CopySelectedLinks(u64),
     DownloadSelected(u64),
@@ -91,6 +93,7 @@ pub struct LibraryView<'a> {
     pub listing: &'a Listing,
     pub selected: &'a BTreeSet<usize>,
     pub can_download_selected: bool,
+    pub can_select_empty_folders: bool,
     pub can_delete_selected: bool,
     pub bulk_delete_operation: Option<u64>,
     pub query: &'a str,
@@ -305,7 +308,7 @@ fn column_header(
         .text_color(theme::text_faint())
         .child(
             Checkbox::new("library-select-all")
-                .accessibility_label(tr("app_menu.select_all"))
+                .accessibility_label(tr("shared_tab.select_all_files"))
                 .checked(files > 0 && selected == files)
                 .disabled(files == 0)
                 .on_change(move |checked, window, cx| {
@@ -432,6 +435,7 @@ fn entry_row(
     index: usize,
     entry: &DriveEntry,
     selected: bool,
+    selectable_folder: bool,
     download: Option<String>,
     generation: u64,
     mutation_generation: Option<u64>,
@@ -474,21 +478,32 @@ fn entry_row(
         .when(selected, |row| row.bg(theme::selection()))
         .hover(|row| row.bg(theme::row_hover()))
         .on_click(move |_, window, cx| open_run(SharedCommand::Open(index, generation), window, cx))
-        .child(div().w_4().flex_none().when(!folder, |cell| {
-            cell.child(
-                Checkbox::new(("library-check", index))
-                    .accessibility_label(entry.name.clone())
-                    .checked(selected)
-                    .on_change(move |checked, window, cx| {
-                        cx.stop_propagation();
-                        select(
-                            SharedCommand::SelectFile(index, *checked, generation),
-                            window,
-                            cx,
-                        );
-                    }),
-            )
-        }))
+        .child(
+            div()
+                .w_4()
+                .flex_none()
+                .when(!folder || selectable_folder, |cell| {
+                    cell.child(
+                        Checkbox::new(("library-check", index))
+                            .accessibility_label(entry.name.clone())
+                            .checked(selected)
+                            .on_change(move |checked, window, cx| {
+                                cx.stop_propagation();
+                                select(
+                                    if folder {
+                                        SharedCommand::SelectEmptyFolder(
+                                            index, *checked, generation,
+                                        )
+                                    } else {
+                                        SharedCommand::SelectFile(index, *checked, generation)
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    )
+                }),
+        )
         .child(name)
         .child(
             div()
@@ -784,8 +799,12 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
             let can_copy = view.selected.iter().all(|&index| {
                 entries
                     .get(index)
-                    .is_some_and(|entry| !entry.web_url.trim().is_empty())
+                    .is_some_and(|entry| !entry.is_folder() && !entry.web_url.trim().is_empty())
             });
+            let contains_folders = view
+                .selected
+                .iter()
+                .any(|&index| entries.get(index).is_some_and(DriveEntry::is_folder));
             return h_flex()
                 .gap(px(4.))
                 .child(
@@ -798,6 +817,11 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                             &[("count", &view.selected.len().to_string())],
                         ))
                         .disabled(!can_copy)
+                        .tooltip(if contains_folders {
+                            tr("shared_tab.mixed_files_only")
+                        } else {
+                            tr("common.copy_link")
+                        })
                         .on_click(move |_, window, cx| {
                             copy(SharedCommand::CopySelectedLinks(generation), window, cx)
                         }),
@@ -816,6 +840,8 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                                 "shared_tab.bulk_limit",
                                 &[("count", &MAX_BULK_DOWNLOAD_FILES.to_string())],
                             )
+                        } else if contains_folders {
+                            tr("shared_tab.mixed_files_only")
                         } else if !view.can_download_selected {
                             tr("shared_tab.bulk_unavailable")
                         } else {
@@ -840,6 +866,8 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                             )
                         } else if !view.can_delete_selected {
                             tr("shared_tab.item_changed")
+                        } else if contains_folders {
+                            tr("shared_tab.mixed_delete_hint")
                         } else {
                             tr("shared_tab.bulk_delete_body")
                         })
@@ -853,7 +881,7 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                     "library-clear",
                     tr("common.cancel"),
                     IconName::X,
-                    SharedCommand::SelectAllFiles(false, generation),
+                    SharedCommand::ClearSelection(generation),
                     run,
                 ))
                 .into_any_element();
@@ -948,6 +976,10 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                     index,
                     entry,
                     view.selected.contains(&index),
+                    view.can_select_empty_folders
+                        && entry.is_folder()
+                        && entry.child_count == Some(0)
+                        && generation.is_some(),
                     download,
                     view.generation,
                     generation,
@@ -974,7 +1006,14 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
         }))
         .child(column_header(
             files,
-            view.selected.len(),
+            match view.listing {
+                Listing::Ready(entries) => view
+                    .selected
+                    .iter()
+                    .filter(|&&index| entries.get(index).is_some_and(|entry| !entry.is_folder()))
+                    .count(),
+                _ => 0,
+            },
             view.generation,
             view.sort,
             run,
@@ -1331,6 +1370,7 @@ mod tests {
     struct RowHarness {
         entry: DriveEntry,
         commands: Rc<RefCell<Vec<SharedCommand>>>,
+        selectable_folder: bool,
     }
 
     impl Render for RowHarness {
@@ -1341,6 +1381,7 @@ mod tests {
                 0,
                 &self.entry,
                 false,
+                self.selectable_folder,
                 None,
                 42,
                 Some(42),
@@ -1361,16 +1402,17 @@ mod tests {
                 entry: serde_json::from_value(serde_json::json!({
                     "id": "demo-folder",
                     "name": "Meeting notes",
-                    "folder": {},
+                    "folder": {"childCount": 2},
                     "parentReference": { "driveId": "demo-drive", "id": "demo-parent" },
                     "eTag": "demo-version"
                 }))
                 .unwrap(),
                 commands,
+                selectable_folder: false,
             }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        // A folder row has no checkbox. Its More actions button is the tab stop.
+        // A nonempty folder row has no checkbox. Its More actions button is the tab stop.
         cx.update(|window, cx| window.focus_next(cx));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
@@ -1381,6 +1423,54 @@ mod tests {
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
         assert_eq!(&*commands.borrow(), &[expected]);
+    }
+
+    #[gpui_kit::test]
+    fn library_empty_folder_checkbox_selects_without_opening_row(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let commands = commands.clone();
+            move |_, _| RowHarness {
+                entry: serde_json::from_value(serde_json::json!({
+                    "id": "empty-folder", "name": "Empty folder", "folder": {"childCount":0},
+                    "parentReference": { "driveId": "demo-drive", "id": "demo-parent" }, "eTag": "demo-version"
+                })).unwrap(),
+                commands,
+                selectable_folder: true,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(
+            gpui_kit::point(px(SIDE_PADDING + 8.), px(ROW_HEIGHT / 2.)),
+            gpui_kit::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            &*commands.borrow(),
+            &[SharedCommand::SelectEmptyFolder(0, true, 42)]
+        );
+        commands.borrow_mut().clear();
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(window.focused(cx).is_some());
+            window.draw(cx).clear(cx);
+        });
+        let keystroke = gpui_kit::Keystroke::parse("space").unwrap();
+        cx.simulate_event(gpui_kit::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+        cx.run_until_parked();
+        assert_eq!(
+            &*commands.borrow(),
+            &[SharedCommand::SelectEmptyFolder(0, true, 42)]
+        );
     }
 
     #[gpui_kit::test]

@@ -2974,6 +2974,11 @@ share_bar:
   unpin: "Bỏ ghim thanh"
 shared_tab:
   bulk_delete_body: "Các tệp đã chọn sẽ được chuyển vào thùng rác. Thao tác sẽ dừng ở lỗi đầu tiên."
+  select_all_files: "Chọn tất cả tệp"
+  mixed_files_only: "Chỉ chọn tệp để tải xuống hoặc sao chép liên kết."
+  mixed_delete_hint: "Xóa các tệp đã chọn và thư mục được xác nhận là trống khi kiểm tra."
+  mixed_delete_body: "Chuyển %{files} tệp đã chọn và %{folders} thư mục được xác nhận là trống khi kiểm tra vào thùng rác? Việc xóa thư mục bao gồm toàn bộ nội dung hiện có tại thời điểm xóa, kể cả mục ẩn hoặc mới thêm. Thao tác dừng khi gặp lỗi đầu tiên. Khả năng khôi phục phụ thuộc vào chính sách SharePoint.\nThư mục: %{names}"
+  mixed_delete_result: "Đã xóa %{count} trong số %{total} mục đã chọn."
   bulk_delete_result: "Đã xóa %{count} trong số %{total} tệp đã chọn."
   bulk_delete_cancelled: "Đã dừng trước khi gửi yêu cầu xóa tiếp theo."
   bulk_retry_session: "Phiên tải xuống hoặc thư mục đích đã thay đổi. Hãy chọn lại tệp trong thư viện."

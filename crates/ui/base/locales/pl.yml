@@ -2974,6 +2974,11 @@ share_bar:
   unpin: "Odepnij pasek"
 shared_tab:
   bulk_delete_body: "Wybrane pliki zostaną przeniesione do kosza. Operacja zostanie przerwana przy pierwszym błędzie."
+  select_all_files: "Zaznacz wszystkie pliki"
+  mixed_files_only: "Zaznacz tylko pliki, aby je pobrać lub skopiować ich linki."
+  mixed_delete_hint: "Usuń zaznaczone pliki i foldery, które przy sprawdzeniu były puste."
+  mixed_delete_body: "Przenieść %{files} zaznaczonych plików i %{folders} folderów, które przy sprawdzeniu były puste, do kosza? Usunięcie folderu obejmuje całą jego zawartość w chwili usuwania, również elementy ukryte lub nowo dodane. Operacja zatrzymuje się przy pierwszym błędzie. Odzyskiwanie zależy od zasad SharePoint.\nFoldery: %{names}"
+  mixed_delete_result: "Usunięto %{count} z %{total} zaznaczonych elementów."
   bulk_delete_result: "Usunięto %{count} z %{total} wybranych plików."
   bulk_delete_cancelled: "Zatrzymano przed wysłaniem kolejnego żądania usunięcia."
   bulk_retry_session: "Sesja pobierania lub folder docelowy uległy zmianie. Wybierz plik ponownie w bibliotece."

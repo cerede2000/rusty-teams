@@ -988,6 +988,11 @@ regional:
     us: Estados Unidos
 shared_tab:
   bulk_delete_body: "Los archivos seleccionados se moverán a la papelera. La operación se detiene ante el primer error."
+  select_all_files: "Seleccionar todos los archivos"
+  mixed_files_only: "Selecciona solo archivos para descargarlos o copiar sus enlaces."
+  mixed_delete_hint: "Eliminar los archivos seleccionados y las carpetas observadas como vacías."
+  mixed_delete_body: "¿Mover %{files} archivos seleccionados y %{folders} carpetas observadas como vacías a la papelera de reciclaje? Al eliminar una carpeta se incluyen todos los contenidos presentes en ese momento, incluso elementos ocultos o añadidos recientemente. El lote se detiene ante el primer error. La recuperación depende de la directiva de SharePoint.\nCarpetas: %{names}"
+  mixed_delete_result: "Se eliminaron %{count} de %{total} elementos seleccionados."
   bulk_delete_result: "Se eliminaron %{count} de %{total} archivos seleccionados."
   bulk_delete_cancelled: "Se detuvo antes de enviar otra solicitud de eliminación."
   bulk_retry_session: "La sesión de descarga o la carpeta de destino ha cambiado. Selecciona de nuevo el archivo en la biblioteca."

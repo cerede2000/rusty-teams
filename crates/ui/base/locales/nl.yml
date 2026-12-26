@@ -977,6 +977,11 @@ regional:
     us: Verenigde Staten
 shared_tab:
   bulk_delete_body: "De geselecteerde bestanden worden naar de prullenbak verplaatst. De bewerking stopt bij de eerste fout."
+  select_all_files: "Alle bestanden selecteren"
+  mixed_files_only: "Selecteer alleen bestanden om ze te downloaden of hun koppelingen te kopiëren."
+  mixed_delete_hint: "Geselecteerde bestanden en als leeg gecontroleerde mappen verwijderen."
+  mixed_delete_body: "%{files} geselecteerde bestanden en %{folders} als leeg gecontroleerde mappen naar de prullenbak verplaatsen? Het verwijderen van een map omvat alle inhoud op het moment van verwijderen, ook verborgen of nieuw toegevoegde items. De bewerking stopt bij de eerste fout. Herstel hangt af van het SharePoint-beleid.\nMappen: %{names}"
+  mixed_delete_result: "%{count} van %{total} geselecteerde items verwijderd."
   bulk_delete_result: "%{count} van %{total} geselecteerde bestanden verwijderd."
   bulk_delete_cancelled: "Gestopt voordat een volgende verwijderaanvraag is verzonden."
   bulk_retry_session: "De downloadsessie of de doelmap is gewijzigd. Selecteer het bestand opnieuw in de bibliotheek."

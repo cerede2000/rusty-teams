@@ -2974,6 +2974,11 @@ share_bar:
   unpin: Non fissare più la barra
 shared_tab:
   bulk_delete_body: "I file selezionati verranno spostati nel cestino. L'operazione si interrompe al primo errore."
+  select_all_files: "Seleziona tutti i file"
+  mixed_files_only: "Seleziona solo file per scaricarli o copiarne i collegamenti."
+  mixed_delete_hint: "Elimina i file selezionati e le cartelle risultate vuote."
+  mixed_delete_body: "Spostare %{files} file selezionati e %{folders} cartelle risultate vuote nel cestino? La rimozione di una cartella include tutti i contenuti presenti al momento dell’eliminazione, anche quelli nascosti o aggiunti di recente. L’operazione si interrompe al primo errore. Il ripristino dipende dai criteri di SharePoint.\nCartelle: %{names}"
+  mixed_delete_result: "Eliminati %{count} di %{total} elementi selezionati."
   bulk_delete_result: "Eliminati %{count} di %{total} file selezionati."
   bulk_delete_cancelled: "Interrotto prima di inviare un’altra richiesta di eliminazione."
   bulk_retry_session: "La sessione di download o la cartella di destinazione è cambiata. Seleziona nuovamente il file nella raccolta."

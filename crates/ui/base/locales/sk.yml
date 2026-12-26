@@ -2974,6 +2974,11 @@ share_bar:
   unpin: "Odopnúť panel"
 shared_tab:
   bulk_delete_body: "Vybrané súbory sa presunú do koša. Operácia sa zastaví pri prvej chybe."
+  select_all_files: "Vybrať všetky súbory"
+  mixed_files_only: "Vyberte iba súbory, ak ich chcete stiahnuť alebo kopírovať ich odkazy."
+  mixed_delete_hint: "Odstrániť vybrané súbory a priečinky, ktoré boli pri kontrole prázdne."
+  mixed_delete_body: "Presunúť %{files} vybraných súborov a %{folders} priečinkov, ktoré boli pri kontrole prázdne, do koša? Odstránenie priečinka zahŕňa celý obsah v čase odstránenia vrátane skrytých alebo novo pridaných položiek. Operácia sa zastaví pri prvej chybe. Obnovenie závisí od pravidiel SharePointu.\nPriečinky: %{names}"
+  mixed_delete_result: "Odstránených %{count} z %{total} vybraných položiek."
   bulk_delete_result: "Odstránených %{count} z %{total} vybraných súborov."
   bulk_delete_cancelled: "Zastavené pred odoslaním ďalšej požiadavky na odstránenie."
   bulk_retry_session: "Relácia sťahovania alebo cieľový priečinok sa zmenili. Vyberte súbor v knižnici znova."
