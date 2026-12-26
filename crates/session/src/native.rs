@@ -1586,22 +1586,51 @@ mod tests {
         use crate::test_tab::ScriptedTab;
         let native = NativeHttp::new(Duration::from_secs(5), 1).unwrap();
         let scope = Scope::graph("Files.ReadWrite");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let refused = token_expiring_at(now + 3600);
         let fresh = token_expiring_at(now + 7200);
         let tab = ScriptedTab::answering(vec![json!(fresh)]);
         let session = Session::with_transport(
             tab.clone(),
-            SessionConfig { native_http: true, ..SessionConfig::default() },
-        ).await.unwrap();
+            SessionConfig {
+                native_http: true,
+                ..SessionConfig::default()
+            },
+        )
+        .await
+        .unwrap();
         native.keep(&scope, App::Teams, &refused, Duration::ZERO, false);
         native.reject_access_overview_token(&scope, &refused);
-        let marker = native.access_refresh.lock().unwrap().get(&TokenKey::of(&scope)).cloned().unwrap();
-        assert_eq!(native.folder_preflight_token(&session, &scope).await.unwrap().1, fresh);
+        let marker = native
+            .access_refresh
+            .lock()
+            .unwrap()
+            .get(&TokenKey::of(&scope))
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            native
+                .folder_preflight_token(&session, &scope)
+                .await
+                .unwrap()
+                .1,
+            fresh
+        );
         let calls = tab.expressions();
         assert_eq!(calls.len(), 1);
         assert!(calls[0].contains("\"forceRefresh\":false"));
-        assert!(Arc::ptr_eq(native.access_refresh.lock().unwrap().get(&TokenKey::of(&scope)).unwrap(), &marker));
+        assert!(Arc::ptr_eq(
+            native
+                .access_refresh
+                .lock()
+                .unwrap()
+                .get(&TokenKey::of(&scope))
+                .unwrap(),
+            &marker
+        ));
         assert_eq!(native.held(&scope, None).unwrap().1, fresh);
     }
 
