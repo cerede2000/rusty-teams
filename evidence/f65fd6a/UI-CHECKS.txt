@@ -1,0 +1,1 @@
+Authentic synthetic library: explicit file Copy to menu, selected direct Specs folder, clicked Copy, original file remained at source, destination contains same named new file. Exact GPUI regression checks unique ID, size, duplicate no overwrite, original filter and stale team. No actual SharePoint or remote operation.
