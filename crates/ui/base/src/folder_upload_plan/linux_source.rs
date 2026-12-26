@@ -20,6 +20,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -39,6 +40,7 @@ const RESOLVE_BENEATH: u64 = 0x08;
 const ROOT_RESOLVE: u64 = RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS;
 const CHILD_RESOLVE: u64 = ROOT_RESOLVE | RESOLVE_BENEATH | RESOLVE_NO_XDEV;
 const MAX_ROOT_PATH_BYTES: usize = 4096;
+const METADATA_DEADLINE: Duration = Duration::from_secs(60);
 
 // Linux UAPI linux/magic.h. Initial narrow allowlist, not a guarantee of
 // stable mutable bytes. No FUSE, network, procfs or unknown filesystem.
@@ -63,6 +65,7 @@ pub enum LinuxFolderSourceError {
     UnsupportedFilesystem,
     Changed,
     Stopped,
+    TimedOut,
     Unavailable,
 }
 
@@ -78,9 +81,11 @@ impl From<FolderUploadPlanError> for LinuxFolderSourceError {
 
 type Result<T> = std::result::Result<T, LinuxFolderSourceError>;
 
-fn check(cancelled: &AtomicBool) -> Result<()> {
+fn check(cancelled: &AtomicBool, deadline: Instant) -> Result<()> {
     if cancelled.load(Ordering::Acquire) {
         Err(LinuxFolderSourceError::Stopped)
+    } else if Instant::now() >= deadline {
+        Err(LinuxFolderSourceError::TimedOut)
     } else {
         Ok(())
     }
@@ -256,8 +261,13 @@ impl Drop for DirectoryStream {
     }
 }
 
-fn directory_names(dir: &File, cap: usize, cancelled: &AtomicBool) -> Result<Vec<String>> {
-    check(cancelled)?;
+fn directory_names(
+    dir: &File,
+    cap: usize,
+    cancelled: &AtomicBool,
+    deadline: Instant,
+) -> Result<Vec<String>> {
+    check(cancelled, deadline)?;
     // Open a fresh directory description, not dup(), which shares the
     // directory offset. "." is a constant relative to the pinned dirfd.
     let readable = openat2(
@@ -279,7 +289,7 @@ fn directory_names(dir: &File, cap: usize, cancelled: &AtomicBool) -> Result<Vec
     let stream = DirectoryStream(stream);
     let mut names = Vec::new();
     loop {
-        check(cancelled)?;
+        check(cancelled, deadline)?;
         // SAFETY: guarded stream is live and exclusively used by this loop.
         // POSIX requires errno=0 to distinguish EOF from a readdir error.
         let ptr = unsafe {
@@ -292,17 +302,33 @@ fn directory_names(dir: &File, cap: usize, cancelled: &AtomicBool) -> Result<Vec
             }
             break;
         }
-        // SAFETY: readdir returns a valid record until the next call. Copy
-        // only its bounded name array, without trusting a raw C string.
-        let name = unsafe { &(*ptr).d_name };
-        let end = name
-            .iter()
-            .position(|byte| *byte == 0)
-            .ok_or(LinuxFolderSourceError::UnsafePath)?;
-        let bytes = name[..end]
-            .iter()
-            .map(|byte| *byte as u8)
-            .collect::<Vec<_>>();
+        // Linux dirent records are variable-length. Use d_reclen and the
+        // actual offset of d_name; do not form a reference to libc's entire
+        // nominal 256-byte array or read padding after the first NUL.
+        // SAFETY: readdir returned a valid record until the next call; the
+        // fixed d_reclen header is present. Read a bounded byte at a time
+        // only within that record, stopping at its NUL terminator.
+        let record_len = unsafe { std::ptr::addr_of!((*ptr).d_reclen).read_unaligned() } as usize;
+        let offset = std::mem::offset_of!(libc::dirent, d_name);
+        let available = record_len
+            .checked_sub(offset)
+            .filter(|n| *n > 0)
+            .ok_or(LinuxFolderSourceError::UnsafePath)?
+            .min(256);
+        let name = unsafe { std::ptr::addr_of!((*ptr).d_name).cast::<u8>() };
+        let mut bytes = Vec::new();
+        let mut terminated = false;
+        for index in 0..available {
+            let byte = unsafe { name.add(index).read() };
+            if byte == 0 {
+                terminated = true;
+                break;
+            }
+            bytes.push(byte);
+        }
+        if !terminated {
+            return Err(LinuxFolderSourceError::UnsafePath);
+        }
         if matches!(bytes.as_slice(), b"." | b"..") {
             continue;
         }
@@ -313,6 +339,7 @@ fn directory_names(dir: &File, cap: usize, cancelled: &AtomicBool) -> Result<Vec
         upload_collision_key(&name, false, false)?;
         names.push(name);
     }
+    check(cancelled, deadline)?;
     names.sort();
     if names.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(FolderUploadPlanError::Collision.into());
@@ -348,7 +375,8 @@ impl LinuxFolderUploadSource {
     /// data read and no cloud operation. Root must be an absolute physical
     /// no-symlink path; unsupported or unsafe sources fail for the whole plan.
     pub fn collect(root: &Path, cancelled: &AtomicBool) -> Result<Self> {
-        check(cancelled)?;
+        let deadline = Instant::now() + METADATA_DEADLINE;
+        check(cancelled, deadline)?;
         let name = root_name(root)?;
         let file = open_root(root)?;
         let candidate = inspect(&file, vec![name.clone()])?;
@@ -364,18 +392,22 @@ impl LinuxFolderUploadSource {
         let mut pending = vec![0usize];
         let mut total = 0u64;
         while let Some(index) = pending.pop() {
-            check(cancelled)?;
+            check(cancelled, deadline)?;
             let components = pinned[index].candidate.components.clone();
             let names = directory_names(
                 &pinned[index].file,
                 MAX_FOLDER_UPLOAD_NODES - pinned.len(),
                 cancelled,
+                deadline,
             )?;
+            if inspect(&pinned[index].file, components.clone())? != pinned[index].candidate {
+                return Err(LinuxFolderSourceError::Changed);
+            }
             if !names.is_empty() && components.len() >= MAX_FOLDER_UPLOAD_DEPTH {
                 return Err(FolderUploadPlanError::Limit.into());
             }
             for name in names {
-                check(cancelled)?;
+                check(cancelled, deadline)?;
                 let mut path = components.clone();
                 path.push(name);
                 if path
@@ -429,7 +461,7 @@ impl LinuxFolderUploadSource {
             plan,
             pinned,
         };
-        source.revalidate(cancelled)?;
+        source.revalidate_until(cancelled, deadline)?;
         Ok(source)
     }
 
@@ -441,14 +473,18 @@ impl LinuxFolderUploadSource {
     /// descriptor, and every directory's direct names. No ordinary file is
     /// read. The check is cooperative, not an atomic tree snapshot.
     pub fn revalidate(&self, cancelled: &AtomicBool) -> Result<()> {
-        check(cancelled)?;
+        self.revalidate_until(cancelled, Instant::now() + METADATA_DEADLINE)
+    }
+
+    fn revalidate_until(&self, cancelled: &AtomicBool, deadline: Instant) -> Result<()> {
+        check(cancelled, deadline)?;
         let fresh_root = open_root(&self.root)?;
         let root = &self.pinned[0].candidate;
         if inspect(&fresh_root, root.components.clone())? != *root {
             return Err(LinuxFolderSourceError::Changed);
         }
         for (index, node) in self.pinned.iter().enumerate() {
-            check(cancelled)?;
+            check(cancelled, deadline)?;
             let components = &node.candidate.components;
             let resolved = if index == 0 {
                 fresh_root
@@ -521,21 +557,22 @@ impl LinuxFolderUploadSource {
                     })
                     .collect::<Vec<_>>();
                 expected.sort();
-                let actual =
-                    directory_names(&resolved, expected.len(), cancelled).map_err(|error| {
-                        match error {
-                            LinuxFolderSourceError::Plan(FolderUploadPlanError::Limit) => {
-                                LinuxFolderSourceError::Changed
-                            }
-                            other => other,
+                let actual = directory_names(&resolved, expected.len(), cancelled, deadline)
+                    .map_err(|error| match error {
+                        LinuxFolderSourceError::Plan(FolderUploadPlanError::Limit) => {
+                            LinuxFolderSourceError::Changed
                         }
+                        other => other,
                     })?;
-                if actual != expected {
+                if actual != expected
+                    || inspect(&resolved, components.clone())? != node.candidate
+                    || inspect(&node.file, components.clone())? != node.candidate
+                {
                     return Err(LinuxFolderSourceError::Changed);
                 }
             }
         }
-        check(cancelled)?;
+        check(cancelled, deadline)?;
         // Reobserve the absolute path and held original once again after
         // checking the entire tree. A rename-and-restore between observations
         // is not ruled out; later data staging must recheck too.
@@ -545,6 +582,7 @@ impl LinuxFolderUploadSource {
         {
             return Err(LinuxFolderSourceError::Changed);
         }
+        check(cancelled, deadline)?;
         Ok(())
     }
 }
@@ -558,10 +596,26 @@ mod tests {
     };
 
     fn fixture() -> (tempfile::TempDir, PathBuf) {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("Project");
-        fs::create_dir(&root).unwrap();
-        (temp, root)
+        let make = |temp: tempfile::TempDir| {
+            let root = temp.path().join("Project");
+            fs::create_dir(&root).unwrap();
+            (temp, root)
+        };
+        let (temp, root) = make(tempfile::tempdir().unwrap());
+        match open_root(&root) {
+            Ok(_) => (temp, root),
+            Err(LinuxFolderSourceError::UnsupportedFilesystem) => {
+                drop(temp);
+                // CI containers can mount /tmp on overlayfs. Keep the
+                // production allowlist strict; use known local tmpfs instead.
+                let (temp, root) = make(
+                    tempfile::tempdir_in("/dev/shm").expect("no supported local test filesystem"),
+                );
+                open_root(&root).expect("unsupported local fixture filesystem/kernel");
+                (temp, root)
+            }
+            Err(error) => panic!("unsupported local fixture source: {error:?}"),
+        }
     }
 
     #[test]
@@ -595,6 +649,10 @@ mod tests {
             ]
         );
         source.revalidate(&cancelled).unwrap();
+        assert_eq!(
+            source.revalidate_until(&cancelled, Instant::now()),
+            Err(LinuxFolderSourceError::TimedOut)
+        );
         assert!(!format!("{source:?}").contains(root.to_str().unwrap()));
     }
 
