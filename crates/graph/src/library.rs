@@ -277,80 +277,7 @@ fn strict_delete_selection(parent: &DriveFolder, listed: &DriveEntry) -> bool {
         && (!listed.is_folder() || listed.child_count == Some(0))
 }
 
-fn strict_delete_current(
-    parent: &DriveFolder,
-    listed: &DriveEntry,
-    raw: &serde_json::Value,
-) -> bool {
-    if !strict_delete_selection(parent, listed)
-        || ["package", "remoteItem", "root", "deleted"]
-            .into_iter()
-            .any(|key| raw.get(key).is_some_and(|value| !value.is_null()))
-    {
-        return false;
-    }
-    let file = raw.get("file");
-    let folder = raw.get("folder");
-    let ordinary = if listed.is_folder() {
-        // RawFolder defaults missing childCount to zero. Require explicit
-        // numeric zero in this exact response, not the deserialized default.
-        file.is_none_or(serde_json::Value::is_null)
-            && folder.is_some_and(|value| {
-                value.is_object()
-                    && value.get("childCount").and_then(serde_json::Value::as_u64) == Some(0)
-            })
-    } else {
-        folder.is_none_or(serde_json::Value::is_null)
-            && file.is_some_and(serde_json::Value::is_object)
-    };
-    if !ordinary {
-        return false;
-    }
-    raw.get("id").and_then(serde_json::Value::as_str) == Some(listed.id.as_str())
-        && raw.get("name").and_then(serde_json::Value::as_str) == Some(listed.name.as_str())
-        && raw.get("eTag").and_then(serde_json::Value::as_str) == listed.e_tag.as_deref()
-        && raw
-            .pointer("/parentReference/driveId")
-            .and_then(serde_json::Value::as_str)
-            == Some(parent.drive_id.as_str())
-        && raw
-            .pointer("/parentReference/id")
-            .and_then(serde_json::Value::as_str)
-            == Some(parent.item_id.as_str())
-}
-
-fn strict_empty_children(raw: &serde_json::Value) -> bool {
-    raw.get("value")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(Vec::is_empty)
-        && raw
-            .get("@odata.nextLink")
-            .is_none_or(serde_json::Value::is_null)
-}
-
 impl Graph {
-    /// Ordinary authenticated read transport, with a fixed caller-constructed
-    /// Graph URL. Do not retain raw bodies on a refusal or accept any 2xx in
-    /// place of the documented metadata/list 200.
-    async fn mixed_delete_read(
-        &self,
-        url: &str,
-        scope: &Scope,
-        deadline: tokio::time::Instant,
-    ) -> Result<serde_json::Value> {
-        let response = tokio::time::timeout_at(
-            deadline,
-            self.session().request(Method::Get, url, scope, None),
-        )
-        .await
-        .map_err(|_| Error::LibraryItemChanged)?
-        .map_err(|_| Error::LibraryItemChanged)?;
-        if response.status != 200 {
-            return Err(Error::LibraryItemChanged);
-        }
-        Ok(response.body)
-    }
-
     /// Conditional, native-only deletion for a separately confirmed mixed
     /// selection. The original session key must be captured before the modal.
     /// The caller must disclose folder deletion includes contents present at
@@ -375,47 +302,17 @@ impl Graph {
         if !self.session().is_native() || !strict_delete_selection(parent, listed) {
             return Err(Error::LibraryItemChanged);
         }
-        let scope = Scope::graph(FILES_SCOPE);
-        let item_url = urls::drive_item(&parent.drive_id, &listed.id);
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-        let raw = self.mixed_delete_read(&item_url, &scope, deadline).await;
-        if !current() {
-            return Ok(false);
-        }
-        if !strict_delete_current(parent, listed, &raw?) {
-            return Err(Error::LibraryItemChanged);
-        }
-        if listed.is_folder() {
-            // An empty first page with no continuation is a second observed
-            // consistency check, not an atomic emptiness lock or proof of ACL-
-            // hidden children. Never traverse or delete children individually.
-            let children_url = format!("{item_url}/children?$top=1&$select=id");
-            let children = self
-                .mixed_delete_read(&children_url, &scope, deadline)
-                .await;
-            if !current() {
-                return Ok(false);
-            }
-            if !strict_empty_children(&children?) {
-                return Err(Error::LibraryItemChanged);
-            }
-            // Re-observe the original item after the child check. Retain the
-            // selected eTag, never adopt a new version after confirmation.
-            let raw = self.mixed_delete_read(&item_url, &scope, deadline).await;
-            if !current() {
-                return Ok(false);
-            }
-            if !strict_delete_current(parent, listed, &raw?) {
-                return Err(Error::LibraryItemChanged);
-            }
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(Error::LibraryItemChanged);
-        }
-        let tag = listed.e_tag.as_deref().ok_or(Error::LibraryItemChanged)?;
+        let expected = session::VerifiedLibraryDelete {
+            drive: &parent.drive_id,
+            parent: &parent.item_id,
+            item: &listed.id,
+            name: &listed.name,
+            e_tag: listed.e_tag.as_deref().ok_or(Error::LibraryItemChanged)?,
+            observed_empty_folder: listed.is_folder(),
+        };
         match self
             .session()
-            .delete_library_item_once(expected_key, &parent.drive_id, &listed.id, tag, cancelled)
+            .delete_library_item_once(expected_key, &expected, cancelled)
             .await
         {
             StrictDeleteOutcome::Deleted => Ok(true),
@@ -599,90 +496,45 @@ mod tests {
     }
 
     #[test]
-    fn mixed_delete_requires_explicit_empty_ordinary_folder_and_exact_identity() {
+    fn mixed_delete_selection_requires_direct_safe_item_and_observed_empty_folder() {
         let (parent, _) = listed_item();
         let raw = json!({
             "id": "item", "name": "Folder", "eTag": "\"version\"",
             "parentReference": { "driveId": "drive", "id": "parent" },
             "folder": {"childCount": 0}
         });
-        let listed: DriveEntry = serde_json::from_value(raw.clone()).unwrap();
+        let listed: DriveEntry = serde_json::from_value(raw).unwrap();
         assert!(strict_delete_selection(&parent, &listed));
-        assert!(strict_delete_current(&parent, &listed, &raw));
-        for (field, value) in [
-            ("folder", json!({})),
-            ("folder", json!({"childCount": 1})),
-            ("folder", json!({"childCount": "0"})),
-            ("folder", json!(null)),
-            ("file", json!({})),
-            ("remoteItem", json!({})),
-            ("root", json!({})),
-            ("deleted", json!({})),
-            ("package", json!({})),
-            ("id", json!("other")),
-            ("name", json!("Changed")),
-            ("eTag", json!("\"other\"")),
-            (
-                "parentReference",
-                json!({"driveId": "other", "id": "parent"}),
-            ),
-            (
-                "parentReference",
-                json!({"driveId": "drive", "id": "elsewhere"}),
-            ),
+        for invalid in [
+            DriveEntry {
+                child_count: Some(1),
+                ..listed.clone()
+            },
+            DriveEntry {
+                e_tag: Some("*".into()),
+                ..listed.clone()
+            },
+            DriveEntry {
+                id: parent.item_id.clone(),
+                ..listed.clone()
+            },
+            DriveEntry {
+                id: "../item".into(),
+                ..listed.clone()
+            },
+            DriveEntry {
+                parent_item_id: Some("elsewhere".into()),
+                ..listed.clone()
+            },
+            DriveEntry {
+                drive_id: "other".into(),
+                ..listed.clone()
+            },
         ] {
-            let mut changed = raw.clone();
-            changed[field] = value;
-            assert!(
-                !strict_delete_current(&parent, &listed, &changed),
-                "{field}"
-            );
+            assert!(!strict_delete_selection(&parent, &invalid));
         }
-        let nonempty = DriveEntry {
-            child_count: Some(1),
-            ..listed.clone()
-        };
-        assert!(!strict_delete_selection(&parent, &nonempty));
-        let bad_tag = DriveEntry {
-            e_tag: Some("*".into()),
-            ..listed.clone()
-        };
-        assert!(!strict_delete_selection(&parent, &bad_tag));
-        let root = DriveEntry {
-            id: parent.item_id.clone(),
-            ..listed
-        };
-        assert!(!strict_delete_selection(&parent, &root));
-    }
-
-    #[test]
-    fn mixed_delete_requires_fresh_ordinary_file_and_empty_child_response() {
-        let (parent, file) = listed_item();
-        let raw = json!({
-            "id": "item", "name": "Report.docx", "eTag": "\"version\"",
-            "parentReference": { "driveId": "drive", "id": "parent" },
-            "file": {}
-        });
-        assert!(strict_delete_current(&parent, &file, &raw));
-        let mut ambiguous = raw.clone();
-        ambiguous["folder"] = json!({"childCount":0});
-        assert!(!strict_delete_current(&parent, &file, &ambiguous));
-        let mut missing = raw;
-        missing["file"] = json!(null);
-        assert!(!strict_delete_current(&parent, &file, &missing));
-        assert!(strict_empty_children(&json!({"value": []})));
-        assert!(strict_empty_children(
-            &json!({"value": [], "@odata.nextLink": null})
-        ));
-        for unexpected in [
-            json!({}),
-            json!({"value": null}),
-            json!({"value": [{"id":"child"}]}),
-            json!({"value": [], "@odata.nextLink":"next"}),
-            json!({"value": [], "@odata.nextLink":""}),
-        ] {
-            assert!(!strict_empty_children(&unexpected));
-        }
+        let (_, file) = listed_item();
+        assert!(strict_delete_selection(&parent, &file));
     }
 
     #[tokio::test]

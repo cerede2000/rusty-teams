@@ -46,7 +46,7 @@ pub use session::{
     ASKS_FOR_SIGN_IN_SCRIPT, DEFAULT_ENDPOINT, PERSONAL_SESSION_WITHDRAWN, Session, SessionConfig,
     SessionLifetime, TabHold, UNSEAL_SCRIPT,
 };
-pub use strict_delete::StrictDeleteOutcome;
+pub use strict_delete::{StrictDeleteOutcome, VerifiedLibraryDelete};
 pub use token_plane::{CONSUMER_TENANT_ID, CONSUMERS_AUTHORITY, TokenPlane, TokenTransport};
 pub use trace::{RequestTrace, TraceSink};
 pub use transport::{BoxFuture, CdpTransport, Diagnosis, ExpectedUser, OpenedTab, Transport};

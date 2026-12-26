@@ -242,16 +242,14 @@ impl Session {
         self.native.is_some()
     }
 
-    /// Send at most one conditional DELETE to the fixed Graph drive-item
-    /// endpoint. Intended only for a separately confirmed, freshly checked
-    /// library selection; the caller owns the original engine/visibility guard.
-    /// No browser fallback, redirect, token refresh retry, or body replay.
+    /// Observe the exact confirmed library item and send at most one conditional
+    /// DELETE. The caller owns the original engine/visibility guard. Strict native
+    /// preflight and write share the original token and queue: no browser fallback,
+    /// redirects, token refresh retry or body replay.
     pub async fn delete_library_item_once(
         &self,
         expected_key: (u64, u64),
-        drive: &str,
-        item: &str,
-        etag: &str,
+        expected: &crate::VerifiedLibraryDelete<'_>,
         stopped: &AtomicBool,
     ) -> crate::StrictDeleteOutcome {
         use crate::strict_delete::{self, StrictDeleteOutcome};
@@ -260,11 +258,7 @@ impl Session {
                 && !self.is_revoked()
                 && self.cache_key() == expected_key
         };
-        if !current()
-            || !strict_delete::path_id(drive)
-            || !strict_delete::path_id(item)
-            || !strict_delete::valid_etag(etag)
-        {
+        if !current() || !expected.valid() {
             return StrictDeleteOutcome::NotSubmitted;
         }
         let Some(native) = &self.native else {
@@ -294,9 +288,20 @@ impl Session {
         if !current() || Instant::now() >= deadline {
             return StrictDeleteOutcome::NotSubmitted;
         }
-        // Once dispatch begins, observe the actual result even if the user
-        // stops waiting for the rest of the batch. Never replay this DELETE.
-        strict_delete::submit(&client, drive, item, etag, &token).await
+        // Do the fresh reads after the queue and token wait, immediately
+        // before conditional dispatch. A separate 30s bound covers all reads;
+        // after dispatch the 15s request timeout applies independently.
+        let precheck_deadline = Instant::now() + Duration::from_secs(30);
+        strict_delete::submit_verified(
+            &client,
+            self,
+            expected_key,
+            expected,
+            &token,
+            stopped,
+            precheck_deadline,
+        )
+        .await
     }
 
     /// Key shared by clones of the same session/tenant, distinct across [`Session::with_transport`]
@@ -1323,6 +1328,21 @@ mod tests {
         assert_eq!(answers[1].status, 0);
     }
 
+    fn expected_delete_item<'a>(
+        drive: &'a str,
+        item: &'a str,
+        e_tag: &'a str,
+    ) -> crate::VerifiedLibraryDelete<'a> {
+        crate::VerifiedLibraryDelete {
+            drive,
+            parent: "parent",
+            item,
+            name: "Report.docx",
+            e_tag,
+            observed_empty_folder: false,
+        }
+    }
+
     #[tokio::test]
     async fn strict_delete_refuses_invalid_or_stale_session_before_token_lookup() {
         use crate::StrictDeleteOutcome;
@@ -1341,7 +1361,11 @@ mod tests {
         ] {
             assert_eq!(
                 native
-                    .delete_library_item_once(key, drive, item, etag, &stopped)
+                    .delete_library_item_once(
+                        key,
+                        &expected_delete_item(drive, item, etag),
+                        &stopped
+                    )
                     .await,
                 StrictDeleteOutcome::NotSubmitted
             );
@@ -1350,9 +1374,7 @@ mod tests {
             page_only
                 .delete_library_item_once(
                     page_only.cache_key(),
-                    "drive",
-                    "item",
-                    "\"tag\"",
+                    &expected_delete_item("drive", "item", "\"tag\""),
                     &stopped
                 )
                 .await,
@@ -1361,7 +1383,11 @@ mod tests {
         stopped.store(true, Ordering::Release);
         assert_eq!(
             native
-                .delete_library_item_once(key, "drive", "item", "\"tag\"", &stopped)
+                .delete_library_item_once(
+                    key,
+                    &expected_delete_item("drive", "item", "\"tag\""),
+                    &stopped
+                )
                 .await,
             StrictDeleteOutcome::NotSubmitted
         );
@@ -1369,7 +1395,11 @@ mod tests {
         native.end_token_cooldowns();
         assert_eq!(
             native
-                .delete_library_item_once(key, "drive", "item", "\"tag\"", &stopped)
+                .delete_library_item_once(
+                    key,
+                    &expected_delete_item("drive", "item", "\"tag\""),
+                    &stopped
+                )
                 .await,
             StrictDeleteOutcome::NotSubmitted
         );
@@ -1382,13 +1412,8 @@ mod tests {
         let session = native_session(tab.clone()).await;
         let held = session.writes.lock().await;
         let stopped = AtomicBool::new(false);
-        let pending = session.delete_library_item_once(
-            session.cache_key(),
-            "drive",
-            "item",
-            "\"tag\"",
-            &stopped,
-        );
+        let expected = expected_delete_item("drive", "item", "\"tag\"");
+        let pending = session.delete_library_item_once(session.cache_key(), &expected, &stopped);
         tokio::pin!(pending);
         assert!(futures_util::poll!(&mut pending).is_pending());
         stopped.store(true, Ordering::Release);
