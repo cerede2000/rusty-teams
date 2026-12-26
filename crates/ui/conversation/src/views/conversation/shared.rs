@@ -185,7 +185,16 @@ impl SharedState {
     }
 
     fn cancel_library_upload(&mut self) {
-        if self.upload_batch.take().is_some() {
+        if let Some(batch) = &self.upload_batch {
+            // The original worker owns admission until its actual exit.
+            // A stale view cancels future requests, not a request already sent.
+            batch.0.store(true, Ordering::Release);
+        }
+    }
+
+    fn release_library_upload(&mut self, flag: &Arc<AtomicBool>) {
+        if self.owns_library_upload(flag) {
+            self.upload_batch = None;
             self.uploads_running = 0;
         }
     }
@@ -527,7 +536,9 @@ impl ConversationView {
         self.pane = ChannelPane::Posts;
         self.tab_links.clear();
         self.shared.cancel_library_upload();
+        let upload_batch = self.shared.upload_batch.take();
         self.shared = SharedState {
+            upload_batch,
             generation: self.shared.generation + 1,
             message_generation: self.shared.message_generation + 1,
             mutation_running: self.shared.mutation_running,
@@ -2298,13 +2309,13 @@ impl ConversationView {
                         let folder = original.folder.clone();
                         let name = name.clone();
                         let bytes = file.bytes.clone();
-                        let epoch = original.session_key;
+                        let Some(epoch) = original.session_key else { break 'files; };
                         let cancelled = flag.clone();
                         let choice = if copy { graph::LibraryUploadChoice::UploadCopy } else { graph::LibraryUploadChoice::Create };
                         let result = runtime::spawn(async move {
-                            if cancelled.load(Ordering::Acquire) || Some(engine.remote().session().cache_key()) != epoch
+                            if cancelled.load(Ordering::Acquire) || engine.remote().session().cache_key() != epoch
                                 || engine.remote().session().is_revoked() { return None; }
-                            Some(engine.upload_library_file(&folder, &name, choice, &bytes, |_| {}).await)
+                            Some(engine.upload_library_file_guarded(&folder, &name, choice, &bytes, |_| {}, epoch, &cancelled).await)
                         }).await;
                         match result {
                             Ok(Some(Ok(_))) => Ok(()),
@@ -2343,7 +2354,7 @@ impl ConversationView {
             this.update(cx, |this, cx| {
                 if !this.shared.owns_library_upload(&flag) { return; }
                 let current = this.explicit_upload_current(&original, &flag, cx);
-                this.shared.cancel_library_upload();
+                this.shared.release_library_upload(&flag);
                 if current {
                     if let Some((name, reason)) = failure {
                         let label = tr_with("conversation.shared.not_uploaded", &[("name", &name)]);
