@@ -144,12 +144,19 @@ type DownloadResult<T> = std::result::Result<T, FolderDownloadError>;
 /// observations and up to three requests (Graph body, fresh metadata and
 /// anonymous body after a 302), then every manifest entry one final observation. Bound expensive nested manifests before opening a stream.
 fn operation_request_budget(manifest: &LibraryFolderManifest) -> DownloadResult<usize> {
+    if manifest.roots.is_empty() {
+        return Err(FolderDownloadError::Manifest(
+            LibraryManifestError::InvalidEntry,
+        ));
+    }
     let mut budget = manifest.entries.len();
     for entry in &manifest.entries {
+        // Empty directories are still archive entries. Require every one
+        // to terminate at an explicitly approved root before any stream.
+        let chain = manifest
+            .chain(&entry.id)
+            .map_err(FolderDownloadError::Manifest)?;
         if matches!(entry.kind, LibraryManifestKind::File { .. }) {
-            let chain = manifest
-                .chain(&entry.id)
-                .map_err(FolderDownloadError::Manifest)?;
             budget = budget
                 .checked_add(2 * chain.len() + 3)
                 .filter(|n| *n <= MAX_OPERATION_READS)
@@ -1102,6 +1109,29 @@ mod tests {
         assert_eq!(
             builder.manifest.chain("unselected"),
             Err(LibraryManifestError::InvalidEntry)
+        );
+        // The archive budget must reject a stray empty folder too, even
+        // though it would never be opened by the file stream.
+        let mut builder = Builder::new("b!drive", "parent", (0, 0));
+        builder
+            .insert_verified_root(&roots[0], &fixture().2)
+            .unwrap();
+        builder
+            .insert(
+                parse_item(
+                    &item("stray", "parent", "Stray", true),
+                    "b!drive",
+                    "parent",
+                    &[],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            operation_request_budget(&builder.manifest),
+            Err(FolderDownloadError::Manifest(
+                LibraryManifestError::InvalidEntry
+            ))
         );
     }
 
