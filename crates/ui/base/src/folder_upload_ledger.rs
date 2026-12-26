@@ -26,12 +26,56 @@ pub enum CreateKind {
     File { size: u64 },
 }
 
+/// Frozen identity of a newly confirmed ordinary directory. A future
+/// transport must re-read this entire chain before a descendant create.
+/// The creation eTag is an observation, not an immutable directory revision:
+/// adding one of our own children may legitimately change it.
+#[derive(Clone)]
+pub struct ConfirmedFolderIdentity {
+    item: RemoteUploadIdentity,
+    parent: RemoteUploadIdentity,
+    name: String,
+    creation_e_tag: String,
+}
+impl ConfirmedFolderIdentity {
+    pub fn item(&self) -> &RemoteUploadIdentity {
+        &self.item
+    }
+    pub fn parent(&self) -> &RemoteUploadIdentity {
+        &self.parent
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn creation_e_tag(&self) -> &str {
+        &self.creation_e_tag
+    }
+}
+
 #[derive(Clone)]
 pub struct FolderUploadStep {
-    pub source_index: usize,
-    pub parent: RemoteUploadIdentity,
-    pub name: String,
-    pub kind: CreateKind,
+    source_index: usize,
+    parent: RemoteUploadIdentity,
+    name: String,
+    kind: CreateKind,
+    ancestry: Vec<ConfirmedFolderIdentity>,
+}
+impl FolderUploadStep {
+    pub fn source_index(&self) -> usize {
+        self.source_index
+    }
+    pub fn parent(&self) -> &RemoteUploadIdentity {
+        &self.parent
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn kind(&self) -> CreateKind {
+        self.kind
+    }
+    pub fn ancestry(&self) -> &[ConfirmedFolderIdentity] {
+        &self.ancestry
+    }
 }
 
 pub struct VerifiedFolderCreation {
@@ -85,6 +129,10 @@ pub struct FolderUploadCounts {
     pub confirmed_files: usize,
     pub not_attempted: usize,
     pub unconfirmed: usize,
+    pub conflicts: usize,
+    pub denied: usize,
+    pub not_submitted: usize,
+    pub pending: usize,
 }
 
 /// One-way sequence; never calls an existing-item update or automatic
@@ -94,7 +142,7 @@ pub struct FolderUploadCounts {
 pub struct FolderUploadLedger<'a> {
     plan: &'a LocalFolderUploadPlan,
     destination: RemoteUploadIdentity,
-    directories: HashMap<Vec<String>, RemoteUploadIdentity>,
+    directories: HashMap<Vec<String>, ConfirmedFolderIdentity>,
     used_remote_ids: HashSet<String>,
     statuses: Vec<FolderUploadItemStatus>,
     next: usize,
@@ -176,7 +224,10 @@ impl<'a> FolderUploadLedger<'a> {
                 }
                 FolderUploadItemStatus::NotAttempted => counts.not_attempted += 1,
                 FolderUploadItemStatus::Unconfirmed => counts.unconfirmed += 1,
-                _ => {}
+                FolderUploadItemStatus::Conflict => counts.conflicts += 1,
+                FolderUploadItemStatus::Denied => counts.denied += 1,
+                FolderUploadItemStatus::NotSubmitted => counts.not_submitted += 1,
+                FolderUploadItemStatus::Pending => counts.pending += 1,
             }
         }
         counts
@@ -212,19 +263,20 @@ impl<'a> FolderUploadLedger<'a> {
         }
         let entry = &self.plan.entries()[self.next];
         let components = &entry.components;
-        let parent = if components.len() == 1 {
-            self.destination.clone()
-        } else {
-            let Some(parent) = self
-                .directories
-                .get(&components[..components.len() - 1])
-                .cloned()
-            else {
+        let mut parent = self.destination.clone();
+        let mut ancestry = Vec::with_capacity(components.len().saturating_sub(1));
+        for length in 1..components.len() {
+            let Some(confirmed) = self.directories.get(&components[..length]) else {
                 self.invalidate();
                 return Err(FolderUploadLedgerError::InvalidSequence);
             };
-            parent
-        };
+            if confirmed.parent != parent || confirmed.name != components[length - 1] {
+                self.invalidate();
+                return Err(FolderUploadLedgerError::InvalidSequence);
+            }
+            parent = confirmed.item.clone();
+            ancestry.push(confirmed.clone());
+        }
         let kind = match entry.kind {
             LocalFolderUploadKind::Directory => CreateKind::Directory,
             LocalFolderUploadKind::RegularFile { size, .. } => CreateKind::File { size },
@@ -238,6 +290,7 @@ impl<'a> FolderUploadLedger<'a> {
             parent,
             name: components.last().expect("validated plan").clone(),
             kind,
+            ancestry,
         };
         self.statuses[self.next] = FolderUploadItemStatus::Pending;
         self.next += 1;
@@ -274,8 +327,15 @@ impl<'a> FolderUploadLedger<'a> {
                 } else {
                     self.used_remote_ids.insert(created.item.item_id.clone());
                     if step.kind == CreateKind::Directory {
-                        self.directories
-                            .insert(self.plan.entries()[index].components.clone(), created.item);
+                        self.directories.insert(
+                            self.plan.entries()[index].components.clone(),
+                            ConfirmedFolderIdentity {
+                                item: created.item,
+                                parent: step.parent.clone(),
+                                name: step.name.clone(),
+                                creation_e_tag: created.e_tag,
+                            },
+                        );
                     }
                     (FolderUploadItemStatus::Confirmed, None)
                 }
@@ -398,6 +458,25 @@ mod tests {
             let step = ledger.begin_next(&cancel).unwrap().unwrap();
             assert_eq!(step.source_index, index);
             assert_eq!(step.parent.item_id, parent);
+            let ancestors = step
+                .ancestry()
+                .iter()
+                .map(|directory| directory.item().item_id.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                ancestors,
+                match index {
+                    0 => vec![],
+                    1 | 3 => vec!["newroot"],
+                    2 => vec!["newroot", "newa"],
+                    _ => unreachable!(),
+                }
+            );
+            if let Some(first) = step.ancestry().first() {
+                assert_eq!(first.parent().item_id, "parent");
+                assert_eq!(first.name(), "Project");
+                assert_eq!(first.creation_e_tag(), "v1");
+            }
             ledger
                 .finish(index, FolderUploadOutcome::Verified(verified(&step, id)))
                 .unwrap();
@@ -409,7 +488,8 @@ mod tests {
                 confirmed_directories: 3,
                 confirmed_files: 1,
                 not_attempted: 0,
-                unconfirmed: 0
+                unconfirmed: 0,
+                ..Default::default()
             }
         );
         assert!(ledger.begin_next(&cancel).unwrap().is_none());
@@ -440,6 +520,8 @@ mod tests {
             ]
         );
         assert_eq!(ledger.counts().confirmed_directories, 1);
+        assert_eq!(ledger.counts().conflicts, 1);
+        assert_eq!(ledger.counts().not_attempted, 2);
         assert!(ledger.begin_next(&cancel).unwrap().is_none());
     }
 
