@@ -1,17 +1,17 @@
-name: Strict small Office filename validation
+name: Explicit small Office create UI validation
 on:
   push:
-    branches: [ci/1127-small-office-name]
+    branches: [ci/1127-small-office-ui]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: small-office-name
+  group: small-office-ui
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 5314e8ca48f196b5576f1d1b4e1f0ed6d2efb37d
+  SOURCE_SHA: 687dc9f894ccf9e2389e8136cb17db7b04810ee7
 jobs:
   demo:
     name: Linux original channel small Office create validation
@@ -95,6 +95,15 @@ jobs:
           grep -E 'small_create_refuses_existing_name_unknown_url_and_cancelled_parent .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'small_create_context_refuses_page_only_unknown_and_replaced_session .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'small_create_context_refuses_cancelled_moved_and_dropped_engine .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Validate actual demo document creation and existing access UI
+        run: |
+          set -o pipefail
+          cargo test --locked --lib -p app-conversation library_office_demo_requires 2>&1 | tee "$RUNNER_TEMP/office-ui.log"
+          grep -E 'library_office_demo_requires_current_explicit_create_and_never_replaces .*ok' "$RUNNER_TEMP/office-ui.log"
+          cargo test --locked --lib -p app-conversation access_overview
+          cargo test --locked --lib -p app-base blank_office_packages_have_only_internal_macro_free_parts
+          cargo test --locked --lib -p app-base locale_files_share_placeholders_and_complete_languages_stay_complete
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
