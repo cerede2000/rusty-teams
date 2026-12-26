@@ -5,6 +5,8 @@ pub mod avatar_image;
 pub mod crash_log;
 pub mod diagnostics;
 pub mod downloads;
+pub mod folder_upload_ledger;
+pub mod folder_upload_plan;
 pub mod format;
 pub mod frame_log;
 pub mod fuzzy;
