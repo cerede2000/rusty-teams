@@ -43,9 +43,59 @@ pub struct LibraryManifestItem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryFolderManifest {
-    pub drive_id: String,
-    pub entries: Vec<LibraryManifestItem>,
-    pub total_file_bytes: u64,
+    drive_id: String,
+    entries: Vec<LibraryManifestItem>,
+    total_file_bytes: u64,
+    session_key: (u64, u64),
+    parent_id: String,
+}
+
+impl LibraryFolderManifest {
+    pub fn drive_id(&self) -> &str {
+        &self.drive_id
+    }
+
+    pub fn entries(&self) -> &[LibraryManifestItem] {
+        &self.entries
+    }
+
+    pub fn total_file_bytes(&self) -> u64 {
+        self.total_file_bytes
+    }
+
+    // Only the immutable manifest from prepare_folder_download can supply the
+    // requested identity. Walk to its selected root, not an arbitrary path.
+    fn chain(&self, id: &str) -> Result<Vec<&LibraryManifestItem>> {
+        let root = self
+            .entries
+            .first()
+            .ok_or(LibraryManifestError::InvalidEntry)?;
+        let mut current = id;
+        let mut chain = Vec::new();
+        loop {
+            let item = self
+                .entries
+                .iter()
+                .find(|item| item.id == current)
+                .ok_or(LibraryManifestError::InvalidEntry)?;
+            if chain.len() >= MAX_DEPTH || chain.contains(&item) {
+                return Err(LibraryManifestError::InvalidEntry);
+            }
+            if !chain.is_empty() && item.kind != LibraryManifestKind::Folder {
+                return Err(LibraryManifestError::InvalidEntry);
+            }
+            chain.push(item);
+            if item.id == root.id {
+                if item.parent_id != self.parent_id || item.kind != LibraryManifestKind::Folder {
+                    return Err(LibraryManifestError::InvalidEntry);
+                }
+                break;
+            }
+            current = &item.parent_id;
+        }
+        chain.reverse();
+        Ok(chain)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -260,12 +310,14 @@ struct Builder {
 }
 
 impl Builder {
-    fn new(drive: &str, parent: &str) -> Self {
+    fn new(drive: &str, parent: &str, session_key: (u64, u64)) -> Self {
         Self {
             manifest: LibraryFolderManifest {
                 drive_id: drive.into(),
                 entries: Vec::new(),
                 total_file_bytes: 0,
+                session_key,
+                parent_id: parent.into(),
             },
             ids: HashSet::from([parent.into()]),
             siblings: HashSet::new(),
@@ -363,7 +415,7 @@ impl Graph {
         {
             return Err(LibraryManifestError::Changed);
         }
-        let mut builder = Builder::new(&parent.drive_id, &parent.item_id);
+        let mut builder = Builder::new(&parent.drive_id, &parent.item_id, key);
         builder.insert(item)?;
         let mut total_pages = 0;
         while let Some((folder, path)) = builder.pending.pop_front() {
@@ -426,6 +478,68 @@ impl Graph {
             return Err(LibraryManifestError::Limit);
         }
         Ok(Some(builder.manifest))
+    }
+
+    /// Check the exact selected root, every recorded ancestor and the
+    /// requested file or folder in order. This is a bounded observation,
+    /// not an atomic snapshot, authorization for a later request or proof
+    /// that bytes subsequently fetched belong to the observed revision.
+    /// No URLs or file contents are exposed; no transport is activated.
+    pub async fn revalidate_folder_download_entry(
+        &self,
+        manifest: &LibraryFolderManifest,
+        entry_id: &str,
+        cancelled: &AtomicBool,
+    ) -> Result<bool> {
+        let session = self.session();
+        let stopped = || {
+            cancelled.load(Ordering::Acquire)
+                || session.is_revoked()
+                || session.cache_key() != manifest.session_key
+        };
+        if stopped() {
+            return Ok(false);
+        }
+        let chain = manifest.chain(entry_id)?;
+        let deadline = Instant::now() + DEADLINE;
+        let scope = Scope::graph(FILES_SCOPE);
+        let mut components = Vec::new();
+        for expected in chain {
+            if stopped() {
+                return Ok(false);
+            }
+            let url = format!(
+                "{}?$select={SELECT}",
+                urls::drive_item(&manifest.drive_id, &expected.id)
+            );
+            let response = timeout_at(deadline, session.request(Method::Get, &url, &scope, None))
+                .await
+                .map_err(|_| LibraryManifestError::Limit)?
+                .map_err(|_| LibraryManifestError::Unavailable)?;
+            if stopped() {
+                return Ok(false);
+            }
+            if response.status != 200 {
+                return Err(LibraryManifestError::Unavailable);
+            }
+            let actual = parse_item(
+                &response.body,
+                &manifest.drive_id,
+                &expected.parent_id,
+                &components,
+            )?;
+            if &actual != expected {
+                return Err(LibraryManifestError::Changed);
+            }
+            components = actual.components;
+        }
+        if stopped() {
+            return Ok(false);
+        }
+        if Instant::now() >= deadline {
+            return Err(LibraryManifestError::Limit);
+        }
+        Ok(true)
     }
 }
 
@@ -516,7 +630,7 @@ mod tests {
 
     #[test]
     fn folder_manifest_bounds_tree_and_rejects_cycles_duplicate_names() {
-        let mut builder = Builder::new("b!drive", "parent");
+        let mut builder = Builder::new("b!drive", "parent", (0, 0));
         let root = parse_item(
             &item("selected", "parent", "Archive", true),
             "b!drive",
@@ -579,7 +693,7 @@ mod tests {
             Err(LibraryManifestError::Limit)
         );
 
-        let mut builder = Builder::new("b!drive", "parent");
+        let mut builder = Builder::new("b!drive", "parent", (0, 0));
         for i in 0..MAX_NODES {
             let id = format!("node{i}");
             let entry =
@@ -650,6 +764,15 @@ mod tests {
         stop_after: Option<usize>,
         revoke_after: Option<usize>,
     ) -> Result<Option<LibraryFolderManifest>> {
+        serve_manifest_and_check(responses, stop_after, revoke_after, None).await
+    }
+
+    async fn serve_manifest_and_check(
+        responses: Vec<(String, Value)>,
+        stop_after: Option<usize>,
+        revoke_after: Option<usize>,
+        revalidate: Option<&str>,
+    ) -> Result<Option<LibraryFolderManifest>> {
         let (parent, listed, _) = fixture();
         let cancelled = AtomicBool::new(false);
         let mut tab = session::TabChannel::new(false);
@@ -691,7 +814,20 @@ mod tests {
         };
         let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
-                graph.prepare_folder_download(&parent, &listed, &cancelled),
+                async {
+                    let result = graph
+                        .prepare_folder_download(&parent, &listed, &cancelled)
+                        .await?;
+                    if let (Some(manifest), Some(id)) = (&result, revalidate) {
+                        if !graph
+                            .revalidate_folder_download_entry(manifest, id, &cancelled)
+                            .await?
+                        {
+                            return Ok(None);
+                        }
+                    }
+                    Ok(result)
+                },
                 serve
             )
         })
@@ -737,6 +873,112 @@ mod tests {
             == ["Archive", "Sous-dossier", "Résumé.docx"]
             && entry.kind == LibraryManifestKind::File { size: 42 }));
         assert!(!format!("{manifest:?}").contains("signed-secret"));
+    }
+
+    fn entry_response(id: &str, parent: &str, name: &str, folder: bool) -> (String, Value) {
+        (
+            format!("{}?$select={SELECT}", urls::drive_item("b!drive", id)),
+            item(id, parent, name, folder),
+        )
+    }
+
+    fn nested_listing() -> Vec<(String, Value)> {
+        vec![
+            root_response(),
+            (
+                children("selected"),
+                json!({"value":[item("nested","selected","Nested",true)]}),
+            ),
+            (
+                children("nested"),
+                json!({"value":[item("file","nested","Report.docx",false)]}),
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn folder_manifest_revalidates_exact_ancestor_chain() {
+        let mut responses = nested_listing();
+        responses.extend([
+            root_response(),
+            entry_response("nested", "selected", "Nested", true),
+            entry_response("file", "nested", "Report.docx", false),
+        ]);
+        assert!(
+            serve_manifest_and_check(responses, None, None, Some("file"))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // A selected empty or non-empty folder can be rechecked as well.
+        let mut responses = nested_listing();
+        responses.extend([
+            root_response(),
+            entry_response("nested", "selected", "Nested", true),
+        ]);
+        assert!(
+            serve_manifest_and_check(responses, None, None, Some("nested"))
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            serve_manifest_and_check(nested_listing(), None, None, Some("unlisted")).await,
+            Err(LibraryManifestError::InvalidEntry)
+        );
+    }
+
+    #[tokio::test]
+    async fn folder_manifest_revalidation_rejects_changes_and_stale_context() {
+        for (field, value) in [
+            ("eTag", json!("changed")),
+            ("name", json!("Renamed")),
+            ("id", json!("other")),
+        ] {
+            let mut responses = nested_listing();
+            responses.push(root_response());
+            let mut changed = entry_response("nested", "selected", "Nested", true);
+            changed.1[field] = value;
+            responses.push(changed);
+            assert_eq!(
+                serve_manifest_and_check(responses, None, None, Some("file")).await,
+                Err(LibraryManifestError::Changed)
+            );
+        }
+        for field in ["folder", "remoteItem", "parentReference"] {
+            let mut responses = nested_listing();
+            responses.push(root_response());
+            let mut changed = entry_response("nested", "selected", "Nested", true);
+            changed.1[field] = json!({"id":"foreign","driveId":"other"});
+            if field == "folder" {
+                changed.1[field] = Value::Null;
+            }
+            responses.push(changed);
+            assert_eq!(
+                serve_manifest_and_check(responses, None, None, Some("file")).await,
+                Err(LibraryManifestError::InvalidEntry)
+            );
+        }
+        let mut responses = nested_listing();
+        responses.extend([
+            root_response(),
+            entry_response("nested", "selected", "Nested", true),
+        ]);
+        let mut changed = entry_response("file", "nested", "Report.docx", false);
+        changed.1["eTag"] = json!("v2");
+        responses.push(changed);
+        assert_eq!(
+            serve_manifest_and_check(responses, None, None, Some("file")).await,
+            Err(LibraryManifestError::Changed)
+        );
+        for (cancel, revoke) in [(Some(3), None), (None, Some(3))] {
+            let mut responses = nested_listing();
+            responses.push(root_response());
+            assert_eq!(
+                serve_manifest_and_check(responses, cancel, revoke, Some("file")).await,
+                Ok(None)
+            );
+        }
     }
 
     #[tokio::test]
