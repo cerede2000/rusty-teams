@@ -51,6 +51,29 @@ pub(super) fn image_id(token: &InlineToken) -> Option<u64> {
     token.id().strip_prefix(IMAGE_TOKEN_PREFIX)?.parse().ok()
 }
 
+impl AttachmentOwnerProof {
+    fn matches(&self, file: &UploadedFile) -> bool {
+        self.drive_id == file.drive_id && self.item_id == file.item_id
+            && self.e_tag == file.etag && self.home_drive == file.home_drive
+    }
+
+    fn resolve(&self, state: &AppState) -> Option<Arc<crate::backend::Engine>> {
+        let store = self.store.upgrade()?;
+        if let Some(engine) = self.engine.as_ref().and_then(Weak::upgrade)
+            && Arc::ptr_eq(engine.store(), &store)
+        {
+            return Some(engine);
+        }
+        // A reconnect may replace the engine while retaining this exact
+        // account Store. Never use an unrelated current account or Store.
+        if self.account.as_deref() == state.account.name() && Arc::ptr_eq(&store, &state.store) {
+            return state.engine.as_ref().filter(|engine| Arc::ptr_eq(engine.store(), &store)).cloned();
+        }
+        None
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct AttachmentPickerContext {
     identity: Arc<()>,
     conversation: Option<String>,
@@ -77,11 +100,68 @@ impl Composer {
     pub fn carry_images_into(&mut self, conversation_id: String) {
         self.carry_images_into = Some(conversation_id);
     }
-    pub(super) fn discard_uploaded(&self, files: Vec<UploadedFile>, cx: &App) {
-        discard_uploaded(self.app.read(cx).engine.clone(), files);
+    fn remember_attachment_owner(&mut self, file: &UploadedFile, owner: &UploadWorkflow) {
+        if self.attachment_owners.iter().any(|proof| proof.matches(file)) {
+            return;
+        }
+        self.attachment_owners.push(AttachmentOwnerProof {
+            drive_id: file.drive_id.clone(),
+            item_id: file.item_id.clone(),
+            e_tag: file.etag.clone(),
+            home_drive: file.home_drive,
+            account: owner.account.clone(),
+            store: owner.store.clone(),
+            engine: Some(Arc::downgrade(&owner.engine)),
+        });
+    }
+
+    /// The caller has just restored a draft read from this exact account's
+    /// local Store. Never infer ownership from an arbitrary Outgoing value.
+    pub(super) fn remember_stored_attachment_owners(&mut self, cx: &App) {
+        let state = self.app.read(cx);
+        if state.mode.demo {
+            return;
+        }
+        let owner = state.engine.as_ref()
+            .filter(|engine| Arc::ptr_eq(engine.store(), &state.store))
+            .map(Arc::downgrade);
+        for item in self.tray.items() {
+            if let Some(file) = self.tray.uploaded_file(item.id) {
+                if !self.attachment_owners.iter().any(|proof| proof.matches(&file)) {
+                    self.attachment_owners.push(AttachmentOwnerProof {
+                        drive_id: file.drive_id, item_id: file.item_id,
+                        e_tag: file.etag, home_drive: file.home_drive,
+                        account: state.account.name().map(str::to_owned),
+                        store: Arc::downgrade(&state.store),
+                        engine: owner.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    pub(super) fn prune_attachment_owners(&mut self) {
+        let present: Vec<_> = self.tray.items().iter()
+            .filter_map(|item| self.tray.uploaded_file(item.id)).collect();
+        self.attachment_owners.retain(|proof| present.iter().any(|file| proof.matches(file)));
+    }
+
+    pub(super) fn discard_uploaded(&mut self, files: Vec<UploadedFile>, cx: &App) {
+        for file in files {
+            let proof = self.attachment_owners.iter().position(|proof| proof.matches(&file))
+                .map(|index| self.attachment_owners.swap_remove(index));
+            let engine = proof.and_then(|proof| proof.resolve(self.app.read(cx)));
+            if let Some(engine) = engine {
+                discard_uploaded(Some(engine), vec![file]);
+            } else {
+                // A stale or foreign draft must not become a deletion in
+                // the currently displayed account. Do not log identifiers.
+                app_base::diagnostics::record("attachments: cleanup skipped because original owner is unavailable".to_owned());
+            }
+        }
     }
     pub(super) fn discard_uploaded_with_owners(
-        &self,
+        &mut self,
         files: Vec<UploadedFile>,
         mut owners: Vec<(UploadedFile, Arc<UploadWorkflow>)>,
         cx: &App,
@@ -89,12 +169,13 @@ impl Composer {
         for file in files {
             if let Some(index) = owners.iter().position(|(uploaded, _)| uploaded == &file) {
                 let (_, owner) = owners.swap_remove(index);
+                self.attachment_owners.retain(|proof| !proof.matches(&file));
                 discard_uploaded_with_workflow(
                     Some(owner.engine.clone()), vec![file], Some(owner.ordinary.clone()),
                 );
             } else {
-                // A completed attachment from the current draft has no
-                // active upload owner; use normal durable discard handling.
+                // A completed attachment must use verified old provenance,
+                // not whichever engine the user is currently viewing.
                 self.discard_uploaded(vec![file], cx);
             }
         }
@@ -328,6 +409,9 @@ impl Composer {
         if self.editing.is_some() || paths.is_empty() {
             return;
         }
+        let Some(original) = self.attachment_picker_context(cx) else {
+            return;
+        };
         let ordinary = match self.attachment_workflow(cx) {
             Ok(leases) => Arc::new(leases),
             Err(error) => {
@@ -339,6 +423,7 @@ impl Composer {
         let ids = self.add_pending(&names_of(&paths), cx);
         for (id, path) in ids.into_iter().zip(paths) {
             let ordinary = ordinary.clone();
+            let original = original.clone();
             cx.spawn_in(window, async move |this, cx| {
                 let _ordinary_workflow = ordinary;
                 let loaded = cx
@@ -346,7 +431,13 @@ impl Composer {
                     .spawn(async move { read_attachment(&path) })
                     .await;
                 this.update_in(cx, |this, window, cx| {
-                    this.finish_reading(id, loaded, window, cx)
+                    if this.attachment_picker_context_current(&original, cx) {
+                        this.finish_reading(id, loaded, window, cx);
+                    } else if this.tray.is_reading(id) {
+                        this.pending_anchors.remove(&id);
+                        this.tray.fail_reading(id, tr("shared_tab.item_changed"));
+                        cx.notify();
+                    }
                 })
                 .ok();
             })
@@ -698,6 +789,15 @@ impl Composer {
             self.tray.finish_upload(job.id, refused_file_job(&job));
             return;
         };
+        let state = self.app.read(cx);
+        if !Arc::ptr_eq(engine.store(), &state.store) {
+            self.tray.finish_upload(job.id, refused_file_job(&job));
+            self.tray.set_notice(tr("shared_tab.item_changed"));
+            cx.notify();
+            return;
+        }
+        let account = state.account.name().map(str::to_owned);
+        let store = Arc::downgrade(&state.store);
         let ordinary = match engine.begin_ordinary_file_workflow() {
             Ok(leases) => Arc::new(leases),
             Err(error) => {
@@ -707,7 +807,7 @@ impl Composer {
                 return;
             }
         };
-        let workflow = Arc::new(UploadWorkflow { engine: engine.clone(), ordinary });
+        let workflow = Arc::new(UploadWorkflow { engine: engine.clone(), ordinary, account, store });
         let worker_workflow = workflow.clone();
         let id = job.id;
         let (event_sender, mut event_receiver) =
@@ -771,6 +871,11 @@ impl Composer {
         self.uploads.insert(id, UploadHandle::Network { abort: handle, workflow: workflow.clone() });
         cx.spawn(async move |this, cx| {
             while let Some(event) = event_receiver.recv().await {
+                let known_remote = match &event {
+                    UploadEvent::Uploaded(_) | UploadEvent::Finished(UploadResult::ShareFailed(_)) => true,
+                    UploadEvent::Finished(UploadResult::Done(done) | UploadResult::NotShared(done)) => done.uploaded.is_some(),
+                    _ => false,
+                };
                 let updated = this.update(cx, |this, cx| {
                     let orphan = match event {
                         UploadEvent::Progress(percent) => {
@@ -780,6 +885,9 @@ impl Composer {
                         UploadEvent::Uploaded(uploaded) => this.tray.mark_uploaded(id, uploaded),
                         UploadEvent::Finished(result) => this.finish_upload(id, result),
                     };
+                    if let Some(file) = this.tray.uploaded_file(id) {
+                        this.remember_attachment_owner(&file, &workflow);
+                    }
                     cx.notify();
                     orphan
                 });
@@ -788,7 +896,15 @@ impl Composer {
                         Some(workflow.engine.clone()), vec![orphan], Some(workflow.ordinary.clone()),
                     ),
                     Ok(None) => {}
-                    Err(_) => break,
+                    Err(_) => {
+                        if known_remote {
+                            // The composer may have persisted the draft. Do
+                            // not auto-delete a known upload without proof
+                            // it was discarded; retain a bounded diagnostic.
+                            app_base::diagnostics::record("attachments: upload event lost after composer disposal; no automatic deletion".to_owned());
+                        }
+                        break;
+                    }
                 }
             }
         })
