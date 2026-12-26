@@ -1624,7 +1624,7 @@ mod tests {
         let page = Session::with_transport(tab.clone(), SessionConfig::default()).await.unwrap();
         let restricted = Session::with_transport(tab.clone(), SessionConfig {
             native_http: true,
-            apps: &[App::Teams],
+            apps: &App::PERSONAL,
             ..Default::default()
         }).await.unwrap();
         let native = native_session(tab.clone()).await;
