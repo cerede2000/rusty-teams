@@ -15,6 +15,7 @@ use unicode_normalization::UnicodeNormalization;
 
 const MAX_ANCESTORS: usize = 16;
 const MAX_USED_IDS: usize = 500;
+const MAX_ORIGINAL_CRUMBS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum StrictFolderCreateError {
@@ -156,6 +157,9 @@ fn origin(web: &str) -> Result<String> {
     if raw_path != url.path() {
         return Err(StrictFolderCreateError::Changed);
     }
+    if raw_path.starts_with("//") || raw_path.ends_with("//") {
+        return Err(StrictFolderCreateError::Changed);
+    }
     let path = raw_path.trim_start_matches('/').trim_end_matches('/');
     if !path.is_empty() {
         for (index, segment) in path.split('/').enumerate() {
@@ -163,9 +167,6 @@ fn origin(web: &str) -> Result<String> {
             if index == 0 && segment.eq_ignore_ascii_case("personal") {
                 return Err(StrictFolderCreateError::Changed);
             }
-        }
-        if raw_path.starts_with("//") {
-            return Err(StrictFolderCreateError::Changed);
         }
     }
     Ok(host.into())
@@ -177,9 +178,173 @@ fn valid_origin_host(host: &str) -> bool {
         && origin(&format!("https://{host}/")).is_ok_and(|actual| actual == host)
 }
 
+// The ordinary channel library view can contain linked libraries. A
+// destination selection must describe the full visible chain, beginning
+// at the expected channel filesFolder. It cannot authorize itself merely
+// by supplying the last drive/item pair.
+#[derive(Clone)]
+struct OriginalCrumb {
+    drive: String,
+    item: String,
+    name: String,
+}
+#[derive(Clone)]
+struct OriginalFolderRequest {
+    team: String,
+    channel: String,
+    crumbs: Vec<OriginalCrumb>,
+}
+impl OriginalFolderRequest {
+    fn new(team: &str, channel: &str, crumbs: Vec<OriginalCrumb>) -> Result<Self> {
+        if !team_id(team)
+            || !channel_id(channel)
+            || crumbs.is_empty()
+            || crumbs.len() > MAX_ORIGINAL_CRUMBS
+        {
+            return Err(StrictFolderCreateError::InvalidInput);
+        }
+        let drive = &crumbs[0].drive;
+        let mut ids = HashSet::new();
+        if crumbs.iter().any(|crumb| {
+            !path_id(&crumb.drive)
+                || crumb.drive != *drive
+                || !path_id(&crumb.item)
+                || !ids.insert(crumb.item.as_str())
+                || !safe_name(&crumb.name)
+        }) {
+            return Err(StrictFolderCreateError::InvalidInput);
+        }
+        Ok(Self {
+            team: team.into(),
+            channel: channel.into(),
+            crumbs,
+        })
+    }
+    fn channel_path(&self) -> String {
+        format!(
+            "/v1.0/teams/{}/channels/{}/filesFolder",
+            encode(&self.team),
+            encode(&self.channel)
+        )
+    }
+    fn item_paths(&self) -> impl Iterator<Item = String> + '_ {
+        self.crumbs.iter().map(|crumb| {
+            format!(
+                "/v1.0/drives/{}/items/{}",
+                encode(&crumb.drive),
+                encode(&crumb.item)
+            )
+        })
+    }
+}
+fn team_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+fn channel_id(id: &str) -> bool {
+    id.len() <= 512
+        && id
+            .strip_prefix("19:")
+            .and_then(|s| {
+                s.strip_suffix("@thread.tacv2")
+                    .or_else(|| s.strip_suffix("@thread.skype"))
+            })
+            .is_some_and(|s| {
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+}
+
+// Immutable identity of the complete original channel chain. The raw
+// filesFolder result and fixed independent Graph reads are inputs produced
+// only by the eventual strict native transport, never by UI/demo callers.
+#[derive(Clone)]
+struct VerifiedOriginalFolder {
+    request: OriginalFolderRequest,
+    root_parent: String,
+    origin_host: String,
+}
+impl VerifiedOriginalFolder {
+    fn from_reads(
+        request: &OriginalFolderRequest,
+        channel_root: &Value,
+        items: &[Value],
+    ) -> Result<Self> {
+        let root = &request.crumbs[0];
+        let root_parent = channel_root
+            .pointer("/parentReference/id")
+            .and_then(Value::as_str)
+            .filter(|id| path_id(id) && !request.crumbs.iter().any(|crumb| crumb.item == *id))
+            .ok_or(StrictFolderCreateError::Changed)?;
+        let origin_host = origin(text(channel_root, "webUrl")?)?;
+        let verified = Self {
+            request: request.clone(),
+            root_parent: root_parent.into(),
+            origin_host,
+        };
+        // Check the channel route and the independent item route. A path
+        // returned by filesFolder that aliases some other object is refused.
+        verified.reobserve(channel_root, items)?;
+        let raw = items.first().ok_or(StrictFolderCreateError::Changed)?;
+        if text(raw, "eTag")? != text(channel_root, "eTag")? || text(raw, "id")? != root.item {
+            return Err(StrictFolderCreateError::Changed);
+        }
+        Ok(verified)
+    }
+    fn reobserve(&self, channel_root: &Value, items: &[Value]) -> Result<()> {
+        let crumbs = &self.request.crumbs;
+        if items.len() != crumbs.len() {
+            return Err(StrictFolderCreateError::Changed);
+        }
+        let first = &crumbs[0];
+        exact_folder(
+            channel_root,
+            &first.drive,
+            &first.item,
+            &self.root_parent,
+            &first.name,
+            &self.origin_host,
+        )?;
+        let mut parent = self.root_parent.as_str();
+        for (crumb, raw) in crumbs.iter().zip(items) {
+            exact_folder(
+                raw,
+                &crumb.drive,
+                &crumb.item,
+                parent,
+                &crumb.name,
+                &self.origin_host,
+            )?;
+            parent = &crumb.item;
+        }
+        Ok(())
+    }
+    fn destination(&self) -> (&OriginalCrumb, &str) {
+        let crumbs = &self.request.crumbs;
+        let last = crumbs.last().expect("nonempty verified crumbs");
+        let parent = if crumbs.len() == 1 {
+            self.root_parent.as_str()
+        } else {
+            crumbs[crumbs.len() - 2].item.as_str()
+        };
+        (last, parent)
+    }
+    fn contains_id(&self, id: &str) -> bool {
+        self.root_parent == id || self.request.crumbs.iter().any(|crumb| crumb.item == id)
+    }
+}
+
 #[derive(Clone)]
 pub struct FolderCreateAnchor {
     operation: Arc<()>,
+    original: VerifiedOriginalFolder,
     key: (u64, u64),
     drive: String,
     item: String,
@@ -189,35 +354,31 @@ pub struct FolderCreateAnchor {
     origin_host: String,
 }
 impl FolderCreateAnchor {
-    /// Private until native preflight proves the original channel filesFolder
-    /// and every original ordinary crumb; no linked-library aliases. This
-    /// pure constructor alone is not proof of the caller or ancestry.
-    fn new(
+    /// This projector is private to the native implementation. It does
+    /// not substitute for the actual strict Graph request/response proof.
+    fn from_reads(
         key: (u64, u64),
-        drive: &str,
-        item: &str,
-        parent: &str,
-        name: &str,
-        e_tag: &str,
-        origin_host: &str,
+        request: &OriginalFolderRequest,
+        channel_root: &Value,
+        items: &[Value],
     ) -> Result<Self> {
-        if ![drive, item, parent].into_iter().all(path_id)
-            || item == parent
-            || !safe_name(name)
-            || !valid_tag(e_tag)
-            || !valid_origin_host(origin_host)
-        {
-            return Err(StrictFolderCreateError::InvalidInput);
-        }
+        let original = VerifiedOriginalFolder::from_reads(request, channel_root, items)?;
+        let (destination, parent) = original.destination();
+        let initial_e_tag = text(
+            items.last().ok_or(StrictFolderCreateError::Changed)?,
+            "eTag",
+        )?
+        .to_owned();
         Ok(Self {
             operation: Arc::new(()),
             key,
-            drive: drive.into(),
-            item: item.into(),
+            drive: destination.drive.clone(),
+            item: destination.item.clone(),
             parent: parent.into(),
-            name: name.into(),
-            initial_e_tag: e_tag.into(),
-            origin_host: origin_host.into(),
+            name: destination.name.clone(),
+            initial_e_tag,
+            origin_host: original.origin_host.clone(),
+            original,
         })
     }
 }
@@ -265,6 +426,7 @@ pub struct StrictFolderCreateTarget {
     anchor: FolderCreateAnchor,
     ancestors: Vec<StrictCreatedFolder>,
     used: HashSet<String>,
+    first_create: bool,
     name: String,
 }
 impl fmt::Debug for StrictFolderCreateTarget {
@@ -289,11 +451,7 @@ impl StrictFolderCreateTarget {
         }
         let mut used = HashSet::new();
         for id in used_ids {
-            if !path_id(id)
-                || id == &anchor.item
-                || id == &anchor.parent
-                || !used.insert(id.clone())
-            {
+            if !path_id(id) || anchor.original.contains_id(id) || !used.insert(id.clone()) {
                 return Err(StrictFolderCreateError::InvalidInput);
             }
         }
@@ -314,12 +472,21 @@ impl StrictFolderCreateTarget {
             }
             previous = &folder.item;
         }
-        used.insert(anchor.item.clone());
-        used.insert(anchor.parent.clone());
+        let first_create = used.is_empty();
+        used.insert(anchor.original.root_parent.clone());
+        used.extend(
+            anchor
+                .original
+                .request
+                .crumbs
+                .iter()
+                .map(|crumb| crumb.item.clone()),
+        );
         Ok(Self {
             anchor: anchor.clone(),
             ancestors: ancestors.to_vec(),
             used,
+            first_create,
             name: name.into(),
         })
     }
@@ -418,7 +585,7 @@ fn verify_ancestry(
     )?;
     // Our own child creates can change directory eTags; initial anchor
     // revision is mandatory only for the first create before dispatch.
-    if before_dispatch && target.used.len() == 2 && text(root, "eTag")? != anchor.initial_e_tag {
+    if before_dispatch && target.first_create && text(root, "eTag")? != anchor.initial_e_tag {
         return Err(StrictFolderCreateError::Changed);
     }
     if ancestors.len() != target.ancestors.len() {
@@ -435,6 +602,29 @@ fn verify_ancestry(
         )?;
     }
     Ok(())
+}
+
+// Both pre- and post-dispatch operations must supply the fixed channel
+// route and each independent raw item observation, in original order.
+fn verify_full_ancestry(
+    target: &StrictFolderCreateTarget,
+    channel_root: &Value,
+    original_items: &[Value],
+    created_ancestors: &[Value],
+    before_dispatch: bool,
+) -> Result<()> {
+    target
+        .anchor
+        .original
+        .reobserve(channel_root, original_items)?;
+    verify_ancestry(
+        target,
+        original_items
+            .last()
+            .ok_or(StrictFolderCreateError::Changed)?,
+        created_ancestors,
+        before_dispatch,
+    )
 }
 
 fn admit_absent_name(status: u16) -> Result<()> {
@@ -550,17 +740,21 @@ fn verify_creation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    const TEAM: &str = "12345678-1234-1234-1234-123456789abc";
+    const CHANNEL: &str = "19:example_id@thread.tacv2";
+    fn crumb(item: &str, name: &str) -> OriginalCrumb {
+        OriginalCrumb {
+            drive: "b!drive".into(),
+            item: item.into(),
+            name: name.into(),
+        }
+    }
     fn anchor() -> FolderCreateAnchor {
-        FolderCreateAnchor::new(
-            (1, 2),
-            "b!drive",
-            "original",
-            "channel-parent",
-            "Documents",
-            "v1",
-            "contoso.sharepoint.com",
-        )
-        .unwrap()
+        let request =
+            OriginalFolderRequest::new(TEAM, CHANNEL, vec![crumb("original", "Documents")])
+                .unwrap();
+        let root = folder("original", "channel-parent", "Documents", "v1");
+        FolderCreateAnchor::from_reads((1, 2), &request, &root, &[root.clone()]).unwrap()
     }
     fn folder(id: &str, parent: &str, name: &str, tag: &str) -> Value {
         json!({"id":id,"name":name,"eTag":tag,"folder":{"childCount":0},"parentReference":{"driveId":"b!drive","id":parent},
@@ -624,30 +818,14 @@ mod tests {
         ] {
             assert!(StrictFolderCreateTarget::new(&anchor(), &[], &[], name).is_err());
         }
-        assert!(
-            FolderCreateAnchor::new(
-                (1, 2),
-                "b!drive",
-                "root",
-                "root",
-                "Documents",
-                "v",
-                "contoso.sharepoint.com"
-            )
-            .is_err()
-        );
-        assert!(
-            FolderCreateAnchor::new(
-                (1, 2),
-                "b!drive",
-                "original",
-                "parent",
-                "Documents",
-                "v",
-                "contoso-my.sharepoint.com"
-            )
-            .is_err()
-        );
+        let request =
+            OriginalFolderRequest::new(TEAM, CHANNEL, vec![crumb("original", "Documents")])
+                .unwrap();
+        let mut root = folder("original", "original", "Documents", "v1");
+        assert!(FolderCreateAnchor::from_reads((1, 2), &request, &root, &[root.clone()]).is_err());
+        root = folder("original", "parent", "Documents", "v1");
+        root["webUrl"] = json!("https://contoso-my.sharepoint.com/sites/demo/Documents");
+        assert!(FolderCreateAnchor::from_reads((1, 2), &request, &root, &[root.clone()]).is_err());
     }
 
     #[test]
@@ -722,6 +900,79 @@ mod tests {
         assert_eq!(
             verify_ancestry(&child, &changed, &[foreign], true),
             Err(StrictFolderCreateError::Changed)
+        );
+    }
+
+    #[test]
+    fn strict_folder_create_proves_channel_and_entire_original_crumb_chain() {
+        let request = OriginalFolderRequest::new(
+            TEAM,
+            CHANNEL,
+            vec![crumb("original", "Documents"), crumb("deep", "Subfolder")],
+        )
+        .unwrap();
+        assert_eq!(
+            request.channel_path(),
+            "/v1.0/teams/12345678-1234-1234-1234-123456789abc/channels/19%3Aexample_id%40thread.tacv2/filesFolder"
+        );
+        assert_eq!(
+            request.item_paths().collect::<Vec<_>>(),
+            [
+                "/v1.0/drives/b%21drive/items/original",
+                "/v1.0/drives/b%21drive/items/deep"
+            ]
+        );
+        let root = folder("original", "channel-parent", "Documents", "v1");
+        let deep = folder("deep", "original", "Subfolder", "v2");
+        let items = [root.clone(), deep.clone()];
+        let anchor = FolderCreateAnchor::from_reads((1, 2), &request, &root, &items).unwrap();
+        let target = StrictFolderCreateTarget::new(&anchor, &[], &[], "Upload").unwrap();
+        assert_eq!(target.current_parent(), "deep");
+        assert_eq!(
+            verify_full_ancestry(&target, &root, &items, &[], true),
+            Ok(())
+        );
+        assert!(
+            StrictFolderCreateTarget::new(&anchor, &[], &["original".into()], "Upload").is_err()
+        );
+        let mut changed = deep.clone();
+        changed["parentReference"]["id"] = json!("other");
+        assert_eq!(
+            verify_full_ancestry(&target, &root, &[root.clone(), changed], &[], true),
+            Err(StrictFolderCreateError::Changed)
+        );
+        let mut alias = root.clone();
+        alias["remoteItem"] = json!({"id":"original"});
+        assert!(FolderCreateAnchor::from_reads((1, 2), &request, &alias, &items).is_err());
+        let mut moved = root.clone();
+        moved["parentReference"]["id"] = json!("other");
+        assert!(
+            verify_full_ancestry(&target, &moved, &[moved.clone(), deep.clone()], &[], false)
+                .is_err()
+        );
+        let mut cross = crumb("deep", "Subfolder");
+        cross.drive = "other".into();
+        assert!(
+            OriginalFolderRequest::new(TEAM, CHANNEL, vec![crumb("original", "Documents"), cross])
+                .is_err()
+        );
+        assert!(
+            OriginalFolderRequest::new(
+                TEAM,
+                "19:bad%2f@thread.tacv2",
+                vec![crumb("original", "Documents")]
+            )
+            .is_err()
+        );
+        let reused = folder("original", "deep", "Upload", "created");
+        assert_eq!(
+            verify_creation(&target, &reused, &reused).unwrap_err(),
+            StrictFolderCreateError::Unconfirmed
+        );
+        let mut renamed = root.clone();
+        renamed["name"] = json!("Renamed");
+        assert!(
+            verify_full_ancestry(&target, &renamed, &[renamed.clone(), deep], &[], false).is_err()
         );
     }
 
