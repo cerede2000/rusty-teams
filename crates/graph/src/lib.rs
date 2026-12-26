@@ -26,7 +26,8 @@ pub use files::{
 };
 pub use library::{
     DriveEntry, FolderDownloadError, FolderDownloadOperation, FolderPublicationGuard,
-    LibraryFolderManifest, LibraryManifestError, LibraryManifestItem, LibraryManifestKind,
+    LibraryCopyOutcome, LibraryCopyPreparation, LibraryCopyProgress, LibraryFolderManifest,
+    LibraryManifestError, LibraryManifestItem, LibraryManifestKind,
 };
 pub use mailbox::{
     AutomaticRepliesSetting, AutomaticRepliesStatus, ExternalAudience, MailboxDateTime,

@@ -56,6 +56,75 @@ pub fn trusted_https_url(raw: &str, rules: &[HostRule]) -> Option<Url> {
     (plain && rules.iter().any(|rule| rule.allows(host))).then_some(url)
 }
 
+/// Narrow tenant origin for SharePoint copy monitoring. This is not a
+/// general browser link recognizer or a credential-forwarding permission.
+pub fn sharepoint_copy_origin(raw: &str) -> Option<String> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return None;
+    }
+    let authority = raw
+        .strip_prefix("https://")?
+        .split(['/', '?', '#'])
+        .next()?;
+    // Inspect the raw authority: Url normalizes an explicit default port.
+    if authority.is_empty() || authority.contains(['@', ':', '%']) {
+        return None;
+    }
+    let url = trusted_https_url(raw, &[HostRule::Domain("sharepoint.com")])?;
+    let tenant = url.host_str()?.strip_suffix(".sharepoint.com")?;
+    if tenant.is_empty()
+        || !tenant
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    {
+        return None;
+    }
+    Some(url.origin().ascii_serialization())
+}
+
+/// Validate the short-lived monitor location from the actual response header.
+/// Only the documented root and named-site monitor paths are supported here.
+/// No query, fragment, relative URL, redirects or cross-tenant origin.
+pub fn sharepoint_copy_monitor_url(origin: &str, raw: &str) -> Option<String> {
+    if sharepoint_copy_origin(raw)? != origin || raw.contains(['?', '#', '%']) {
+        return None;
+    }
+    let path = raw.strip_prefix(origin)?;
+    let path = path.strip_prefix('/')?;
+    let parts: Vec<_> = path.split('/').collect();
+    let (version, id) = match parts.as_slice() {
+        ["_api", version, "monitor", id] => (*version, *id),
+        ["sites", site, "_api", version, "monitor", id]
+            if !site.is_empty()
+                && *site != "."
+                && *site != ".."
+                && site
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')) =>
+        {
+            (*version, *id)
+        }
+        _ => return None,
+    };
+    if !matches!(version, "v2.0" | "v2.1") || id.len() != 36 {
+        return None;
+    }
+    if !id.bytes().enumerate().all(|(i, b)| {
+        if matches!(i, 8 | 13 | 18 | 23) {
+            b == b'-'
+        } else {
+            b.is_ascii_hexdigit()
+        }
+    }) {
+        return None;
+    }
+    // Return only the validated literal URL; do not log it or expose it in UI.
+    Some(raw.to_owned())
+}
+
 pub fn is_trusted_https_url(raw: &str, rules: &[HostRule]) -> bool {
     trusted_https_url(raw, rules).is_some()
 }
@@ -239,6 +308,43 @@ pub(crate) fn same_library_download_url(web_url: &str, download_url: &str) -> Op
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn library_copy_monitor_url_refuses_origin_and_path_smuggling() {
+        let origin = "https://contoso.sharepoint.com";
+        let uuid = "4A3407B5-88FC-4504-8B21-0AABD3412717";
+        assert_eq!(
+            sharepoint_copy_origin("https://contoso.sharepoint.com/sites/Team/a.docx").as_deref(),
+            Some(origin)
+        );
+        for path in [
+            format!("/_api/v2.0/monitor/{uuid}"),
+            format!("/sites/Team/_api/v2.1/monitor/{uuid}"),
+        ] {
+            let raw = format!("{origin}{path}");
+            assert_eq!(
+                sharepoint_copy_monitor_url(origin, &raw).as_deref(),
+                Some(raw.as_str())
+            );
+        }
+        for raw in [
+            format!("https://other.sharepoint.com/_api/v2.0/monitor/{uuid}"),
+            format!("https://contoso.sharepoint.com.evil.invalid/_api/v2.0/monitor/{uuid}"),
+            format!("https://contoso.sharepoint.com@evil.invalid/_api/v2.0/monitor/{uuid}"),
+            format!("https://contoso.sharepoint.com:443/_api/v2.0/monitor/{uuid}"),
+            format!("http://contoso.sharepoint.com/_api/v2.0/monitor/{uuid}"),
+            format!("{origin}/sites/../_api/v2.0/monitor/{uuid}"),
+            format!("{origin}/%2e/_api/v2.0/monitor/{uuid}"),
+            format!("{origin}/_api/v2.0/monitor/{uuid}?secret=x"),
+            format!("{origin}/_api/v2.0/monitor/{uuid}#fragment"),
+            format!("{origin}/_api/v2.0/monitor/{uuid}/other"),
+            format!("{origin}/_api/v2.0/monitor/not-uuid"),
+            format!("{origin}\\evil.invalid/_api/v2.0/monitor/{uuid}"),
+            format!("/_api/v2.0/monitor/{uuid}"),
+        ] {
+            assert!(sharepoint_copy_monitor_url(origin, &raw).is_none());
+        }
+    }
+
     use super::*;
 
     const AMS: [HostRule; 1] = [HostRule::Domain("asm.skype.com")];

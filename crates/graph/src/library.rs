@@ -3,6 +3,8 @@ pub use folder_manifest::{
     FolderDownloadError, FolderDownloadOperation, FolderPublicationGuard, LibraryFolderManifest,
     LibraryManifestError, LibraryManifestItem, LibraryManifestKind,
 };
+mod copy;
+pub use copy::{LibraryCopyOutcome, LibraryCopyPreparation, LibraryCopyProgress};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

@@ -413,6 +413,82 @@ impl Session {
         result
     }
 
+    /// Submit at most one same-drive file copy using the existing Files.ReadWrite
+    /// token. The caller must pass the session key from its fresh item preflight
+    /// and an origin obtained from the verified source and destination. Native-only:
+    /// page-fetch mode or a missing token fails closed before dispatch.
+    ///
+    /// Cancellation is cooperative; from dispatch onward a lost answer is
+    /// unconfirmed, not a safe opportunity to retry.
+    pub async fn submit_library_copy_once(
+        &self,
+        expected_key: (u64, u64),
+        drive: &str,
+        source: &str,
+        destination: &str,
+        name: &str,
+        origin: &str,
+        stopped: &AtomicBool,
+    ) -> crate::CopySubmission {
+        use crate::strict_copy;
+        let current = || {
+            !stopped.load(Ordering::Acquire)
+                && !self.is_revoked()
+                && self.cache_key() == expected_key
+        };
+        if !current()
+            || source == destination
+            || ![drive, source, destination]
+                .into_iter()
+                .all(strict_copy::path_id)
+            || !strict_copy::valid_name(name)
+            || !strict_copy::valid_origin(origin)
+        {
+            return crate::CopySubmission::NotSubmitted;
+        }
+        let Some(native) = &self.native else {
+            return crate::CopySubmission::NotSubmitted;
+        };
+        if native.is_down(crate::scope::GRAPH) {
+            return crate::CopySubmission::NotSubmitted;
+        }
+        let Some(client) = strict_copy::client() else {
+            return crate::CopySubmission::NotSubmitted;
+        };
+        // Serialize strict copies with one another and page writes. Ordinary
+        // native writes do not acquire this queue; the caller must separately
+        // guard conflicting library operations. Recheck after each await.
+        let _write = self.writes.lock().await;
+        if !current() {
+            return crate::CopySubmission::NotSubmitted;
+        }
+        let scope = Scope::graph("Files.ReadWrite");
+        let Some((_, token)) = native.token(self, &scope, false).await else {
+            return crate::CopySubmission::NotSubmitted;
+        };
+        if !current() {
+            return crate::CopySubmission::NotSubmitted;
+        }
+        let result = strict_copy::submit(
+            client,
+            expected_key,
+            drive,
+            source,
+            destination,
+            name,
+            origin,
+            &token,
+        )
+        .await;
+        if current() {
+            result
+        } else {
+            // Dispatch could already have succeeded. Do not retain or expose
+            // a monitor from an ended session or a stopped operation.
+            crate::CopySubmission::Unconfirmed
+        }
+    }
+
     /// Key shared by clones of the same session/tenant, distinct across [`Session::with_transport`]
     /// and [`Session::in_tenant`], and bumped on [`Session::end_token_cooldowns`] / [`Session::close`].
     pub fn cache_key(&self) -> (u64, u64) {
@@ -1590,6 +1666,116 @@ mod tests {
             .unwrap();
         assert_eq!(answers[0].status, 0);
         assert_eq!(answers[1].status, 0);
+    }
+
+    #[tokio::test]
+    async fn strict_copy_submission_fails_closed_before_token_lookup() {
+        let tab = ScriptedTab::answering(vec![]);
+        let page_only = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let native = native_session(tab.clone()).await;
+        let stopped = AtomicBool::new(false);
+        let origin = "https://contoso.sharepoint.com";
+        let key = native.cache_key();
+        assert!(matches!(
+            page_only
+                .submit_library_copy_once(
+                    page_only.cache_key(),
+                    "b!drive",
+                    "source",
+                    "dest",
+                    "Report.docx",
+                    origin,
+                    &stopped
+                )
+                .await,
+            crate::CopySubmission::NotSubmitted
+        ));
+        assert!(matches!(
+            native
+                .submit_library_copy_once(
+                    key,
+                    "b!drive",
+                    "../source",
+                    "dest",
+                    "Report.docx",
+                    origin,
+                    &stopped
+                )
+                .await,
+            crate::CopySubmission::NotSubmitted
+        ));
+        assert!(matches!(
+            native
+                .submit_library_copy_once(
+                    key,
+                    "b!drive",
+                    "source",
+                    "dest",
+                    "Report.docx",
+                    "https://contoso.sharepoint.com:443",
+                    &stopped
+                )
+                .await,
+            crate::CopySubmission::NotSubmitted
+        ));
+        stopped.store(true, Ordering::Release);
+        assert!(matches!(
+            native
+                .submit_library_copy_once(
+                    key,
+                    "b!drive",
+                    "source",
+                    "dest",
+                    "Report.docx",
+                    origin,
+                    &stopped
+                )
+                .await,
+            crate::CopySubmission::NotSubmitted
+        ));
+        stopped.store(false, Ordering::Release);
+        native.end_token_cooldowns();
+        assert!(matches!(
+            native
+                .submit_library_copy_once(
+                    key,
+                    "b!drive",
+                    "source",
+                    "dest",
+                    "Report.docx",
+                    origin,
+                    &stopped
+                )
+                .await,
+            crate::CopySubmission::NotSubmitted
+        ));
+        assert!(tab.expressions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn strict_copy_cancelled_while_queued_never_looks_up_token() {
+        let tab = ScriptedTab::answering(vec![]);
+        let native = native_session(tab.clone()).await;
+        let held = native.writes.lock().await;
+        let stopped = AtomicBool::new(false);
+        let key = native.cache_key();
+        let task = native.submit_library_copy_once(
+            key,
+            "b!drive",
+            "source",
+            "dest",
+            "Report.docx",
+            "https://contoso.sharepoint.com",
+            &stopped,
+        );
+        tokio::pin!(task);
+        assert!(futures_util::poll!(&mut task).is_pending());
+        stopped.store(true, Ordering::Release);
+        drop(held);
+        assert!(matches!(task.await, crate::CopySubmission::NotSubmitted));
+        assert!(tab.expressions().is_empty());
     }
 
     #[tokio::test]
