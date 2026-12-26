@@ -424,7 +424,7 @@ impl Session {
         request: crate::strict_folder_create::OriginalFolderRequest,
         cancelled: &AtomicBool,
     ) -> std::result::Result<crate::FolderCreateAnchor, crate::StrictFolderCreateError> {
-        use crate::{strict_content, strict_folder_create as folder, StrictFolderCreateError};
+        use crate::{StrictFolderCreateError, strict_content, strict_folder_create as folder};
         let deadline = folder::preflight_deadline();
         if !strict_content::current(self, key, cancelled) {
             return Err(StrictFolderCreateError::Stopped);
@@ -432,14 +432,21 @@ impl Session {
         if self.config.apps != &App::ALL {
             return Err(StrictFolderCreateError::Unsupported);
         }
-        let native = self.native.as_ref().ok_or(StrictFolderCreateError::Unsupported)?;
+        let native = self
+            .native
+            .as_ref()
+            .ok_or(StrictFolderCreateError::Unsupported)?;
         if native.is_down(crate::scope::GRAPH) {
             return Err(StrictFolderCreateError::Unavailable);
         }
         let scope = Scope::graph("Files.ReadWrite");
         let (app, token) = folder::bounded(self, key, cancelled, deadline, async {
-            native.folder_preflight_token(self, &scope).await.ok_or(StrictFolderCreateError::Unavailable)
-        }).await?;
+            native
+                .folder_preflight_token(self, &scope)
+                .await
+                .ok_or(StrictFolderCreateError::Unavailable)
+        })
+        .await?;
         if app != App::Teams {
             return Err(StrictFolderCreateError::Unsupported);
         }
