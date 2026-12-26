@@ -1,17 +1,17 @@
-name: Strict create-only folder identity validation
+name: Strict original channel folder ancestry validation
 on:
   push:
-    branches: [ci/1127-strict-folder-create-plan]
+    branches: [ci/1127-strict-folder-original-chain]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-strict-folder-create-plan
+  group: library-strict-folder-original-chain
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 75efdcce4dc8c4526f059ba0616e338a1232b081
+  SOURCE_SHA: 77d0ea3e875cde65df58721e621e473b9dffd410
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -47,5 +47,6 @@ jobs:
           grep -E 'strict_folder_create_fixed_fail_request_and_absence_classification .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_create_requires_exact_ordinary_ancestry_and_fresh_initial_tag .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_create_verified_receipt_requires_distinct_exact_empty_folder .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'strict_folder_create_proves_channel_and_entire_original_crumb_chain .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
