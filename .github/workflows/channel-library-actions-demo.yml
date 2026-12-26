@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 854067b63cd2868a26d196a2c1fa3c085c2754fb
+  SOURCE_SHA: ea32b80f999452174e0df545edbc7851b701e08e
 jobs:
   demo:
     name: Linux strict deletion validation
@@ -49,8 +49,11 @@ jobs:
           grep -E 'strict_delete_lost_response_is_not_replayed .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
           grep -E 'strict_delete_refuses_invalid_or_stale_session_before_token_lookup .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
           grep -E 'strict_delete_cancelled_while_queued_never_looks_up_token .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
-          grep -E 'mixed_delete_requires_explicit_empty_ordinary_folder_and_exact_identity .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
-          grep -E 'mixed_delete_requires_fresh_ordinary_file_and_empty_child_response .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
+          grep -E 'mixed_delete_selection_requires_direct_safe_item_and_observed_empty_folder .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
+          grep -E 'strict_delete_exact_observation_rejects_nonempty_unknown_and_alias .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
+          grep -E 'strict_delete_folder_observes_metadata_children_metadata_then_actual_delete .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
+          grep -E 'strict_delete_changed_second_observation_and_nonempty_page_do_not_dispatch .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
+          grep -E 'strict_delete_cancel_at_each_read_and_precheck_redirect_never_dispatch .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
           grep -E 'mixed_delete_page_transport_and_stale_session_refuse_before_graph_read .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
