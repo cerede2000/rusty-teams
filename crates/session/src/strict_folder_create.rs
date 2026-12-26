@@ -378,6 +378,7 @@ impl OriginalFolderChain {
 pub struct FolderCreateAnchor {
     operation: Arc<()>,
     claimed: Arc<AtomicBool>,
+    queue: Option<crate::session::FolderQueueIdentity>,
     key: (u64, u64),
     drive: String,
     item: String,
@@ -387,7 +388,7 @@ pub struct FolderCreateAnchor {
 impl FolderCreateAnchor {
     /// Private until native preflight proves the original channel path and
     /// exact session. The chain is constructed only from matched observations.
-    fn new(key: (u64, u64), original: OriginalFolderChain) -> Self {
+    fn new(key: (u64, u64), original: OriginalFolderChain, queue: Option<crate::session::FolderQueueIdentity>) -> Self {
         let target = original
             .request
             .folders
@@ -396,6 +397,7 @@ impl FolderCreateAnchor {
         Self {
             operation: Arc::new(()),
             claimed: Arc::new(AtomicBool::new(false)),
+            queue,
             key,
             drive: target.drive.clone(),
             item: target.item.clone(),
@@ -606,7 +608,7 @@ async fn read_original_chain_from(
         }
         let proof = OriginalFolderChain::new(request, &root, &fixed)?;
         check(session, key, cancelled, deadline)?;
-        Ok(FolderCreateAnchor::new(key, proof))
+        Ok(FolderCreateAnchor::new(key, proof, Some(session.original_folder_queue_identity())))
     })
     .await
 }
@@ -989,6 +991,10 @@ impl FolderCreateOperation {
         self.anchor.key
     }
 
+    pub(crate) fn matches_original_queue(&self, session: &Session) -> bool {
+        self.anchor.queue.as_ref().is_some_and(|queue| session.matches_original_folder_queue(queue))
+    }
+
     pub(crate) fn is_prepared(&self) -> bool {
         self.prepared().is_some()
     }
@@ -1311,6 +1317,9 @@ pub(crate) async fn create_folder_step(
     cancelled: &AtomicBool,
     permit: &crate::session::FolderCreateWritePermit<'_>,
 ) -> Result<StrictCreatedFolder> {
+    if !operation.matches_original_queue(session) {
+        return Err(operation.fail_before_dispatch(StrictFolderCreateError::Stopped));
+    }
     let Some((token, deadline)) = permit.original_credentials(session, operation.expected_key()) else {
         return Err(operation.fail_before_dispatch(StrictFolderCreateError::Stopped));
     };
@@ -1536,7 +1545,7 @@ async fn create_folder_step_inner(
 /// Synthetic fixture for the Session's pre-I/O refusal and queue tests.
 /// Not compiled into production and never supplies an actual tenant or token.
 #[cfg(test)]
-pub(crate) fn synthetic_prepared_folder_operation(key: (u64, u64)) -> FolderCreateOperation {
+pub(crate) fn synthetic_prepared_folder_operation(session: &Session, key: (u64, u64)) -> FolderCreateOperation {
     let identity = OriginalFolderIdentity::new("b!drive", "original", "parent", "General", "v1").unwrap();
     let web = "https://contoso.sharepoint.com/sites/demo";
     let request = OriginalFolderRequest::new(
@@ -1547,7 +1556,7 @@ pub(crate) fn synthetic_prepared_folder_operation(key: (u64, u64)) -> FolderCrea
         "parentReference":{"driveId":"b!drive","id":"parent"}, "webUrl":web,
     });
     let original = OriginalFolderChain::new(request, &root, std::slice::from_ref(&root)).unwrap();
-    let mut operation = FolderCreateOperation::new(FolderCreateAnchor::new(key, original)).unwrap();
+    let mut operation = FolderCreateOperation::new(FolderCreateAnchor::new(key, original, Some(session.original_folder_queue_identity()))).unwrap();
     operation.prepare(&[], "Upload").unwrap();
     operation
 }
@@ -1584,7 +1593,7 @@ mod tests {
             std::slice::from_ref(&root),
         )
         .unwrap();
-        FolderCreateAnchor::new((1, 2), chain)
+        FolderCreateAnchor::new((1, 2), chain, None)
     }
     fn verify_single_root_ancestry(
         target: &StrictFolderCreateTarget,
@@ -2062,7 +2071,7 @@ mod tests {
                 "/v1.0/drives/b%21drive/items/destination",
             ]
         );
-        let anchor = FolderCreateAnchor::new((1, 2), chain.clone());
+        let anchor = FolderCreateAnchor::new((1, 2), chain.clone(), None);
         let target = StrictFolderCreateTarget::new(&anchor, &[], &[], "New folder").unwrap();
         assert_eq!(
             verify_ancestry(&target, &root, &fixed, &[], OriginalRevision::Initial),
@@ -2297,7 +2306,7 @@ mod tests {
             std::slice::from_ref(root),
         )
         .unwrap();
-        FolderCreateAnchor::new(key, chain)
+        FolderCreateAnchor::new(key, chain, None)
     }
 
     fn step_before(root: &Value) -> Vec<String> {
