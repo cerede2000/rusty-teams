@@ -232,7 +232,8 @@ pub use server_search::needs_email_lookup;
 pub use session::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
     AccessPermission, AccessPrincipal, AccessPrincipalKind, AccessRole, GraphContentError,
-    LibraryAccessOverview, SessionEpochGuard,
+    FolderCreateAnchor, LibraryAccessOverview, OriginalFolderIdentity, SessionEpochGuard,
+    StrictFolderCreateError,
 };
 pub use skin_tone::{skin_tone, store_account_skin_tone};
 pub use spans::{
