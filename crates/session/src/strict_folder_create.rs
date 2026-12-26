@@ -1075,11 +1075,11 @@ impl StrictSignedUploadUrl {
         // conflict flags or query separator ambiguity. Never rewrite a
         // signed URL. Other signed values remain opaque.
         let query = url.query().ok_or_else(invalid)?;
-        if query.contains(';') { return Err(invalid()); }
+        if query.contains(';') || query.split('&').filter(|pair| *pair == "overwrite=false").count() != 1 { return Err(invalid()); }
         let mut overwrite = false;
         let mut conflict = false;
         for (key, value) in url.query_pairs() {
-            if key.contains(['&', '=', ';']) || key.trim() != key { return Err(invalid()); }
+            if key.contains(['&', '=', ';']) || key.trim() != key.as_ref() { return Err(invalid()); }
             if key.eq_ignore_ascii_case("overwrite") {
                 if overwrite || key != "overwrite" || value != "false" { return Err(invalid()); }
                 overwrite = true;
@@ -2153,6 +2153,8 @@ mod tests {
             "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/uploadSession?overwrite=false&overwrite=false",
             "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/uploadSession?overwrite=false&@microsoft.graph.conflictBehavior=replace",
             "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/uploadSession?overwrite=false;overwrite=true",
+            "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/uploadSession?%6Fverwrite=false",
+            "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/uploadSession?overwrite=%66alse",
         ] {
             assert!(StrictSignedUploadUrl::from_session(&target, &json!({"uploadUrl":bad})).is_err(), "unexpected URL shape admitted");
         }
