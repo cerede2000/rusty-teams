@@ -4,7 +4,7 @@ pub use folder_manifest::{
     LibraryManifestError, LibraryManifestItem, LibraryManifestKind,
 };
 mod copy;
-pub use copy::{LibraryCopyOutcome, LibraryCopyPreparation, LibraryCopyProgress};
+pub use copy::LibraryCopyOutcome;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

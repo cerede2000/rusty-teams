@@ -2,10 +2,10 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use serde_json::Value;
-use session::trusted_url::{sharepoint_copy_monitor_url, sharepoint_copy_origin};
+use session::trusted_url::sharepoint_copy_origin;
 use session::{
-    CopyItemExpectation, CopyItemKind, CopyMonitorReport, CopyReadError, CopySubmission,
+    CopyItemExpectation, CopyItemKind, CopyMonitorReport, CopyMonitorState, CopyReadError,
+    CopySubmission,
 };
 use tokio::time::{Instant, sleep, timeout_at};
 
@@ -17,24 +17,13 @@ use crate::files::DriveFolder;
 /// Read-only preparation for a copy to an immediate child folder in the same
 /// library. A fresh source eTag is not a server-side snapshot of the copied
 /// version; the copy uses the latest version at the service's execution time.
-pub struct LibraryCopyPreparation {
+struct LibraryCopyPreparation {
     source_id: String,
     parent: DriveFolder,
     destination: DriveFolder,
     name: String,
     size: u64,
     origin: String,
-}
-
-/// A completed monitor response identifies an item to verify, not confirmed
-/// success. Do not follow resourceLocation or a redirect from the monitor.
-#[derive(Debug, PartialEq, Eq)]
-pub enum LibraryCopyProgress {
-    Pending,
-    VerifyItem(String),
-    Conflict,
-    Failed,
-    Unconfirmed,
 }
 
 /// Result of a single copy attempt. None of the unsuccessful outcomes is a
@@ -45,7 +34,7 @@ pub enum LibraryCopyOutcome {
     Unconfirmed,
     ServiceConflict,
     ServiceFailed,
-    Verified(String),
+    Verified,
 }
 
 const COPY_DEADLINE: Duration = Duration::from_secs(60);
@@ -98,7 +87,11 @@ where
         {
             break;
         }
-        sleep(delay).await;
+        tokio::select! {
+            biased;
+            _ = async { while current() { sleep(Duration::from_millis(100)).await; } } => break,
+            _ = sleep(delay) => {},
+        }
         if !current() || Instant::now() >= deadline {
             break;
         }
@@ -108,8 +101,8 @@ where
         if !current() || Instant::now() >= deadline {
             return LibraryCopyOutcome::Unconfirmed;
         }
-        match preparation.classify_monitor(report.status, &report.body) {
-            LibraryCopyProgress::Pending => {
+        match report.state {
+            CopyMonitorState::Pending => {
                 if attempt + 1 == limits.count {
                     break;
                 }
@@ -117,17 +110,17 @@ where
                 // The next loop checks it against both limits and deadline.
                 next_delay = report.retry_after;
             }
-            LibraryCopyProgress::VerifyItem(id) => {
+            CopyMonitorState::Completed(id) if preparation.new_item_id(&id) => {
                 let verified = matches!(timeout_at(deadline, verify(id.clone())).await, Ok(true));
                 return if verified && current() && Instant::now() < deadline {
-                    LibraryCopyOutcome::Verified(id)
+                    LibraryCopyOutcome::Verified
                 } else {
                     LibraryCopyOutcome::Unconfirmed
                 };
             }
-            LibraryCopyProgress::Conflict => return LibraryCopyOutcome::ServiceConflict,
-            LibraryCopyProgress::Failed => return LibraryCopyOutcome::ServiceFailed,
-            LibraryCopyProgress::Unconfirmed => break,
+            CopyMonitorState::Conflict => return LibraryCopyOutcome::ServiceConflict,
+            CopyMonitorState::Failed => return LibraryCopyOutcome::ServiceFailed,
+            _ => break,
         }
     }
     LibraryCopyOutcome::Unconfirmed
@@ -139,10 +132,6 @@ fn path_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'!' | b'-' | b'_'))
-}
-
-fn absent(raw: &Value, facet: &str) -> bool {
-    raw.get(facet).is_none_or(Value::is_null)
 }
 
 fn candidate_children(parent: &DriveFolder, source: &DriveEntry, destination: &DriveEntry) -> bool {
@@ -183,42 +172,6 @@ impl LibraryCopyPreparation {
             size: source.size,
             origin: source_origin,
         })
-    }
-
-    /// The caller must pass the actual 202 response Location header, not a
-    /// location property in the body. The URL is only for anonymous, no-redirect
-    /// monitoring and never for logging, clipboard, persistence or a browser.
-    pub fn accepts_monitor_location(&self, status: u16, location_header: &str) -> bool {
-        status == 202 && sharepoint_copy_monitor_url(&self.origin, location_header).is_some()
-    }
-
-    /// Read only known status shapes. 100% is not sufficient. A 303 with no
-    /// verified ID remains unconfirmed and its Location must not be followed.
-    pub fn classify_monitor(&self, status: u16, body: &Value) -> LibraryCopyProgress {
-        if !matches!(status, 200 | 202) {
-            return LibraryCopyProgress::Unconfirmed;
-        }
-        match body.get("status").and_then(Value::as_str) {
-            Some("notStarted" | "inProgress" | "waiting") if absent(body, "error") => {
-                LibraryCopyProgress::Pending
-            }
-            Some("completed") if absent(body, "error") => body
-                .get("resourceId")
-                .and_then(Value::as_str)
-                .filter(|id| self.new_item_id(id))
-                .map_or(LibraryCopyProgress::Unconfirmed, |id| {
-                    LibraryCopyProgress::VerifyItem(id.to_owned())
-                }),
-            Some("failed") => {
-                if body.pointer("/error/code").and_then(Value::as_str) == Some("nameAlreadyExists")
-                {
-                    LibraryCopyProgress::Conflict
-                } else {
-                    LibraryCopyProgress::Failed
-                }
-            }
-            _ => LibraryCopyProgress::Unconfirmed,
-        }
     }
 
     fn new_item_id(&self, id: &str) -> bool {
@@ -456,7 +409,7 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn fixture() -> (DriveFolder, DriveEntry, DriveEntry, Value, Value) {
         let parent = DriveFolder {
@@ -567,52 +520,6 @@ mod tests {
     }
 
     #[test]
-    fn library_copy_monitor_never_treats_acceptance_or_progress_as_success() {
-        let prep = prepared();
-        let monitor = "https://contoso.sharepoint.com/sites/Team/_api/v2.1/monitor/4A3407B5-88FC-4504-8B21-0AABD3412717";
-        assert!(prep.accepts_monitor_location(202, monitor));
-        assert!(!prep.accepts_monitor_location(200, monitor));
-        assert_eq!(
-            prep.classify_monitor(
-                202,
-                &json!({"status":"inProgress", "percentageComplete":100})
-            ),
-            LibraryCopyProgress::Pending
-        );
-        for status in [200, 202] {
-            assert_eq!(prep.classify_monitor(status, &json!({"status":"completed","resourceId":"new-id","resourceLocation":"https://bad.invalid"})), LibraryCopyProgress::VerifyItem("new-id".into()));
-        }
-        for id in ["", "source", "folder", "parent", "../escape", "id/path"] {
-            assert_eq!(
-                prep.classify_monitor(200, &json!({"status":"completed","resourceId":id})),
-                LibraryCopyProgress::Unconfirmed
-            );
-        }
-        assert_eq!(
-            prep.classify_monitor(303, &json!({"status":"completed","resourceId":"new-id"})),
-            LibraryCopyProgress::Unconfirmed
-        );
-        assert_eq!(
-            prep.classify_monitor(202, &json!({"percentageComplete":100})),
-            LibraryCopyProgress::Unconfirmed
-        );
-        assert_eq!(
-            prep.classify_monitor(
-                200,
-                &json!({"status":"failed","error":{"code":"nameAlreadyExists"}})
-            ),
-            LibraryCopyProgress::Conflict
-        );
-        assert_eq!(
-            prep.classify_monitor(
-                200,
-                &json!({"status":"failed","error":{"message":"secret"}})
-            ),
-            LibraryCopyProgress::Failed
-        );
-    }
-
-    #[test]
     fn library_copy_result_requires_exact_distinct_new_file_at_destination() {
         let prep = prepared();
         let target = prep.result_expectation("new-id").unwrap();
@@ -641,10 +548,9 @@ mod tests {
         }
     }
 
-    fn report(status: u16, body: Value) -> Option<CopyMonitorReport> {
+    fn report(state: CopyMonitorState) -> Option<CopyMonitorReport> {
         Some(CopyMonitorReport {
-            status,
-            body,
+            state,
             retry_after: None,
         })
     }
@@ -654,15 +560,8 @@ mod tests {
         use std::{cell::RefCell, collections::VecDeque, future::ready};
         let prep = prepared();
         let responses = RefCell::new(VecDeque::from([
-            report(
-                202,
-                json!({"status":"inProgress", "percentageComplete":100}),
-            ),
-            report(
-                202,
-                json!({"status":"completed", "resourceId":"new-id",
-                "resourceLocation":"https://bad.invalid/never"}),
-            ),
+            report(CopyMonitorState::Pending),
+            report(CopyMonitorState::Completed("new-id".into())),
         ]));
         let ids = RefCell::new(Vec::new());
         let outcome = observe_copy(
@@ -678,7 +577,7 @@ mod tests {
             },
         )
         .await;
-        assert_eq!(outcome, LibraryCopyOutcome::Verified("new-id".into()));
+        assert_eq!(outcome, LibraryCopyOutcome::Verified);
         assert_eq!(&*ids.borrow(), &["new-id"]);
         assert!(responses.borrow().is_empty());
 
@@ -690,12 +589,7 @@ mod tests {
                 instant_limits(1),
                 || current.load(Ordering::Acquire),
                 None,
-                || {
-                    ready(report(
-                        200,
-                        json!({"status":"completed", "resourceId":"new-id"}),
-                    ))
-                },
+                || ready(report(CopyMonitorState::Completed("new-id".into()))),
                 |_| {
                     current.store(false, Ordering::Release);
                     ready(verified)
@@ -722,7 +616,7 @@ mod tests {
             None,
             || {
                 count.set(count.get() + 1);
-                ready(report(202, json!({"status":"inProgress"})))
+                ready(report(CopyMonitorState::Pending))
             },
             |_| ready(false),
         )
@@ -739,8 +633,7 @@ mod tests {
             || {
                 count.set(count.get() + 1);
                 ready(Some(CopyMonitorReport {
-                    status: 202,
-                    body: json!({"status":"inProgress"}),
+                    state: CopyMonitorState::Pending,
                     retry_after: Some(Duration::from_secs(40)),
                 }))
             },
@@ -777,27 +670,20 @@ mod tests {
     async fn library_copy_observation_does_not_verify_unknown_or_stopped_reports() {
         use std::future::ready;
         let prep = prepared();
-        for (status, body, expected) in [
+        for (state, expected) in [
             (
-                303,
-                json!({"status":"completed","resourceId":"new-id"}),
+                CopyMonitorState::Unconfirmed,
                 LibraryCopyOutcome::Unconfirmed,
             ),
             (
-                202,
-                json!({"status":"completed","resourceId":"source"}),
+                CopyMonitorState::Completed("source".into()),
                 LibraryCopyOutcome::Unconfirmed,
             ),
             (
-                200,
-                json!({"status":"failed","error":{"code":"nameAlreadyExists"}}),
+                CopyMonitorState::Conflict,
                 LibraryCopyOutcome::ServiceConflict,
             ),
-            (
-                200,
-                json!({"status":"failed","error":{"message":"secret"}}),
-                LibraryCopyOutcome::ServiceFailed,
-            ),
+            (CopyMonitorState::Failed, LibraryCopyOutcome::ServiceFailed),
         ] {
             let result = observe_copy(
                 &prep,
@@ -805,7 +691,7 @@ mod tests {
                 instant_limits(2),
                 || true,
                 None,
-                || ready(report(status, body.clone())),
+                || ready(report(state.clone())),
                 |_| -> std::future::Ready<bool> { panic!("no independent item read") },
             )
             .await;
@@ -820,10 +706,7 @@ mod tests {
             None,
             || {
                 current.store(false, Ordering::Release);
-                ready(report(
-                    200,
-                    json!({"status":"completed","resourceId":"new-id"}),
-                ))
+                ready(report(CopyMonitorState::Completed("new-id".into())))
             },
             |_| -> std::future::Ready<bool> { panic!("stopped after monitor") },
         )
@@ -991,22 +874,30 @@ mod tests {
         for exact in [true, false] {
             let preparation = prepared();
             let observed = std::cell::Cell::new(0);
-            let outcome=observe_copy(
-                &preparation,Instant::now()+Duration::from_secs(4),instant_limits(1),||true,None,
-                ||ready(report(202,json!({"status":"completed","resourceId":"new-id","resourceLocation":"https://bad.invalid/wrong"}))),
-                |id|{
-                    observed.set(observed.get()+1);
-                    let target=preparation.result_expectation(&id).unwrap();
-                    assert_eq!((target.drive,target.parent,target.item,target.name),("b!drive","folder","new-id","Report.docx"));
-                    assert!(target.kind==CopyItemKind::ResultFile{size:42});
+            let outcome = observe_copy(
+                &preparation,
+                Instant::now() + Duration::from_secs(4),
+                instant_limits(1),
+                || true,
+                None,
+                || ready(report(CopyMonitorState::Completed("new-id".into()))),
+                |id| {
+                    observed.set(observed.get() + 1);
+                    let target = preparation.result_expectation(&id).unwrap();
+                    assert_eq!(
+                        (target.drive, target.parent, target.item, target.name),
+                        ("b!drive", "folder", "new-id", "Report.docx")
+                    );
+                    assert!(target.kind == CopyItemKind::ResultFile { size: 42 });
                     ready(exact)
-                }
-            ).await;
+                },
+            )
+            .await;
             assert_eq!(observed.get(), 1);
             assert_eq!(
                 outcome,
                 if exact {
-                    LibraryCopyOutcome::Verified("new-id".into())
+                    LibraryCopyOutcome::Verified
                 } else {
                     LibraryCopyOutcome::Unconfirmed
                 }

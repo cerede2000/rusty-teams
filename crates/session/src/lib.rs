@@ -50,8 +50,8 @@ pub use session::{
 };
 pub use strict_content::{GraphContentError, GraphContentRead, VerifiedLibraryFile};
 pub use strict_copy::{
-    CopyItemExpectation, CopyItemKind, CopyMonitor, CopyMonitorReport, CopyReadError,
-    CopySubmission,
+    CopyItemExpectation, CopyItemKind, CopyMonitor, CopyMonitorReport, CopyMonitorState,
+    CopyReadError, CopySubmission,
 };
 pub use strict_permissions::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,

@@ -3,7 +3,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, CACHE_CONTROL, HeaderMap, LOCATION, RETRY_AFTER};
+use reqwest::header::{
+    ACCEPT, ACCEPT_ENCODING, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE,
+    HeaderMap, LOCATION, RETRY_AFTER,
+};
 use serde_json::{Value, json};
 
 use crate::scope::GRAPH;
@@ -30,11 +33,30 @@ pub struct CopyMonitor {
     initial_retry_after: Option<Duration>,
 }
 
-/// An individual monitor response. It is not proof of completion; Graph must
-/// independently verify the new item. Do not log its body.
+/// Only a recognized monitor state leaves the native transport. Completed
+/// identifies a bounded opaque item to verify, never a success or a link.
+#[derive(Clone, PartialEq, Eq)]
+pub enum CopyMonitorState {
+    Pending,
+    Completed(String),
+    Conflict,
+    Failed,
+    Unconfirmed,
+}
+impl std::fmt::Debug for CopyMonitorState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pending => formatter.write_str("Pending"),
+            Self::Completed(_) => formatter.write_str("Completed(<redacted>)"),
+            Self::Conflict => formatter.write_str("Conflict"),
+            Self::Failed => formatter.write_str("Failed"),
+            Self::Unconfirmed => formatter.write_str("Unconfirmed"),
+        }
+    }
+}
+
 pub struct CopyMonitorReport {
-    pub status: u16,
-    pub body: Value,
+    pub state: CopyMonitorState,
     pub retry_after: Option<Duration>,
 }
 
@@ -272,6 +294,10 @@ pub(crate) fn client() -> Option<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .referer(false)
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
         .build()
         .ok()
 }
@@ -378,29 +404,59 @@ impl CopyMonitor {
     /// Exactly one anonymous monitor read. Caller owns the overall deadline
     /// and poll limit. Stopping observation does not stop the server-side copy.
     pub async fn poll(&self, session: &Session, stopped: &AtomicBool) -> Option<CopyMonitorReport> {
-        if stopped.load(Ordering::Acquire)
-            || session.is_revoked()
-            || session.cache_key() != self.session_key
-        {
+        let current = || {
+            !stopped.load(Ordering::Acquire)
+                && !session.is_revoked()
+                && session.cache_key() == self.session_key
+        };
+        if !current() {
             return None;
         }
-        let report = monitor_once(&self.client, &self.url).await?;
-        if stopped.load(Ordering::Acquire)
-            || session.is_revoked()
-            || session.cache_key() != self.session_key
+        let cancelled = async {
+            while current() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        // Abandon waiting locally, not the already accepted remote copy.
+        let report = tokio::select! {
+            biased;
+            _=cancelled=>return None,
+            result=monitor_once(&self.client,&self.url)=>result?,
+        };
+        current().then_some(report)
+    }
+}
+
+fn project_monitor(status: u16, body: &Value) -> CopyMonitorState {
+    if !matches!(status, 200 | 202) {
+        return CopyMonitorState::Unconfirmed;
+    }
+    let no_error = body.get("error").is_none_or(Value::is_null);
+    match body.get("status").and_then(Value::as_str) {
+        Some("notStarted" | "inProgress" | "waiting") if no_error => CopyMonitorState::Pending,
+        Some("completed") if no_error => body
+            .get("resourceId")
+            .and_then(Value::as_str)
+            .filter(|id| path_id(id))
+            .map(|id| CopyMonitorState::Completed(id.to_owned()))
+            .unwrap_or(CopyMonitorState::Unconfirmed),
+        Some("failed")
+            if body.pointer("/error/code").and_then(Value::as_str) == Some("nameAlreadyExists") =>
         {
-            return None;
+            CopyMonitorState::Conflict
         }
-        Some(report)
+        Some("failed") => CopyMonitorState::Failed,
+        _ => CopyMonitorState::Unconfirmed,
     }
 }
 
 async fn monitor_once(client: &reqwest::Client, url: &str) -> Option<CopyMonitorReport> {
-    // A separate request builder: no user credential, cookie, referrer,
-    // arbitrary caller headers, token lookup, redirect, or page fallback.
+    // Separate anonymous builder: no credential, cookie, referrer, arbitrary
+    // caller headers, token lookup, redirect or page fallback.
     let mut response = client
         .get(url)
         .header(ACCEPT, "application/json")
+        .header(ACCEPT_ENCODING, "identity")
         .header(CACHE_CONTROL, "no-store")
         .send()
         .await
@@ -409,13 +465,36 @@ async fn monitor_once(client: &reqwest::Client, url: &str) -> Option<CopyMonitor
     let retry_after = retry_after(response.headers());
     if !matches!(status, 200 | 202) {
         return Some(CopyMonitorReport {
-            status,
-            body: Value::Null,
+            state: CopyMonitorState::Unconfirmed,
             retry_after,
         });
     }
-    // No automatic decompression features on this client; bound raw bytes,
-    // reject invalid JSON and never include raw response or URL in errors.
+    // Explicit no-decompression client plus strict identity and bounded raw
+    // JSON; no status/error body, preauthenticated or resourceLocation URL.
+    let enc = response.headers().get_all(CONTENT_ENCODING);
+    let mut values = enc.iter();
+    if values.next().is_some_and(|value| {
+        value
+            .to_str()
+            .ok()
+            .is_none_or(|value| !value.eq_ignore_ascii_case("identity"))
+    }) || values.next().is_some()
+        || response.headers().contains_key(CONTENT_RANGE)
+    {
+        return None;
+    }
+    let length = response.headers().get_all(CONTENT_LENGTH);
+    let mut values = length.iter();
+    if let Some(value) = values.next() {
+        let declared = value
+            .to_str()
+            .ok()
+            .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|value| value.parse::<usize>().ok())?;
+        if declared > MAX_REPORT_BYTES || values.next().is_some() {
+            return None;
+        }
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if chunk.len() > MAX_REPORT_BYTES.saturating_sub(bytes.len()) {
@@ -423,10 +502,9 @@ async fn monitor_once(client: &reqwest::Client, url: &str) -> Option<CopyMonitor
         }
         bytes.extend_from_slice(&chunk);
     }
-    let body = serde_json::from_slice(&bytes).ok()?;
+    let body: Value = serde_json::from_slice(&bytes).ok()?;
     Some(CopyMonitorReport {
-        status,
-        body,
+        state: project_monitor(status, &body),
         retry_after,
     })
 }
@@ -923,9 +1001,139 @@ mod tests {
         ))
         .await;
         let report = monitor_once(&client().unwrap(), &url).await.unwrap();
-        assert_eq!(report.status, 303);
-        assert!(report.body.is_null());
+        assert_eq!(report.state, CopyMonitorState::Unconfirmed);
         assert!(request.await.unwrap().starts_with("GET "));
+    }
+
+    #[test]
+    fn strict_copy_monitor_projects_only_known_states_and_bounded_id() {
+        assert_eq!(
+            project_monitor(
+                202,
+                &json!({"status":"inProgress","percentageComplete":100})
+            ),
+            CopyMonitorState::Pending
+        );
+        for status in [200, 202] {
+            let state = project_monitor(
+                status,
+                &json!({"status":"completed","resourceId":"new-id","resourceLocation":"https://fake.invalid/signed-secret"}),
+            );
+            assert_eq!(state, CopyMonitorState::Completed("new-id".into()));
+            assert!(!format!("{state:?}").contains("new-id"));
+            assert!(!format!("{state:?}").contains("secret"));
+        }
+        for body in [
+            json!({"status":"completed","resourceId":"../escape"}),
+            json!({"status":"completed","resourceId":"https://fake.invalid/secret"}),
+            json!({"status":"completed","resourceId":"new-id","error":{}}),
+            json!({"percentageComplete":100}),
+        ] {
+            assert_eq!(project_monitor(202, &body), CopyMonitorState::Unconfirmed);
+        }
+        assert_eq!(
+            project_monitor(303, &json!({"status":"completed","resourceId":"new-id"})),
+            CopyMonitorState::Unconfirmed
+        );
+        assert_eq!(
+            project_monitor(
+                200,
+                &json!({"status":"failed","error":{"code":"nameAlreadyExists","message":"secret"}})
+            ),
+            CopyMonitorState::Conflict
+        );
+        assert_eq!(
+            project_monitor(
+                200,
+                &json!({"status":"failed","error":{"message":"secret"}})
+            ),
+            CopyMonitorState::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn strict_copy_monitor_refuses_encoded_or_partial_json() {
+        for headers in [
+            "Content-Encoding: gzip\r\n",
+            "Content-Range: bytes 0-5/100\r\n",
+        ] {
+            let (url, request) = fixture(response(
+                "200 OK",
+                headers,
+                r#"{"status":"completed","resourceId":"new-id"}"#,
+            ))
+            .await;
+            assert!(monitor_once(&client().unwrap(), &url).await.is_none());
+            let request = request.await.unwrap().to_ascii_lowercase();
+            assert!(request.contains("accept-encoding: identity"));
+            assert!(!request.contains("authorization:"));
+        }
+    }
+
+    #[tokio::test]
+    async fn strict_copy_monitor_completed_returns_only_bounded_identifier() {
+        let (url,request)=fixture(response("200 OK","",r#"{"status":"completed","resourceId":"new-id","resourceLocation":"https://fake.invalid/signed-secret","downloadUrl":"https://fake.invalid/another"}"#)).await;
+        let result = monitor_once(&client().unwrap(), &url).await.unwrap();
+        assert_eq!(result.state, CopyMonitorState::Completed("new-id".into()));
+        let debug = format!("{:?}", result.state);
+        assert!(!debug.contains("new-id"));
+        assert!(!debug.contains("secret"));
+        let request = request.await.unwrap().to_ascii_lowercase();
+        assert!(!request.contains("authorization:"));
+        assert!(!request.contains("cookie:"));
+        assert!(!request.contains("referer:"));
+    }
+
+    #[tokio::test]
+    async fn strict_copy_monitor_stops_waiting_for_stalled_response() {
+        use tokio::sync::oneshot;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (started_tx, started_rx) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 4096];
+            loop {
+                let n = stream.read(&mut buffer).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buffer[..n]);
+                if request.windows(4).any(|p| p == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            started_tx.send(()).unwrap();
+            let closed = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buffer))
+                .await
+                .unwrap();
+            assert!(matches!(closed, Ok(0) | Err(_)));
+        });
+        let session = Session::with_transport(
+            crate::test_tab::ScriptedTab::answering(vec![]),
+            crate::SessionConfig::default(),
+        )
+        .await
+        .unwrap();
+        let monitor = CopyMonitor {
+            client: client().unwrap(),
+            url: format!("http://{addr}/test"),
+            session_key: session.cache_key(),
+            initial_retry_after: None,
+        };
+        let stopped = AtomicBool::new(false);
+        let cancel = async {
+            tokio::time::timeout(Duration::from_secs(3), started_rx)
+                .await
+                .unwrap()
+                .unwrap();
+            stopped.store(true, Ordering::Release);
+        };
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(3), monitor.poll(&session, &stopped)),
+            cancel
+        );
+        assert!(result.unwrap().is_none());
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -937,7 +1145,7 @@ mod tests {
         ))
         .await;
         let report = monitor_once(&client().unwrap(), &url).await.unwrap();
-        assert_eq!(report.status, 202);
+        assert_eq!(report.state, CopyMonitorState::Pending);
         assert_eq!(report.retry_after, Some(Duration::from_secs(2)));
         let request = request.await.unwrap().to_ascii_lowercase();
         assert!(request.starts_with("get "));
