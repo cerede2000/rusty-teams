@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 0374153a932009f88ff7ef09a773bb6f800d09a9
+  SOURCE_SHA: 647beddb36fa3baed1242c482769f63297fc3ed9
 jobs:
   demo:
     name: Linux explicit remote Shared history validation
