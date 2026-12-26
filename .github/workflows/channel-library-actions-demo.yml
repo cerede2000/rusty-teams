@@ -1,17 +1,17 @@
-name: Strict small Office creation context validation
+name: Strict small Office filename validation
 on:
   push:
-    branches: [ci/1127-small-office-create-context]
+    branches: [ci/1127-small-office-name]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: small-office-create-context
+  group: small-office-name
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: e297bd4ac445186c77e7486eb58a3dafc831186a
+  SOURCE_SHA: 5314e8ca48f196b5576f1d1b4e1f0ed6d2efb37d
 jobs:
   demo:
     name: Linux original channel small Office create validation
@@ -87,6 +87,7 @@ jobs:
           grep -E 'channel_upload_target_requires_same_site_and_pre_authenticated_exact_endpoint .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'small_library_create_refuses_before_native_token_lookup .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'small_library_create_cancelled_in_write_queue_never_looks_up_token .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'small_create_pins_selected_office_extension_without_renaming .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'small_create_pins_valid_office_name_and_package_bounds .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'small_create_projection_requires_exact_parent_and_new_file_identity .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'small_create_requires_single_final_put_and_independent_verified_get .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
