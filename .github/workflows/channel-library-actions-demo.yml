@@ -1,20 +1,20 @@
-name: Rebased folder download work and demo adapter
+name: Folder ZIP user interface validation
 on:
   push:
-    branches: [ci/1127-folder-download-work-demo-adapter]
+    branches: [ci/1127-folder-download-ui]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-folder-download-work-demo-adapter
+  group: library-folder-download-ui
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: e3537c5cacf77191aed33beaa91e78ba7ae28b0c
+  SOURCE_SHA: a07f7890d0d68b2057b8d491292e3c924c4de58e
 jobs:
   demo:
-    name: Linux folder archive adapter validation
+    name: Linux folder ZIP UI validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs crates/ui/state/src/folder_archive.rs crates/ui/state/src/lib.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs crates/ui/state/src/folder_archive.rs crates/ui/state/src/lib.rs crates/ui/state/src/download_actions.rs crates/ui/state/src/org_actions.rs crates/ui/state/src/app_state.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/conversation/src/views/conversation/shared.rs
       - name: Validate manifest and full libraries
         run: |
           set -o pipefail
@@ -91,6 +91,14 @@ jobs:
           cargo test --locked --lib -p app-state folder_archive 2>&1 | tee "$RUNNER_TEMP/folder-adapter.log"
           grep -E 'folder_archive_demo_actual_nested_library_uses_verified_bridge .*ok' "$RUNNER_TEMP/folder-adapter.log"
           grep -E 'folder_archive_demo_refuses_changed_backend_and_stale_selection .*ok' "$RUNNER_TEMP/folder-adapter.log"
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Validate folder menu keyboard action and existing menus
+        run: |
+          set -o pipefail
+          cargo test --locked --lib -p app-conversation library_more_actions 2>&1 | tee "$RUNNER_TEMP/folder-menu.log"
+          grep -E 'library_more_actions_folder_zip_is_keyboard_reachable .*ok' "$RUNNER_TEMP/folder-menu.log"
+          grep -E 'library_more_actions_rename_is_keyboard_reachable .*ok' "$RUNNER_TEMP/folder-menu.log"
+          grep -E 'library_more_actions_delete_is_keyboard_reachable .*ok' "$RUNNER_TEMP/folder-menu.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
