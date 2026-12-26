@@ -955,6 +955,231 @@ fn verify_creation(
     })
 }
 
+/// Private create-only file protocol for the future mixed import. It is
+/// deliberately not a production caller and does not change new_bound's
+/// mixed-plan refusal. The selected root must already have been verified.
+struct StrictFileCreateTarget {
+    parent: StrictFolderCreateTarget,
+    size: u64,
+}
+
+impl StrictFileCreateTarget {
+    fn new(
+        anchor: &FolderCreateAnchor, ancestors: &[StrictCreatedFolder],
+        used_ids: &[String], name: &str, size: u64,
+    ) -> Result<Self> {
+        if ancestors.is_empty() || size == 0 || size > MAX_PLANNED_FILE_BYTES {
+            return Err(StrictFolderCreateError::InvalidInput);
+        }
+        Ok(Self {
+            parent: StrictFolderCreateTarget::new(anchor, ancestors, used_ids, name)?,
+            size,
+        })
+    }
+
+    fn session_path(&self) -> String {
+        format!(
+            "/v1.0/drives/{}/items/{}:/{}:/createUploadSession?@microsoft.graph.conflictBehavior=fail",
+            encode(&self.parent.anchor.drive), encode(self.parent.current_parent()), encode(&self.parent.name),
+        )
+    }
+
+    fn session_body(&self) -> Value {
+        json!({"item": {"name": self.parent.name, "@microsoft.graph.conflictBehavior": "fail"}, "deferCommit": false})
+    }
+
+    fn content_range(&self) -> String {
+        format!("bytes 0-{}/{}", self.size - 1, self.size)
+    }
+}
+
+/// The upload session URL is a sensitive bearer-equivalent capability.
+/// Accept only the exact opaque HTTPS URL on the verified library origin,
+/// and a conservative SharePoint upload endpoint shape. Actual tenant
+/// endpoint compatibility must be proved separately before activation.
+/// No Debug, logging, export, redirect, token forwarding, or later reuse.
+struct StrictSignedUploadUrl(url::Url);
+
+fn valid_opaque_component(value: &str, path: bool) -> bool {
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let Some(pair) = bytes.get(i + 1..i + 3) else { return false; };
+            if !pair.iter().all(u8::is_ascii_hexdigit) { return false; }
+            let Some(decoded) = std::str::from_utf8(pair).ok().and_then(|hex| u8::from_str_radix(hex, 16).ok()) else { return false; };
+            if decoded.is_ascii_control() || (path && matches!(decoded, b'/' | b'\\' | b'%' | b'?' | b'#')) {
+                return false;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    true
+}
+
+impl StrictSignedUploadUrl {
+    fn from_session(target: &StrictFileCreateTarget, raw: &Value) -> Result<Self> {
+        let invalid = || StrictFolderCreateError::Unconfirmed;
+        let signed = raw.get("uploadUrl").and_then(Value::as_str).ok_or_else(invalid)?;
+        let url = library_sharepoint_url(signed).ok_or_else(invalid)?;
+        if url.host_str() != Some(&target.parent.anchor.origin_host)
+            || url.as_str() != signed
+            || !url.query().is_some_and(|query| !query.is_empty() && valid_opaque_component(query, false))
+            || !valid_opaque_component(url.path(), true)
+            || url.path().contains("//")
+        {
+            return Err(invalid());
+        }
+        let Some((site, api)) = url.path().split_once("/_api/v2.0/") else { return Err(invalid()); };
+        if !(site.is_empty() || ["/sites/", "/teams/"].into_iter().any(|prefix| {
+            site.strip_prefix(prefix).is_some_and(|name| !name.is_empty() && !name.contains('/'))
+        })) || !api.starts_with("drives/") || !api.ends_with("/uploadSession") {
+            return Err(invalid());
+        }
+        Ok(Self(url))
+    }
+}
+
+struct StrictCreatedFile {
+    item: String,
+    e_tag: String,
+    size: u64,
+}
+
+impl fmt::Debug for StrictCreatedFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StrictCreatedFile(<redacted identity>)")
+    }
+}
+
+fn ordinary_file(raw: &Value) -> bool {
+    raw.get("file").is_some_and(Value::is_object)
+        && ["folder", "package", "remoteItem", "root", "deleted"].into_iter()
+            .all(|field| raw.get(field).is_none_or(Value::is_null))
+}
+
+/// The final response is not enough on its own. Confirm exact identity,
+/// concrete revision, file facet, name, size, parent, drive and origin on
+/// independent GET. Do not equate metadata with a remote content hash.
+fn verify_file_creation(target: &StrictFileCreateTarget, post: &Value, fresh: &Value) -> Result<StrictCreatedFile> {
+    let invalid = || StrictFolderCreateError::Unconfirmed;
+    let item = post.get("id").and_then(Value::as_str)
+        .filter(|id| path_id(id) && !target.parent.used.contains(*id)).ok_or_else(invalid)?;
+    let tag = post.get("eTag").and_then(Value::as_str).filter(|tag| valid_tag(tag)).ok_or_else(invalid)?;
+    for raw in [post, fresh] {
+        if !ordinary_file(raw)
+            || raw.get("id").and_then(Value::as_str) != Some(item)
+            || raw.get("eTag").and_then(Value::as_str) != Some(tag)
+            || raw.get("name").and_then(Value::as_str) != Some(&target.parent.name)
+            || raw.get("size").and_then(Value::as_u64) != Some(target.size)
+            || raw.pointer("/parentReference/driveId").and_then(Value::as_str) != Some(&target.parent.anchor.drive)
+            || raw.pointer("/parentReference/id").and_then(Value::as_str) != Some(target.parent.current_parent())
+            || raw.get("webUrl").and_then(Value::as_str).and_then(|web| origin(web).ok()).as_deref() != Some(&target.parent.anchor.origin_host)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(StrictCreatedFile { item: item.into(), e_tag: tag.into(), size: target.size })
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FileCreatePhase {
+    Ready,
+    SessionDispatched,
+    SessionReady,
+    PutDispatched,
+    Completed,
+    Terminal,
+}
+
+/// No re-entry or re-creation of an ambiguous upload. One POST, one
+/// whole-file anonymous PUT (the local cap is below Graph's 60MiB
+/// fragment cap), no 202 resume, no 200 replacement, no finalization.
+struct StrictFileCreateAttempt {
+    target: StrictFileCreateTarget,
+    phase: FileCreatePhase,
+    signed: Option<StrictSignedUploadUrl>,
+    terminal: Option<StrictFolderCreateError>,
+}
+
+impl StrictFileCreateAttempt {
+    fn new(target: StrictFileCreateTarget) -> Self {
+        Self { target, phase: FileCreatePhase::Ready, signed: None, terminal: None }
+    }
+
+    fn stop(&mut self) -> StrictFolderCreateError {
+        if self.phase == FileCreatePhase::Completed { return StrictFolderCreateError::Stopped; }
+        let error = self.terminal.unwrap_or(if self.phase == FileCreatePhase::Ready {
+            StrictFolderCreateError::Stopped
+        } else {
+            StrictFolderCreateError::Unconfirmed
+        });
+        self.phase = FileCreatePhase::Terminal;
+        self.terminal = Some(error);
+        self.signed = None;
+        error
+    }
+
+    fn begin_session(&mut self, channel: &Value, original: &[Value], ancestors: &[Value], named_status: u16) -> Result<(String, Value)> {
+        if self.phase != FileCreatePhase::Ready { return Err(self.stop()); }
+        if let Err(error) = verify_ancestry(&self.target.parent, channel, original, ancestors, OriginalRevision::Later)
+            .and_then(|_| admit_absent_name(named_status))
+        {
+            self.terminal = Some(error);
+            return Err(self.stop());
+        }
+        self.phase = FileCreatePhase::SessionDispatched;
+        self.terminal = Some(StrictFolderCreateError::Unconfirmed);
+        Ok((self.target.session_path(), self.target.session_body()))
+    }
+
+    fn observe_session(&mut self, status: u16, body: &Value) -> Result<()> {
+        if self.phase != FileCreatePhase::SessionDispatched { return Err(self.stop()); }
+        if status != 200 {
+            if matches!(post_status(status, Some(body)), Err(StrictFolderCreateError::Conflict)) {
+                self.terminal = Some(StrictFolderCreateError::Conflict);
+            }
+            return Err(self.stop());
+        }
+        let signed = StrictSignedUploadUrl::from_session(&self.target, body).map_err(|_| self.stop())?;
+        self.signed = Some(signed);
+        self.phase = FileCreatePhase::SessionReady;
+        Ok(())
+    }
+
+    fn begin_put(&mut self, size: usize, channel: &Value, original: &[Value], ancestors: &[Value]) -> Result<(StrictSignedUploadUrl, String)> {
+        if self.phase != FileCreatePhase::SessionReady || size as u64 != self.target.size
+            || verify_ancestry(&self.target.parent, channel, original, ancestors, OriginalRevision::Later).is_err()
+        {
+            return Err(self.stop());
+        }
+        let Some(signed) = self.signed.take() else { return Err(self.stop()); };
+        self.phase = FileCreatePhase::PutDispatched;
+        Ok((signed, self.target.content_range()))
+    }
+
+    fn finish(&mut self, status: u16, post: &Value, fresh: &Value, channel: &Value, original: &[Value], ancestors: &[Value]) -> Result<StrictCreatedFile> {
+        if self.phase != FileCreatePhase::PutDispatched { return Err(self.stop()); }
+        if status != 201 {
+            if matches!(post_status(status, Some(post)), Err(StrictFolderCreateError::Conflict)) {
+                self.terminal = Some(StrictFolderCreateError::Conflict);
+            }
+            return Err(self.stop());
+        }
+        let result = verify_file_creation(&self.target, post, fresh).and_then(|receipt| {
+            verify_ancestry(&self.target.parent, channel, original, ancestors, OriginalRevision::Later)
+                .map_err(|_| StrictFolderCreateError::Unconfirmed)?;
+            Ok(receipt)
+        });
+        match result {
+            Ok(receipt) => { self.phase = FileCreatePhase::Completed; self.terminal = None; Ok(receipt) }
+            Err(_) => Err(self.stop()),
+        }
+    }
+}
+
 /// Sanitized immutable shape of the explicitly selected source. No source
 /// paths, bytes, credentials or remote IDs. Core/UI will derive it from
 /// the same confirmed local plan/ledger rather than accept arbitrary steps.
