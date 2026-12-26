@@ -9362,6 +9362,7 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "unicode-general-category",
+ "unicode-normalization",
  "url",
 ]
 

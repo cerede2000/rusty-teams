@@ -9,7 +9,9 @@
 
 use crate::{strict_content::path_id, trusted_url::library_sharepoint_url};
 use serde_json::{Value, json};
-use std::{collections::HashSet, fmt, fmt::Write as _};
+use std::{collections::HashSet, fmt, fmt::Write as _, sync::Arc};
+use unicode_general_category::{GeneralCategory, get_general_category};
+use unicode_normalization::UnicodeNormalization;
 
 const MAX_ANCESTORS: usize = 16;
 const MAX_USED_IDS: usize = 500;
@@ -40,32 +42,99 @@ fn valid_tag(tag: &str) -> bool {
         && !tag.chars().any(char::is_control)
 }
 fn safe_name(name: &str) -> bool {
-    !name.is_empty() && name.len()<=255 && name.encode_utf16().count()<=255 && name.trim()==name
-        && !name.ends_with('.') && !matches!(name,"."|"..")
-        && !name.chars().any(|c|c.is_control()||matches!(c,'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'|
-            '"'|'*'|':'|'<'|'>'|'?'|'/'|'\\'|'|'))
+    !name.is_empty()
+        && name.len() <= 255
+        && name.encode_utf16().count() <= 255
+        && name.trim() == name
+        && !name.ends_with('.')
+        && !matches!(name, "." | "..")
+        && !name.chars().any(|c| {
+            c.is_control()
+                || get_general_category(c) == GeneralCategory::Format
+                || matches!(c, '"' | '*' | ':' | '<' | '>' | '?' | '/' | '\\' | '|')
+        })
 }
 
-fn new_name(name: &str) -> bool {
-    if !safe_name(name)
-        || name.starts_with('.')
-        || name.starts_with("~$")
-        || name.starts_with(['゛', 'ဧ'])
-        || name.contains(['#', '%'])
-    {
+// Keep this policy aligned with the bounded local upload planner. Reject
+// compatibility aliases rather than silently altering the submitted name.
+fn component_ok(name: &str) -> bool {
+    if !safe_name(name) {
         return false;
     }
-    let lower = name.to_ascii_lowercase();
-    let stem = lower.split('.').next().unwrap_or("").trim_end();
-    !lower.contains("_vti_")
-        && !matches!(lower.as_str(), "desktop.ini" | "forms")
-        && !matches!(stem, "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
-        && !["com", "lpt"].iter().any(|prefix| {
-            stem.strip_prefix(prefix).is_some_and(|suffix| {
-                (suffix.len() == 1 && suffix.as_bytes()[0].is_ascii_digit())
-                    || matches!(suffix, "¹" | "²" | "³")
-            })
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    !(matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(*prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
         })
+    }))
+}
+
+fn new_name(name: &str, selected_root: bool) -> bool {
+    if !component_ok(name) {
+        return false;
+    }
+    let normalized: String = name.nfkc().collect();
+    if !component_ok(&normalized) {
+        return false;
+    }
+    let key: String = normalized
+        .chars()
+        .flat_map(char::to_uppercase)
+        .nfkc()
+        .collect();
+    if !component_ok(&key) {
+        return false;
+    }
+    let stem = key.split('.').next().unwrap_or("").trim_end();
+    !name.starts_with('.')
+        && !key.starts_with('.')
+        && !key.starts_with("~$")
+        && !key.contains("_VTI_")
+        && key != "DESKTOP.INI"
+        && !matches!(stem, "COM0" | "LPT0")
+        && !key.contains(['#', '%'])
+        && !(selected_root && key == "FORMS")
+        && !name.starts_with(['゛', 'ဧ'])
+}
+
+fn decode_web_segment(raw: &str) -> Option<String> {
+    let source = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(source.len());
+    let mut i = 0;
+    while i < source.len() {
+        if source[i] == b'%' {
+            let pair = source.get(i + 1..i + 3)?;
+            if !pair.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            decoded.push(u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?);
+            i += 3;
+        } else {
+            decoded.push(source[i]);
+            i += 1;
+        }
+    }
+    let segment = String::from_utf8(decoded).ok()?;
+    if segment.is_empty()
+        || matches!(segment.as_str(), "." | "..")
+        || segment
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | '%' | '?' | '#'))
+    {
+        return None;
+    }
+    Some(segment)
 }
 
 fn origin(web: &str) -> Result<String> {
@@ -78,6 +147,27 @@ fn origin(web: &str) -> Result<String> {
     if tenant.ends_with("-my") || url.query().is_some() {
         return Err(StrictFolderCreateError::Changed);
     }
+    // Reject parser-normalized paths and personal-space URLs even if an
+    // unexpected service response uses the tenant business hostname.
+    let relative = web
+        .strip_prefix("https://")
+        .ok_or(StrictFolderCreateError::Changed)?;
+    let raw_path = relative.find('/').map(|i| &relative[i..]).unwrap_or("/");
+    if raw_path != url.path() {
+        return Err(StrictFolderCreateError::Changed);
+    }
+    let path = raw_path.trim_start_matches('/').trim_end_matches('/');
+    if !path.is_empty() {
+        for (index, segment) in path.split('/').enumerate() {
+            let segment = decode_web_segment(segment).ok_or(StrictFolderCreateError::Changed)?;
+            if index == 0 && segment.eq_ignore_ascii_case("personal") {
+                return Err(StrictFolderCreateError::Changed);
+            }
+        }
+        if raw_path.starts_with("//") {
+            return Err(StrictFolderCreateError::Changed);
+        }
+    }
     Ok(host.into())
 }
 
@@ -89,6 +179,7 @@ fn valid_origin_host(host: &str) -> bool {
 
 #[derive(Clone)]
 pub struct FolderCreateAnchor {
+    operation: Arc<()>,
     key: (u64, u64),
     drive: String,
     item: String,
@@ -98,10 +189,10 @@ pub struct FolderCreateAnchor {
     origin_host: String,
 }
 impl FolderCreateAnchor {
-    /// Caller must first verify the original channel anchor/crumb chain in
-    /// the current native account, rather than deriving this from a linked
-    /// folder. This initial lot only permits ordinary non-root folders.
-    pub fn new(
+    /// Private until native preflight proves the original channel filesFolder
+    /// and every original ordinary crumb; no linked-library aliases. This
+    /// pure constructor alone is not proof of the caller or ancestry.
+    fn new(
         key: (u64, u64),
         drive: &str,
         item: &str,
@@ -119,6 +210,7 @@ impl FolderCreateAnchor {
             return Err(StrictFolderCreateError::InvalidInput);
         }
         Ok(Self {
+            operation: Arc::new(()),
             key,
             drive: drive.into(),
             item: item.into(),
@@ -136,6 +228,7 @@ impl FolderCreateAnchor {
 /// legitimately change when our own children are subsequently added.
 #[derive(Clone)]
 pub struct StrictCreatedFolder {
+    operation: Arc<()>,
     key: (u64, u64),
     drive: String,
     item: String,
@@ -182,13 +275,16 @@ impl fmt::Debug for StrictFolderCreateTarget {
     }
 }
 impl StrictFolderCreateTarget {
-    pub fn new(
+    fn new(
         anchor: &FolderCreateAnchor,
         ancestors: &[StrictCreatedFolder],
         used_ids: &[String],
         name: &str,
     ) -> Result<Self> {
-        if ancestors.len() > MAX_ANCESTORS || used_ids.len() > MAX_USED_IDS || !new_name(name) {
+        if ancestors.len() >= MAX_ANCESTORS
+            || used_ids.len() >= MAX_USED_IDS
+            || !new_name(name, ancestors.is_empty())
+        {
             return Err(StrictFolderCreateError::InvalidInput);
         }
         let mut used = HashSet::new();
@@ -203,14 +299,15 @@ impl StrictFolderCreateTarget {
         }
         let mut previous = anchor.item.as_str();
         let mut chain_ids = HashSet::new();
-        for folder in ancestors {
-            if folder.key != anchor.key
+        for (depth, folder) in ancestors.iter().enumerate() {
+            if !Arc::ptr_eq(&folder.operation, &anchor.operation)
+                || folder.key != anchor.key
                 || folder.drive != anchor.drive
                 || folder.origin_host != anchor.origin_host
                 || folder.parent != previous
                 || !used.contains(&folder.item)
                 || !chain_ids.insert(folder.item.as_str())
-                || !new_name(&folder.name)
+                || !new_name(&folder.name, depth == 0)
                 || !valid_tag(&folder.e_tag)
             {
                 return Err(StrictFolderCreateError::InvalidInput);
@@ -308,7 +405,7 @@ fn verify_ancestry(
     target: &StrictFolderCreateTarget,
     root: &Value,
     ancestors: &[Value],
-    before_first_dispatch: bool,
+    before_dispatch: bool,
 ) -> Result<()> {
     let anchor = &target.anchor;
     exact_folder(
@@ -321,10 +418,7 @@ fn verify_ancestry(
     )?;
     // Our own child creates can change directory eTags; initial anchor
     // revision is mandatory only for the first create before dispatch.
-    if before_first_dispatch
-        && target.ancestors.is_empty()
-        && text(root, "eTag")? != anchor.initial_e_tag
-    {
+    if before_dispatch && target.used.len() == 2 && text(root, "eTag")? != anchor.initial_e_tag {
         return Err(StrictFolderCreateError::Changed);
     }
     if ancestors.len() != target.ancestors.len() {
@@ -392,6 +486,9 @@ fn verify_creation(
     if !ordinary_folder(post)
         || post.get("name").and_then(Value::as_str) != Some(&target.name)
         || post
+            .get("size")
+            .is_some_and(|size| size.as_u64() != Some(0))
+        || post
             .pointer("/folder/childCount")
             .is_some_and(|count| count.as_u64() != Some(0))
     {
@@ -432,10 +529,14 @@ fn verify_creation(
     .map_err(|_| invalid())?;
     if fresh.get("eTag").and_then(Value::as_str) != Some(tag)
         || fresh.pointer("/folder/childCount").and_then(Value::as_u64) != Some(0)
+        || fresh
+            .get("size")
+            .is_some_and(|size| size.as_u64() != Some(0))
     {
         return Err(invalid());
     }
     Ok(StrictCreatedFolder {
+        operation: Arc::clone(&target.anchor.operation),
         key: target.anchor.key,
         drive: target.anchor.drive.clone(),
         item: item.into(),
@@ -514,6 +615,12 @@ mod tests {
             "#name",
             "Forms",
             "bad\u{202e}name",
+            "bad\u{061c}name",
+            "bad\u{00ad}name",
+            "Ｆｏｒｍｓ",
+            "％name",
+            "folder／child",
+            "ＣＯＮ",
         ] {
             assert!(StrictFolderCreateTarget::new(&anchor(), &[], &[], name).is_err());
         }
@@ -556,10 +663,46 @@ mod tests {
         assert_eq!(verify_ancestry(&target, &changed, &[], false), Ok(()));
         let created = folder("generated", "original", "New folder", "v3");
         let receipt = verify_creation(&target, &created, &created).unwrap();
-        let child =
-            StrictFolderCreateTarget::new(&anchor(), &[receipt], &["generated".into()], "Child")
-                .unwrap();
+        let child = StrictFolderCreateTarget::new(
+            &target.anchor,
+            &[receipt.clone()],
+            &["generated".into()],
+            "Child",
+        )
+        .unwrap();
         assert_eq!(child.current_parent(), "generated");
+        assert!(
+            StrictFolderCreateTarget::new(
+                &anchor(),
+                &[receipt.clone()],
+                &["generated".into()],
+                "Child"
+            )
+            .is_err()
+        );
+        assert!(
+            StrictFolderCreateTarget::new(
+                &target.anchor.clone(),
+                &[receipt],
+                &["generated".into()],
+                "Forms"
+            )
+            .is_ok()
+        );
+        let sibling =
+            StrictFolderCreateTarget::new(&target.anchor, &[], &["generated".into()], "Other")
+                .unwrap();
+        assert_eq!(verify_ancestry(&sibling, &changed, &[], true), Ok(()));
+        for unsafe_path in [
+            "https://contoso.sharepoint.com/personal/user",
+            "https://contoso.sharepoint.com/%70ersonal/user",
+            "https://contoso.sharepoint.com/sites/../personal",
+            "https://contoso.sharepoint.com/sites/a%2Fb",
+            "https://contoso.sharepoint.com/sites/a%252Fb",
+            "https://contoso.sharepoint.com/sites/%zz",
+        ] {
+            assert!(origin(unsafe_path).is_err());
+        }
         assert_eq!(
             verify_ancestry(
                 &child,
@@ -598,6 +741,7 @@ mod tests {
             ("id", json!("original")),
             ("name", json!("Renamed")),
             ("file", json!({})),
+            ("size", json!(1)),
             ("folder", json!({"childCount":1})),
             ("eTag", json!("other")),
             (

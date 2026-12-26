@@ -23,6 +23,7 @@ tokio-tungstenite.workspace = true
 tower-layer = "0.3"
 tower-service = "0.3"
 unicode-general-category = "=1.1.0"
+unicode-normalization = "=0.1.26"
 url.workspace = true
 
 [dev-dependencies]
