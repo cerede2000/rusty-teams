@@ -1,0 +1,1 @@
+Created actual demo empty folder; selected it and Roadmap-Q4.pptx by visible row checkboxes. Cancel retained all nine rows; confirm removed exactly the selected two and retained seven unrelated rows. Synthetic demo only, no live SharePoint data.
