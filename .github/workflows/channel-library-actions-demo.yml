@@ -1,17 +1,17 @@
-name: Local Shared cache actual demo evidence
+name: Blank Office creation actual demo evidence
 on:
   push:
-    branches: [ci/1127-shared-cache-ui-demo]
+    branches: [ci/1127-small-office-ui-capture]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-shared-cache-ui-demo
+  group: library-small-office-ui-capture
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: b8dd5bd360ada481a3ff5053919f9bd93bdd22c8
+  SOURCE_SHA: 9a548338bd65e05d414e7c79d90809f7caf052e3
 jobs:
   demo:
     name: Authentic Linux demo screenshots
@@ -186,25 +186,48 @@ jobs:
           fi
           locate screenshots/demo-theme-folders.png "Specs" 350 120 1250 780 >/dev/null || { echo "::error::Demo folder listing not visible"; exit 1; }
 
-          # Open the actual Shared messages view in a synthetic demo conversation.
-          click_label screenshots/demo-theme-folders.png "In messages" 400 125 775 200
-          shot screenshots/demo-shared-cache-all.png
-          locate screenshots/demo-shared-cache-all.png "Scanned" 410 150 1260 340 >/dev/null
-          locate screenshots/demo-shared-cache-all.png "cached messages" 410 150 1260 340 >/dev/null
-          locate screenshots/demo-shared-cache-all.png "End of local cache" 410 150 1260 400 >/dev/null
-          locate screenshots/demo-shared-cache-all.png "Page 1 of 1" 410 640 1260 800 >/dev/null
-          click_label screenshots/demo-shared-cache-all.png "Files" 600 125 1260 220
-          shot screenshots/demo-shared-cache-files.png
-          locate screenshots/demo-shared-cache-files.png "cached messages" 410 150 1260 340 >/dev/null
-          click_label screenshots/demo-shared-cache-files.png "Links" 600 125 1260 220
-          shot screenshots/demo-shared-cache-links.png
-          locate screenshots/demo-shared-cache-links.png "cached messages" 410 150 1260 340 >/dev/null
-          printf '%s\n' "Actual synthetic demo Shared > In messages shows the local cached-message count, result completeness and local end, result page, Files and Links filters. The expanded >5000 window and page membership are separately exercised by exact GPUI test. No live SharePoint data." > screenshots/UI-CHECKS.txt
+          # Real UI actions against the isolated demo library only.
+          shot screenshots/demo-office-before.png
+          locate screenshots/demo-office-before.png "New document" 410 120 1260 220 >/dev/null
+          click_label screenshots/demo-office-before.png "New document" 410 120 1260 220
+          shot screenshots/demo-office-menu.png
+          locate screenshots/demo-office-menu.png "Word" 410 150 1260 420 >/dev/null
+          locate screenshots/demo-office-menu.png "Excel" 410 150 1260 420 >/dev/null
+          locate screenshots/demo-office-menu.png "PowerPoint" 410 150 1260 420 >/dev/null
+          click_label screenshots/demo-office-menu.png "Word" 410 150 1260 420
+          xdotool type --clearmodifiers --delay 35 "Demo-Office-Word"
+          sleep 1
+          shot screenshots/demo-office-word-prompt.png
+          locate screenshots/demo-office-word-prompt.png "Demo-Office-Word" 410 150 1260 380 >/dev/null
+          click_label screenshots/demo-office-word-prompt.png "Create" 410 150 1260 380
+          shot screenshots/demo-office-word-created.png
+          locate screenshots/demo-office-word-created.png "Demo-Office-Word.docx" 410 230 1260 750 >/dev/null
+          click_label screenshots/demo-office-word-created.png "New document" 410 120 1260 220
+          shot screenshots/demo-office-excel-menu.png
+          click_label screenshots/demo-office-excel-menu.png "Excel" 410 150 1260 420
+          xdotool type --clearmodifiers --delay 35 "Demo-Office-Excel"
+          sleep 1
+          shot screenshots/demo-office-excel-prompt.png
+          click_label screenshots/demo-office-excel-prompt.png "Create" 410 150 1260 380
+          shot screenshots/demo-office-excel-created.png
+          locate screenshots/demo-office-excel-created.png "Demo-Office-Excel.xlsx" 410 230 1260 750 >/dev/null
+          click_label screenshots/demo-office-excel-created.png "New document" 410 120 1260 220
+          shot screenshots/demo-office-slides-menu.png
+          click_label screenshots/demo-office-slides-menu.png "PowerPoint" 410 150 1260 420
+          xdotool type --clearmodifiers --delay 35 "Demo-Office-Slides"
+          sleep 1
+          shot screenshots/demo-office-slides-prompt.png
+          click_label screenshots/demo-office-slides-prompt.png "Create" 410 150 1260 380
+          shot screenshots/demo-office-all-created.png
+          locate screenshots/demo-office-all-created.png "Demo-Office-Word.docx" 410 230 1260 750 >/dev/null
+          locate screenshots/demo-office-all-created.png "Demo-Office-Excel.xlsx" 410 230 1260 750 >/dev/null
+          locate screenshots/demo-office-all-created.png "Demo-Office-Slides.pptx" 410 230 1260 750 >/dev/null
+          printf '%s\n' "Authentic isolated demo library: New document menu, selected Word/Excel/PowerPoint, entered names beside the fixed extension, clicked Create, verified all three new synthetic rows. No Graph, SharePoint tenant, or Office Online editor/save test. Exact package generation and conflict-safe transport separately tested." > screenshots/UI-CHECKS.txt
       - name: Save original demo screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: library-shared-cache-ui-demo
+          name: library-small-office-ui-capture
           path: screenshots/
           if-no-files-found: warn
           retention-days: 7
