@@ -1,17 +1,17 @@
-name: Strict archive metadata validation
+name: Strict selected archive forest validation
 on:
   push:
-    branches: [ci/1127-selected-archive-strict-metadata]
+    branches: [ci/1127-selected-archive-strict-forest]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-selected-archive-strict-metadata
+  group: library-selected-archive-strict-forest
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 4682cf33e8eb9f17af1e3d7109fdcc0a1776f787
+  SOURCE_SHA: 172fdde805dacbdf32bed244d87cef7746a03fd2
 jobs:
   demo:
     name: Linux folder ZIP validation
@@ -58,6 +58,10 @@ jobs:
           grep -E 'archive_metadata_cursor_preserves_exact_collection_and_original_key .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'archive_metadata_native_exact_get_no_redirect_or_raw_secret .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'archive_metadata_native_stalled_get_stops_and_page_only_is_refused .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'selected_archive_strict_traversal_checks_all_roots_before_shared_bfs .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'selected_archive_strict_traversal_rejects_changed_stopped_or_alias_without_partial_plan .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'selected_archive_strict_traversal_bounds_total_across_all_roots .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'selected_archive_native_entry_refuses_page_only_and_stale_before_metadata .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
       - name: Validate local archive and existing downloads
         run: |
           set -o pipefail
