@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -958,7 +959,7 @@ impl ConversationView {
             }
             SharedCommand::Retry => self.load_library(cx),
             SharedCommand::ToggleNewFolder => self.toggle_new_folder(window, cx),
-            SharedCommand::Upload => self.pick_upload(cx),
+            SharedCommand::Upload => self.pick_upload(window, cx),
             SharedCommand::OpenSharePoint => {
                 if let Some(path) = &self.shared.path {
                     app_base::open_link::open_url(cx, path.current_web_url());
@@ -2063,13 +2064,14 @@ impl ConversationView {
         }
     }
 
-    fn pick_upload(&mut self, cx: &mut Context<Self>) {
+    fn pick_upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shared.mutation_running.is_some() || self.app.read(cx).mode.read_only {
             return;
         }
         let Some(target) = self.shared.path.as_ref().map(|path| path.current().clone()) else {
             return;
         };
+        let window_handle = window.window_handle();
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -2085,7 +2087,7 @@ impl ConversationView {
                         .as_ref()
                         .is_some_and(|path| path.current() == &target);
                     if still_current {
-                        this.upload_paths(paths, cx);
+                        this.upload_paths(paths, window_handle, cx);
                     } else {
                         this.app.update(cx, |state, cx| {
                             state.raise_notice(tr("shared_tab.item_changed"), None, cx)
@@ -2098,7 +2100,12 @@ impl ConversationView {
         .detach();
     }
 
-    pub(super) fn upload_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(super) fn upload_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window_handle: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
         if self.shared.mutation_running.is_some() {
             self.app.update(cx, |state, cx| {
                 state.raise_notice(tr("shared_tab.change_running"), None, cx)
@@ -2123,6 +2130,12 @@ impl ConversationView {
         };
         let state = self.app.read(cx);
         let (demo, engine) = (state.mode.demo, state.engine.clone());
+        // The new explicit-conflict workflow is a prototype available only with
+        // synthetic demo data. The real library upload path stays unchanged.
+        if demo {
+            self.demo_upload_paths(paths, folder, window_handle, cx);
+            return;
+        }
         for path in paths {
             self.shared.uploads_running += 1;
             let (folder, engine) = (folder.clone(), engine.clone());
@@ -2134,15 +2147,6 @@ impl ConversationView {
                     .await;
                 let outcome = match loaded {
                     Err(reason) => Err(reason),
-                    Ok(file) if demo => {
-                        let size = file.bytes.len() as u64;
-                        let (folder_id, file_name) = (folder.item_id.clone(), name.clone());
-                        this.update(cx, |this, _| {
-                            this.demo_library.add_file(&folder_id, &file_name, size);
-                        })
-                        .ok();
-                        Ok(())
-                    }
                     Ok(file) => match engine {
                         None => Err(crate::i18n::tr("conversation.notice.not_connected")),
                         Some(engine) => {
@@ -2175,6 +2179,155 @@ impl ConversationView {
         }
         cx.notify();
     }
+
+    fn demo_upload_target_is_current(
+        &self,
+        conversation: &str,
+        folder: &DriveFolder,
+        cx: &App,
+    ) -> bool {
+        let state = self.app.read(cx);
+        state.mode.demo
+            && !state.mode.read_only
+            && self.shared_active()
+            && self.shared.scope == SharedScope::Library
+            && self.channel_id().is_some()
+            && self.conversation_id().as_deref() == Some(conversation)
+            && self
+                .shared
+                .path
+                .as_ref()
+                .is_some_and(|path| path.current() == folder)
+            && self.shared.mutation_running.is_none()
+            && self.shared.creations_running == 0
+    }
+
+    fn demo_upload_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        folder: DriveFolder,
+        window_handle: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(conversation) = self.conversation_id() else {
+            return;
+        };
+        if self.shared.uploads_running != 0
+            || paths.is_empty()
+            || !self.demo_upload_target_is_current(&conversation, &folder, cx)
+        {
+            return;
+        }
+        self.shared.uploads_running = paths.len();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut remaining = paths.len();
+            for path in paths {
+                if !this
+                    .update(cx, |this, cx| {
+                        this.demo_upload_target_is_current(&conversation, &folder, cx)
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+                let name = display_name(&path);
+                let loaded = cx
+                    .background_executor()
+                    .spawn(async move { read_attachment(&path) })
+                    .await;
+                let outcome = match loaded {
+                    Err(reason) => Some(Err(reason)),
+                    Ok(file) => {
+                        let size = file.bytes.len() as u64;
+                        drop(file); // Demo only models metadata, not contents.
+                        let conflict = this
+                            .update(cx, |this, cx| {
+                                if !this.demo_upload_target_is_current(&conversation, &folder, cx) {
+                                    return None;
+                                }
+                                this.demo_library
+                                    .upload_name_taken(&folder.item_id, &name)
+                                    .map(|taken| (taken, this.shared.generation))
+                            })
+                            .ok()
+                            .flatten();
+                        let Some((conflict, generation)) = conflict else {
+                            break;
+                        };
+                        let copy = if conflict {
+                            // Serialize conflicts: a single modal resolves before the next
+                            // file starts. Cancel/escape/window close never chooses a copy.
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+                            if cx
+                                .update_window(window_handle, |_, window, cx| {
+                                    confirm_demo_upload_copy(&name, tx, window, cx);
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                            match rx.await {
+                                Ok(true) => Some(true),
+                                Ok(false) => None,
+                                Err(_) => break,
+                            }
+                        } else {
+                            Some(false)
+                        };
+                        if let Some(copy) = copy {
+                            this.update(cx, |this, cx| {
+                                if !this.demo_upload_target_is_current(&conversation, &folder, cx)
+                                    || (copy && this.shared.generation != generation)
+                                {
+                                    return None;
+                                }
+                                Some(
+                                    this.demo_library
+                                        .upload_file_explicit(&folder.item_id, &name, size, copy)
+                                        .map(|_| ())
+                                        .ok_or_else(|| tr("shared_tab.name_conflict")),
+                                )
+                            })
+                            .ok()
+                            .flatten()
+                        } else {
+                            // Cancel only the conflicted file, and do not mutate demo data.
+                            Some(Ok(()))
+                        }
+                    }
+                };
+                let Some(outcome) = outcome else {
+                    break;
+                };
+                remaining -= 1;
+                if this
+                    .update(cx, |this, cx| {
+                        this.shared.uploads_running = this.shared.uploads_running.saturating_sub(1);
+                        if this.demo_upload_target_is_current(&conversation, &folder, cx) {
+                            let failure =
+                                tr_with("conversation.shared.not_uploaded", &[("name", &name)]);
+                            this.finish_change(&folder, outcome, &failure, cx);
+                        } else {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            if remaining > 0 {
+                this.update(cx, |this, cx| {
+                    this.shared.uploads_running =
+                        this.shared.uploads_running.saturating_sub(remaining);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
 }
 
 /// A file keeps its extension when it is renamed, as in Teams: without it nothing opens the file.
@@ -2183,6 +2336,46 @@ fn split_extension(entry: &DriveEntry) -> (&str, &str) {
         Some(dot) if dot > 0 && !entry.is_folder() => entry.name.split_at(dot),
         _ => (&entry.name, ""),
     }
+}
+
+fn confirm_demo_upload_copy(
+    name: &str,
+    sender: tokio::sync::oneshot::Sender<bool>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let title = tr_with("shared_tab.upload_conflict_title", &[("name", name)]);
+    let body = tr("shared_tab.upload_conflict_demo_body");
+    let outcome = Rc::new(RefCell::new(Some(sender)));
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let copy = outcome.clone();
+        let cancel = outcome.clone();
+        let close = outcome.clone();
+        alert
+            .title(title.clone())
+            .description(body.clone())
+            .show_cancel(true)
+            .close_button(true)
+            .ok_text(tr("shared_tab.upload_copy"))
+            .cancel_text(tr("common.cancel"))
+            .on_ok(move |_, _, _| {
+                if let Some(tx) = copy.borrow_mut().take() {
+                    let _ = tx.send(true);
+                }
+                true
+            })
+            .on_cancel(move |_, _, _| {
+                if let Some(tx) = cancel.borrow_mut().take() {
+                    let _ = tx.send(false);
+                }
+                true
+            })
+            .on_close(move |_, _, _| {
+                if let Some(tx) = close.borrow_mut().take() {
+                    let _ = tx.send(false);
+                }
+            })
+    });
 }
 
 fn confirm_delete(
@@ -2823,6 +3016,137 @@ mod tests {
             assert!(view.focus_handle.is_focused(window));
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn demo_upload_conflicts_cancel_or_copy_without_replacing_original(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{ChannelPane, ConversationView};
+        use crate::app_state::{AppState, Mode, Selection};
+        use gpui_kit::component::WindowExt as _;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{AppContext as _, WindowOptions};
+        use std::sync::Arc;
+        use store::Store;
+
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        crate::demo::seed(&store);
+        let (handle, view) = cx.update(|cx| {
+            let app = cx.new(|_| {
+                let mut state = AppState::new(
+                    store,
+                    Mode {
+                        demo: true,
+                        ..Default::default()
+                    },
+                );
+                state.sidebar.teams = state.store.sidebar().unwrap().teams;
+                state.selection = Some(Selection::Channel("demo-channel-1-1".into()));
+                state
+            });
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ConversationView::new(app, window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, _, cx| {
+            view.update(cx, |view, cx| view.select_pane(ChannelPane::Shared, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let original = cx.update(|cx| {
+            let view = view.read(cx);
+            let folder = view.shared.path.as_ref().unwrap().current();
+            view.demo_library
+                .children(&folder.item_id)
+                .into_iter()
+                .find(|entry| entry.name == "Roadmap-Q4.pptx")
+                .unwrap()
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(&original.name);
+        std::fs::write(&path, b"synthetic file contents").unwrap();
+        let start = |cx: &mut gpui_kit::TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.upload_paths(vec![path.clone()], window.window_handle(), cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        start(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            window.press("escape", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let view = view.read(cx);
+            let folder = view.shared.path.as_ref().unwrap().current();
+            assert_eq!(view.shared.uploads_running, 0);
+            let entries = view.demo_library.children(&folder.item_id);
+            assert!(entries.contains(&original));
+            assert!(
+                !entries
+                    .iter()
+                    .any(|entry| entry.name == "Roadmap-Q4 1.pptx")
+            );
+        });
+
+        start(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let view = view.read(cx);
+            let folder = view.shared.path.as_ref().unwrap().current();
+            let entries = view.demo_library.children(&folder.item_id);
+            assert_eq!(view.shared.uploads_running, 0);
+            assert!(entries.contains(&original));
+            let copy = entries
+                .iter()
+                .find(|entry| entry.name == "Roadmap-Q4 1.pptx")
+                .unwrap();
+            assert_ne!(copy.id, original.id);
+            assert_eq!(copy.size, b"synthetic file contents".len() as u64);
+        });
+
+        // A conflict dialog whose library listing has changed cannot authorize
+        // a write under a stale prompt.
+        start(cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            view.update(cx, |view, cx| {
+                view.shared.generation += 1;
+                cx.notify();
+            });
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let view = view.read(cx);
+            let folder = view.shared.path.as_ref().unwrap().current();
+            assert_eq!(view.shared.uploads_running, 0);
+            assert!(
+                !view
+                    .demo_library
+                    .children(&folder.item_id)
+                    .iter()
+                    .any(|entry| entry.name == "Roadmap-Q4 2.pptx")
+            );
+        });
     }
 
     #[test]
