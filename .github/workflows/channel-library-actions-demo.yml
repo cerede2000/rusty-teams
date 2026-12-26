@@ -1,0 +1,56 @@
+name: Strict channel history page validation
+on:
+  push:
+    branches: [ci/1127-strict-channel-history-page]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: strict-channel-history-page
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.100.1
+  SOURCE_SHA: 403bca4395e5a9fcf1c02bdc3c41731c58ba081d
+jobs:
+  demo:
+    name: Linux channel history cursor validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CC: clang-21
+      CXX: clang++-21
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang-21
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: library-actions-demo
+          cache-on-failure: true
+      - name: Validate exact cursor and full Graph, Session and Engine tests
+        run: |
+          set -o pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/client.rs crates/graph/src/lib.rs crates/session/src/lib.rs crates/session/src/session.rs crates/session/src/strict_channel_history.rs crates/core/src/channel_sync.rs crates/core/src/engine.rs crates/core/src/remote.rs crates/core/tests/engine/common.rs
+          cargo test --locked --lib -p graph -p teams-core -p session 2>&1 | tee "$RUNNER_TEMP/channel-history.log"
+          grep -E 'channel_history_cursor_stays_in_exact_collection .*ok' "$RUNNER_TEMP/channel-history.log"
+          grep -E 'channel_history_rejects_mismatched_page_before_ingest .*ok' "$RUNNER_TEMP/channel-history.log"
+          grep -E 'strict_channel_history_projects_one_page_without_following_replies .*ok' "$RUNNER_TEMP/channel-history.log"
+          grep -E 'strict_channel_history_bounds_aggregate_records .*ok' "$RUNNER_TEMP/channel-history.log"
+          grep -E 'strict_channel_history_cursor_pins_exact_collection_and_bytes .*ok' "$RUNNER_TEMP/channel-history.log"
+          grep -E 'strict_channel_history_transport_exact_get_and_statuses .*ok' "$RUNNER_TEMP/channel-history.log"
+          grep -E 'strict_channel_history_bounds_and_rejects_nonidentity .*ok' "$RUNNER_TEMP/channel-history.log"
+          grep -E 'strict_channel_history_bounds_chunked_response_without_length .*ok' "$RUNNER_TEMP/channel-history.log"
+          grep -E 'strict_channel_history_refuses_stale_and_page_only_before_token_lookup .*ok' "$RUNNER_TEMP/channel-history.log"
+          cargo test --locked -p teams-core --test engine
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Verify Microsoft host registry
+        run: cargo test --locked -p chatsvc --test internal_endpoints
