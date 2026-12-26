@@ -960,6 +960,7 @@ enum FolderCreatePhase {
 struct FolderCreateOperation {
     anchor: FolderCreateAnchor,
     phase: FolderCreatePhase,
+    terminal_error: Option<StrictFolderCreateError>,
     pending: Option<StrictFolderCreateTarget>,
     receipts: Vec<StrictCreatedFolder>,
     admitted_names: HashSet<(String, String)>,
@@ -977,6 +978,7 @@ impl FolderCreateOperation {
         Ok(Self {
             anchor,
             phase: FolderCreatePhase::Ready(OriginalRevision::Initial),
+            terminal_error: None,
             pending: None,
             receipts: Vec::new(),
             admitted_names: HashSet::new(),
@@ -1029,6 +1031,7 @@ impl FolderCreateOperation {
         }
         self.pending = Some(target);
         self.phase = FolderCreatePhase::Prepared(revision);
+        self.terminal_error = None;
         Ok(())
     }
 
@@ -1062,6 +1065,9 @@ impl FolderCreateOperation {
         verify_ancestry(target, channel_root, original_fixed, ancestors, revision)?;
         admit_absent_name(named_status)?;
         self.phase = FolderCreatePhase::Dispatched;
+        // Once dispatch may occur, preserve uncertainty until a recognized
+        // conflict or exact independently verified receipt replaces it.
+        self.terminal_error = Some(StrictFolderCreateError::Unconfirmed);
         Ok(target)
     }
 
@@ -1085,7 +1091,10 @@ impl FolderCreateOperation {
             .pending
             .take()
             .ok_or(StrictFolderCreateError::Unconfirmed)?;
-        post_status(status, post)?;
+        if let Err(error) = post_status(status, post) {
+            self.terminal_error = Some(error);
+            return Err(error);
+        }
         let unknown = || StrictFolderCreateError::Unconfirmed;
         verify_ancestry(
             &target,
@@ -1102,16 +1111,20 @@ impl FolderCreateOperation {
         )?;
         self.receipts.push(receipt.clone());
         self.phase = FolderCreatePhase::Ready(OriginalRevision::Later);
+        self.terminal_error = None;
         Ok(receipt)
     }
 
     fn stop(&mut self) -> StrictFolderCreateError {
-        let error = if self.phase == FolderCreatePhase::Dispatched {
-            StrictFolderCreateError::Unconfirmed
-        } else {
-            StrictFolderCreateError::Stopped
-        };
+        let error = self.terminal_error.unwrap_or(
+            if self.phase == FolderCreatePhase::Dispatched {
+                StrictFolderCreateError::Unconfirmed
+            } else {
+                StrictFolderCreateError::Stopped
+            },
+        );
         self.phase = FolderCreatePhase::Terminal;
+        self.terminal_error = Some(error);
         self.pending = None;
         error
     }
@@ -1235,7 +1248,36 @@ async fn create_folder_step(
 /// only by the synthetic loopback tests. Check original ancestry before
 /// the name observation, then again immediately before dispatch. All reads,
 /// including post verification, share one absolute deadline and body budget.
+struct FolderStepDropGuard<'a> {
+    operation: &'a mut FolderCreateOperation,
+    completed: bool,
+}
+impl Drop for FolderStepDropGuard<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.operation.stop();
+        }
+    }
+}
+
 async fn create_folder_step_from(
+    client: &reqwest::Client,
+    session: &Session,
+    operation: &mut FolderCreateOperation,
+    cancelled: &AtomicBool,
+    token: &str,
+    deadline: Instant,
+    base: &str,
+) -> Result<StrictCreatedFolder> {
+    let mut guard = FolderStepDropGuard { operation, completed: false };
+    let result = create_folder_step_inner(
+        client, session, &mut *guard.operation, cancelled, token, deadline, base,
+    ).await;
+    guard.completed = true;
+    result
+}
+
+async fn create_folder_step_inner(
     client: &reqwest::Client,
     session: &Session,
     operation: &mut FolderCreateOperation,
@@ -2227,6 +2269,60 @@ mod tests {
             assert_eq!(operation.phase, FolderCreatePhase::Terminal);
             assert!(operation.receipts.is_empty());
             assert!(operation.prepare(&[], "Upload").is_err());
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn strict_folder_native_step_dropped_future_stops_and_preserves_uncertainty() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for after_dispatch in [false, true] {
+            let root = folder("original", "channel-parent", "Documents", "v1");
+            let responses = if after_dispatch { step_before(&root) } else { Vec::new() };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(async move {
+                for response in responses {
+                    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await.unwrap().unwrap();
+                    assert!(read_http_request(&mut stream).await.starts_with("GET "));
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                    stream.shutdown().await.unwrap();
+                }
+                let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await.unwrap().unwrap();
+                let request = read_http_request(&mut stream).await;
+                assert!(request.starts_with(if after_dispatch { "POST " } else { "GET " }));
+                ready_tx.send(()).unwrap();
+                let mut buf = [0; 1];
+                let result = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await.unwrap();
+                assert!(matches!(result, Ok(0) | Err(_)));
+                assert!(tokio::time::timeout(Duration::from_millis(150), listener.accept()).await.is_err());
+            });
+            let session = test_session().await;
+            let cancelled = AtomicBool::new(false);
+            let client = strict_content::client().unwrap();
+            let mut operation = FolderCreateOperation::new(step_anchor(session.cache_key(), &root)).unwrap();
+            operation.prepare(&[], "Upload").unwrap();
+            {
+                let mut step = Box::pin(create_folder_step_from(
+                    &client, &session, &mut operation, &cancelled,
+                    "synthetic-token", preflight_deadline(), &base,
+                ));
+                tokio::select! {
+                    _ = &mut step => panic!("stalled request unexpectedly completed"),
+                    ready = tokio::time::timeout(Duration::from_secs(3), ready_rx) => {
+                        ready.unwrap().unwrap();
+                    }
+                }
+                // Drop the future itself, without setting the cooperative flag.
+            }
+            assert_eq!(operation.phase, FolderCreatePhase::Terminal);
+            assert!(operation.pending.is_none());
+            assert!(operation.receipts.is_empty());
+            let expected = if after_dispatch { StrictFolderCreateError::Unconfirmed } else { StrictFolderCreateError::Stopped };
+            assert_eq!(operation.stop(), expected);
+            assert_eq!(operation.prepare(&[], "Upload"), Err(expected));
+            assert_eq!(operation.stop(), expected);
             server.await.unwrap();
         }
     }
