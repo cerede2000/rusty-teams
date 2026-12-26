@@ -51,7 +51,7 @@ pub(super) fn image_id(token: &InlineToken) -> Option<u64> {
     token.id().strip_prefix(IMAGE_TOKEN_PREFIX)?.parse().ok()
 }
 
-struct AttachmentPickerContext {
+pub(super) struct AttachmentPickerContext {
     identity: Arc<()>,
     conversation: Option<String>,
     thread: Option<String>,
@@ -868,5 +868,26 @@ impl Composer {
             self.start_upload(job, cx);
         }
         cx.notify();
+    }
+}
+
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    #[test]
+    fn refusing_a_share_job_keeps_the_existing_uploaded_identity() {
+        let uploaded = UploadedFile {
+            drive_id: "drive".into(), item_id: "item".into(), name: "file.txt".into(),
+            web_url: "https://contoso.sharepoint.com/sites/demo/file.txt".into(),
+            web_dav_url: None, etag: "v1".into(), home_drive: false,
+        };
+        let job = UploadJob {
+            id: 1, name: "file.txt".into(), bytes: Arc::new(vec![1]),
+            kind: JobKind::Share(uploaded.clone()),
+        };
+        assert!(matches!(refused_file_job(&job), UploadResult::ShareFailed(actual) if actual == uploaded));
+        let upload = UploadJob { kind: JobKind::Upload, ..job };
+        assert!(matches!(refused_file_job(&upload), UploadResult::Failed));
     }
 }
