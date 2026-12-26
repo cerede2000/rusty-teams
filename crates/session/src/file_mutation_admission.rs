@@ -59,7 +59,7 @@ impl FileMutationAdmission {
         Ok(FolderImportLease {
             admission: self.clone(),
             identity,
-            cancelled: Arc::new(AtomicBool::new(false)),
+            cancelled: FolderImportCancellation(Arc::new(AtomicBool::new(false))),
         })
     }
 }
@@ -90,17 +90,32 @@ impl Drop for OrdinaryFileLease {
 pub(crate) struct FolderImportLease {
     admission: FileMutationAdmission,
     identity: Arc<()>,
-    cancelled: Arc<AtomicBool>,
+    cancelled: FolderImportCancellation,
+}
+
+/// Monotonic cancel-only capability. It can be copied to an org/picker
+/// owner without revealing a mutable flag or permitting a reset.
+#[derive(Clone)]
+pub(crate) struct FolderImportCancellation(Arc<AtomicBool>);
+
+impl FolderImportCancellation {
+    pub(crate) fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
 }
 
 impl FolderImportLease {
-    pub(crate) fn cancellation(&self) -> &Arc<AtomicBool> {
-        &self.cancelled
+    pub(crate) fn cancellation(&self) -> FolderImportCancellation {
+        self.cancelled.clone()
     }
 
     pub(crate) fn is_current(&self, admission: &FileMutationAdmission) -> bool {
         if !Arc::ptr_eq(&self.admission.state, &admission.state)
-            || self.cancelled.load(Ordering::Acquire)
+            || self.cancelled.is_cancelled()
         {
             return false;
         }
@@ -108,14 +123,14 @@ impl FolderImportLease {
             !state.failed
                 && state.ordinary == 0
                 && state.import.as_ref().is_some_and(|identity| Arc::ptr_eq(identity, &self.identity))
-                && !self.cancelled.load(Ordering::Acquire)
+                && !self.cancelled.is_cancelled()
         })
     }
 }
 
 impl Drop for FolderImportLease {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
+        self.cancelled.cancel();
         if let Ok(mut state) = self.admission.state.lock() {
             if state.import.as_ref().is_some_and(|identity| Arc::ptr_eq(identity, &self.identity)) {
                 state.import = None;
@@ -157,13 +172,13 @@ mod tests {
         let import = gate.try_import().unwrap();
         assert!(!import.is_current(&foreign));
         assert!(foreign.try_import().is_ok());
-        let cancel = import.cancellation().clone();
-        cancel.store(true, Ordering::Release);
+        let cancel = import.cancellation();
+        cancel.cancel();
         assert!(!import.is_current(&gate));
         assert!(matches!(gate.try_import(), Err(FileAdmissionError::Busy)));
         assert!(matches!(gate.try_ordinary(), Err(FileAdmissionError::Busy)));
         drop(import);
-        assert!(cancel.load(Ordering::Acquire));
+        assert!(cancel.is_cancelled());
         assert!(gate.try_import().is_ok());
     }
 
@@ -171,7 +186,7 @@ mod tests {
     fn file_mutation_admission_owner_moves_to_worker_without_accidental_release() {
         let gate = FileMutationAdmission::default();
         let import = gate.try_import().unwrap();
-        let cancel = import.cancellation().clone();
+        let cancel = import.cancellation();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (finish_tx, finish_rx) = std::sync::mpsc::channel();
         let worker_gate = gate.clone();
@@ -183,7 +198,7 @@ mod tests {
             drop(import);
         });
         ready_rx.recv().unwrap();
-        cancel.store(true, Ordering::Release);
+        cancel.cancel();
         assert!(matches!(gate.try_ordinary(), Err(FileAdmissionError::Busy)));
         finish_tx.send(()).unwrap();
         worker.join().unwrap();
