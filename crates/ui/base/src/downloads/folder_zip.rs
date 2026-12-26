@@ -13,6 +13,8 @@ use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use super::{BulkDestination, PartFile};
 
+pub mod bridge;
+
 const MAX_ENTRIES: usize = 500;
 const MAX_DEPTH: usize = 16;
 // Initial supported archive size leaves ample room for local/central headers
@@ -180,13 +182,18 @@ fn check_cancel(cancelled: &AtomicBool) -> io::Result<()> {
 /// This synchronous primitive has no network or user-facing caller. A future
 /// asynchronous orchestrator must bound its readers and overall time; this
 /// function bounds emitted bytes, not a blocking reader's latency.
+/// Positive source verification returns a check valid until local publication.
+/// It must not retain credentials and must be safe to run on the blocking
+/// writer. The check is evaluated before every no-clobber attempt.
+pub type ZipPublicationCheck = Box<dyn Fn() -> bool + Send + Sync>;
+
 pub fn write_folder_zip<R: Read>(
     plan: &FolderZipPlan,
     target: &Path,
     destination: BulkDestination,
     cancelled: &AtomicBool,
     mut open_file: impl FnMut(&FolderZipEntry) -> io::Result<R>,
-    verify_before_publish: impl FnOnce() -> io::Result<()>,
+    verify_before_publish: impl FnOnce() -> io::Result<ZipPublicationCheck>,
 ) -> io::Result<PathBuf> {
     check_cancel(cancelled)?;
     let name = target
@@ -256,7 +263,7 @@ pub fn write_folder_zip<R: Read>(
     // The future owning async operation must positively verify the complete
     // remote manifest after the central directory has been written, even for
     // an empty folder. Channel closure or failure must return an error.
-    verify_before_publish()?;
+    let verified = verify_before_publish()?;
     check_cancel(cancelled)?;
     // No signed URL as origin metadata. Bound name attempts and recheck
     // cancellation before each no-replace call. Publication remains cooperative,
@@ -265,7 +272,13 @@ pub fn write_folder_zip<R: Read>(
         true,
         |path| super::mark_internet(path, None),
         Some(MAX_NAMES),
-        || check_cancel(cancelled),
+        || {
+            check_cancel(cancelled)?;
+            if !verified() {
+                return Err(io::Error::other("folder archive context changed"));
+            }
+            Ok(())
+        },
     )
 }
 
@@ -282,7 +295,9 @@ mod tests {
         cancelled: &AtomicBool,
         open_file: impl FnMut(&FolderZipEntry) -> io::Result<R>,
     ) -> io::Result<PathBuf> {
-        super::write_folder_zip(plan, target, destination, cancelled, open_file, || Ok(()))
+        super::write_folder_zip(plan, target, destination, cancelled, open_file, || {
+            Ok(Box::new(|| true))
+        })
     }
 
     fn entry(id: &str, path: &[&str], kind: FolderZipKind) -> FolderZipEntry {
@@ -509,12 +524,38 @@ mod tests {
                 |_| Ok(Broken(false)),
                 || {
                     verified.store(true, Ordering::Release);
-                    Ok(())
+                    Ok(Box::new(|| true))
                 }
             )
             .is_err()
         );
         assert!(!verified.load(Ordering::Acquire));
+        assert!(!target.exists());
+        no_parts(directory.path());
+    }
+
+    #[test]
+    fn folder_zip_rechecks_publication_context_at_claim() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("Archive.zip");
+        let plan =
+            FolderZipPlan::new(vec![entry("r", &["Archive"], FolderZipKind::Folder)]).unwrap();
+        let checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let captured = checks.clone();
+        let result = super::write_folder_zip(
+            &plan,
+            &target,
+            BulkDestination::confirm(directory.path()).unwrap(),
+            &AtomicBool::new(false),
+            |_| -> io::Result<Cursor<Vec<u8>>> { panic!("no file") },
+            move || {
+                Ok(Box::new(move || {
+                    captured.fetch_add(1, Ordering::AcqRel) == 0
+                }))
+            },
+        );
+        assert!(result.is_err());
+        assert!(checks.load(Ordering::Acquire) >= 2);
         assert!(!target.exists());
         no_parts(directory.path());
     }
@@ -574,7 +615,7 @@ mod tests {
             |_| -> io::Result<Cursor<Vec<u8>>> { panic!("no file") },
             || {
                 cancel.store(true, Ordering::Release);
-                Ok(())
+                Ok(Box::new(|| true))
             },
         );
         assert!(result.is_err() && !target.exists());
@@ -586,7 +627,10 @@ mod tests {
             BulkDestination::confirm(directory.path()).unwrap(),
             &cancel,
             |_| -> io::Result<Cursor<Vec<u8>>> { panic!("no file") },
-            || fs::write(&target, b"competitor"),
+            || {
+                fs::write(&target, b"competitor")?;
+                Ok(Box::new(|| true))
+            },
         )
         .unwrap();
         assert_ne!(path, target);
@@ -612,7 +656,8 @@ mod tests {
                 |_| -> io::Result<Cursor<Vec<u8>>> { panic!("no file") },
                 || {
                     fs::rename(&approved_path, &moved)?;
-                    fs::create_dir(&approved_path)
+                    fs::create_dir(&approved_path)?;
+                    Ok(Box::new(|| true))
                 }
             )
             .is_err()
