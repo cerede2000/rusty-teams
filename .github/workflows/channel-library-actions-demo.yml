@@ -1,17 +1,17 @@
-name: Strict selected archive forest validation
+name: Selected archive context and state validation
 on:
   push:
-    branches: [ci/1127-selected-archive-strict-forest]
+    branches: [ci/1127-selected-archive-state]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-selected-archive-strict-forest
+  group: library-selected-archive-state
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 172fdde805dacbdf32bed244d87cef7746a03fd2
+  SOURCE_SHA: 98452b1637a5af1db1d4edce61e7acae162a751f
 jobs:
   demo:
     name: Linux folder ZIP validation
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/session/src/strict_archive_metadata.rs crates/session/src/strict_permissions.rs crates/session/src/session.rs crates/session/src/lib.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/session/src/strict_archive_metadata.rs crates/session/src/strict_permissions.rs crates/session/src/session.rs crates/session/src/lib.rs crates/core/src/library_selected_archive.rs crates/core/src/lib.rs crates/ui/state/src/folder_archive.rs
       - name: Validate manifest and full libraries
         run: |
           set -o pipefail
@@ -62,6 +62,8 @@ jobs:
           grep -E 'selected_archive_strict_traversal_rejects_changed_stopped_or_alias_without_partial_plan .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'selected_archive_strict_traversal_bounds_total_across_all_roots .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'selected_archive_native_entry_refuses_page_only_and_stale_before_metadata .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'selected_archive_context_refuses_page_only_unknown_and_direct_selection_mismatch .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'selected_archive_context_stopped_changed_team_and_dropped_engine_never_read .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
       - name: Validate local archive and existing downloads
         run: |
           set -o pipefail
@@ -74,5 +76,11 @@ jobs:
           grep -E 'selected_zip_rejects_unapproved_collision_missing_parent_and_aggregate_size .*ok' "$RUNNER_TEMP/folder-zip.log"
           grep -E 'selected_zip_last_file_failure_never_publishes_any_archive .*ok' "$RUNNER_TEMP/folder-zip.log"
           git diff --exit-code HEAD -- Cargo.lock
+      - name: Validate native and demo archive state
+        run: |
+          set -o pipefail
+          cargo test --locked --lib -p app-state folder_archive 2>&1 | tee "$RUNNER_TEMP/selected-state.log"
+          grep -E 'selected_archive_demo_actual_multiple_roots_and_direct_file .*ok' "$RUNNER_TEMP/selected-state.log"
+          grep -E 'folder_archive_demo_actual_nested_library_uses_verified_bridge .*ok' "$RUNNER_TEMP/selected-state.log"
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
