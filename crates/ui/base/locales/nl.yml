@@ -976,6 +976,15 @@ regional:
     tw: Taiwan
     us: Verenigde Staten
 shared_tab:
+  cache_scanned: "%{count} berichten in de cache doorzocht. Resultaten kunnen onvolledig zijn."
+  cache_more: "Meer berichten uit de cache laden"
+  cache_end: "Einde van de lokale cache"
+  cache_limit: "Lokale zoeklimiet bereikt"
+  cache_error: "De lokale cache kon niet worden gelezen."
+  cache_loading: "Lokale cache lezen…"
+  cache_page: "%{count} resultaten · Pagina %{page} van %{pages}"
+  cache_previous: "Vorige pagina"
+  cache_next: "Volgende pagina"
   access_overview: "Toegangsoverzicht (alleen-lezen)"
   access_disclaimer: "Toont de deelmachtigingen die voor uw account zijn geretourneerd. Resultaten kunnen onvolledig zijn, overgenomen machtigingen kunnen ontbreken en links verlopen zijn. Wijzigen is hier niet mogelijk."
   access_loading: "Toegangsinformatie laden…"
