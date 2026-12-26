@@ -451,6 +451,7 @@ pub fn render_access_overview(
     state: AccessOverviewView<'_>,
     run: &SharedRun,
 ) -> AnyElement {
+    let close_run = run.clone();
     let title = h_flex()
         .w_full()
         .items_center()
@@ -471,13 +472,17 @@ pub fn render_access_overview(
                     .child(tr("title_bar.demo")),
             )
         })
-        .child(tool_button(
-            "access-overview-close",
-            tr("common.close"),
-            IconName::X,
-            SharedCommand::CloseAccessOverview,
-            run,
-        ));
+        .child(
+            Button::new("access-overview-close")
+                .ghost()
+                .compact()
+                .icon(IconName::X)
+                .label(tr("common.close"))
+                .tab_stop(true)
+                .on_click(move |_, window, cx| {
+                    close_run(SharedCommand::CloseAccessOverview, window, cx)
+                }),
+        );
     let body = match state {
         AccessOverviewView::Loading => div()
             .text_color(theme::text_muted())
@@ -1660,6 +1665,40 @@ mod tests {
             true,
         );
     }
+    struct AccessPanelHarness {
+        commands: Rc<RefCell<Vec<SharedCommand>>>,
+    }
+    impl Render for AccessPanelHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let commands = self.commands.clone();
+            let run: SharedRun = Rc::new(move |command, _, _| commands.borrow_mut().push(command));
+            div().size_full().tab_group().child(render_access_overview(
+                "Report.docx",
+                false,
+                AccessOverviewView::Loading,
+                &run,
+            ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn library_access_overview_close_is_keyboard_reachable(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let commands = commands.clone();
+            move |_, _| AccessPanelHarness { commands }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(&*commands.borrow(), &[SharedCommand::CloseAccessOverview]);
+    }
+
     struct MessageRowHarness {
         item: crate::channel_files::SharedItem,
         commands: Rc<RefCell<Vec<SharedCommand>>>,
