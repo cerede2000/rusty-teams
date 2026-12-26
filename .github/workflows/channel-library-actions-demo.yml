@@ -225,8 +225,14 @@ jobs:
           sleep 1
           shot screenshots/demo-file-download-menu.png
           click_label screenshots/demo-file-download-menu.png "Download" 300 130 1270 790
-          sleep 1
+          sleep 2
           shot screenshots/demo-file-history.png
+          # An already-visible transient peek may disappear during pointer activity; reopen persistent history if needed.
+          if ! locate screenshots/demo-file-history.png "Downloads" 660 40 1180 100 >/dev/null; then
+            xdotool mousemove 1162 24 click 1
+            sleep 1
+            shot screenshots/demo-file-history.png
+          fi
           locate screenshots/demo-file-history.png "Screenshots.zip" 660 80 1180 450
           locate screenshots/demo-file-history.png "Specs 1 zip" 660 80 1180 450
           python3 - "$TMPDIR/rusty-teams-demo/Specs (1).zip" <<'PY' > screenshots/ARCHIVE-CHECKS.txt
