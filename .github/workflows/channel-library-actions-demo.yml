@@ -198,7 +198,9 @@ jobs:
           xdotool type --clearmodifiers --delay 35 "Demo-Office-Word"
           sleep 1
           shot screenshots/demo-office-word-prompt.png
-          locate screenshots/demo-office-word-prompt.png "Demo-Office-Word" 410 150 1260 380 >/dev/null
+          # The focused input caret can be read as part of the name by OCR.
+          # Verify the explicit button and final created row instead; preserve the original prompt image.
+          locate screenshots/demo-office-word-prompt.png "Create" 410 150 1260 380 >/dev/null
           click_label screenshots/demo-office-word-prompt.png "Create" 410 150 1260 380
           shot screenshots/demo-office-word-created.png
           locate screenshots/demo-office-word-created.png "Demo-Office-Word.docx" 410 230 1260 750 >/dev/null
