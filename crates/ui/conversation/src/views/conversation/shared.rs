@@ -1,3 +1,4 @@
+use app_base::blank_office::{BlankOfficeKind, blank_office_document};
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -130,6 +131,7 @@ struct OfficeCreateIdentity {
     demo: bool,
     engine: Option<Weak<Engine>>,
     store: Weak<store::Store>,
+    session: Option<teams_core::SessionEpochGuard>,
 }
 
 struct OfficeCreatePrompt {
@@ -555,12 +557,17 @@ impl ConversationView {
     pub(super) fn reset_channel_tabs(&mut self, cx: &mut Context<Self>) {
         self.pane = ChannelPane::Posts;
         self.tab_links.clear();
+        // Keep the busy owner across a conversation reset until the already
+        // dispatched operation returns. Its flag is cancelled synchronously.
+        self.shared.cancel_office_create();
+        let office_pending = self.shared.office_pending.take();
         self.shared = SharedState {
             generation: self.shared.generation + 1,
             message_generation: self.shared.message_generation + 1,
             mutation_running: self.shared.mutation_running,
             uploads_running: self.shared.uploads_running,
             creations_running: self.shared.creations_running,
+            office_pending,
             ..SharedState::default()
         };
         if self.channel_details_open {
@@ -1915,6 +1922,7 @@ impl ConversationView {
         if !self.library_mutation_allowed(cx)
             || self.covered
             || self.shared.path.is_none()
+            || self.shared.new_folder_open
             || self.shared.pending_folder_archive.is_some()
             || self.access_overview_active(cx)
         {
@@ -1937,14 +1945,20 @@ impl ConversationView {
     fn office_same_account(&self, identity: &OfficeCreateIdentity, cx: &App) -> bool {
         let state = self.app.read(cx);
         let same_engine = if identity.demo {
-            identity.engine.is_none() && state.engine.is_none()
+            identity.engine.is_none() && state.engine.is_none() && identity.session.is_none()
         } else {
             identity
                 .engine
                 .as_ref()
                 .and_then(Weak::upgrade)
                 .zip(state.engine.as_ref())
-                .is_some_and(|(previous, current)| Arc::ptr_eq(&previous, current))
+                .is_some_and(|(previous, current)| {
+                    Arc::ptr_eq(&previous, current)
+                        && identity.session.as_ref().is_some_and(|guard| {
+                            guard.is_current()
+                                && current.remote().session().cache_key() == guard.expected_key()
+                        })
+                })
         };
         state.shown
             && state.org_visibility_epoch() == identity.org_epoch
@@ -2012,18 +2026,22 @@ impl ConversationView {
                     demo: state.mode.demo,
                     engine: state.engine.as_ref().map(Arc::downgrade),
                     store: Arc::downgrade(&state.store),
+                    session: state.engine.as_ref().and_then(|engine| {
+                        let session = engine.remote().session();
+                        session.epoch_guard(session.cache_key())
+                    }),
                 },
                 native,
             )
         };
-        if !identity.demo && native.is_none() {
+        if !identity.demo && (native.is_none() || identity.session.is_none()) {
             self.show_notice(&tr("shared_tab.office_create_failed"), cx);
             return;
         }
         self.shared.clear_edit();
         let input = localized_input(|| tr("shared_tab.name"), window, cx);
-        self.office_create_subscription =
-            Some(cx.subscribe_in(&input, window, Self::on_office_create_event));
+        // Only the explicit Create button (including keyboard activation)
+        // submits; Enter in the name input may be part of IME composition.
         self.office_create_input = Some(input.clone());
         self.shared.office_prompt = Some(OfficeCreatePrompt {
             identity,
@@ -2035,23 +2053,6 @@ impl ConversationView {
             input.focus(window, cx);
         });
         cx.notify();
-    }
-
-    fn on_office_create_event(
-        &mut self,
-        input: &Entity<InputState>,
-        event: &InputEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self
-            .office_create_input
-            .as_ref()
-            .is_some_and(|active| active.entity_id() == input.entity_id())
-            && matches!(event, InputEvent::PressEnter { .. })
-        {
-            self.start_office_create(self.shared.generation, cx);
-        }
     }
 
     fn start_office_create(&mut self, generation: u64, cx: &mut Context<Self>) {
@@ -2181,7 +2182,15 @@ impl ConversationView {
                     .take()
                     .expect("owned office create");
                 let same_account = this.office_same_account(&pending.identity, cx);
-                let current = this.office_identity_current(&pending.identity, cx);
+                // A local filter/refresh or leave-and-return can change the
+                // generation without changing the exact cached parent. Refresh
+                // that parent only; preserve the current pane and Messages query.
+                let same_folder = same_account
+                    && this
+                        .shared
+                        .path
+                        .as_ref()
+                        .is_some_and(|path| path.current() == &pending.identity.folder);
                 let refresh = matches!(&result, Ok(_) | Err(SmallLibraryCreateError::Unconfirmed));
                 if same_account {
                     if let Err(error) = &result {
@@ -2201,7 +2210,7 @@ impl ConversationView {
                         }
                     }
                 }
-                if current && refresh {
+                if same_folder && refresh {
                     this.load_library(cx);
                 }
                 cx.notify();
@@ -3679,6 +3688,31 @@ mod tests {
                 view.app.update(cx, |state, _| state.mode.read_only = true);
                 assert!(!view.office_create_available(cx));
                 assert_eq!(count(view), original + 3);
+                view.app.update(cx, |state, _| state.mode.read_only = false);
+                let state = view.app.read(cx);
+                let identity = super::OfficeCreateIdentity {
+                    conversation: view.channel_id().unwrap(),
+                    folder: view.shared.path.as_ref().unwrap().current().clone(),
+                    generation: view.shared.generation,
+                    org_epoch: state.org_visibility_epoch(),
+                    demo: true,
+                    engine: None,
+                    store: Arc::downgrade(&state.store),
+                    session: None,
+                };
+                let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                view.shared.office_pending = Some(super::PendingOfficeCreate {
+                    flag: flag.clone(),
+                    identity,
+                });
+                view.reset_channel_tabs(cx);
+                assert!(flag.load(std::sync::atomic::Ordering::Acquire));
+                assert!(view.shared.office_pending.is_some());
+                view.select_pane(ChannelPane::Shared, cx);
+                assert!(!view.office_create_available(cx));
+                assert!(!view.library_mutation_allowed(cx));
+                view.shared.office_pending.take();
+                assert!(view.office_create_available(cx));
             });
         })
         .unwrap();
