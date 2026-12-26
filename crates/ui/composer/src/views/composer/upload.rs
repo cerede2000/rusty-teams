@@ -1242,7 +1242,7 @@ mod admission_tests {
         UploadedFile {
             drive_id: "drive".into(), item_id: "item".into(), name: "file.txt".into(),
             web_url: "https://contoso.sharepoint.com/sites/demo/file.txt".into(),
-            web_dav_url: None, etag: "v1".into(), home_drive: false,
+            web_dav_url: None, etag: "\"{4F2A9C1E-0B7D-4C3A-9E55-1A2B3C4D5E6F},1\"".into(), home_drive: false,
         }
     }
 
