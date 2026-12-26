@@ -20,6 +20,18 @@ pub enum FolderDownloadApiError {
     Operation(FolderDownloadError),
 }
 
+impl SyncEngine<graph::Graph> {
+    /// Only the explicit channel-library workflow uses its original epoch
+    /// and cancellation guard; legacy attachment upload remains untouched.
+    pub async fn upload_library_file_guarded(
+        &self, folder: &DriveFolder, file_name: &str, choice: graph::LibraryUploadChoice,
+        bytes: &[u8], progress: impl Fn(u8) + Send + Sync,
+        expected_key: (u64, u64), cancelled: &AtomicBool,
+    ) -> Result<UploadedFile> {
+        Ok(self.remote.upload_library_file_guarded(folder, file_name, choice, bytes, &progress, expected_key, cancelled).await?)
+    }
+}
+
 impl<R: Remote> SyncEngine<R> {
     /// Native availability is only eligibility to attempt, not a promise the
     /// tenant supports direct authenticated Graph content.
