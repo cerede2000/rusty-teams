@@ -1671,13 +1671,14 @@ mod tests {
 
     use gpui_kit::{
         Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-        TestAppContext, Window, div,
+        TestAppContext, Window, div, px,
     };
     use teams_core::DriveEntry;
 
     use super::{
-        AccessOverviewView, FOLDER_COLORS, SharedCommand, SharedRun, entry_row, folder_badge_ink,
-        relative_luminance, render_access_overview, sharepoint_folder_color,
+        AccessOverviewView, FOLDER_COLORS, ROW_HEIGHT, SIDE_PADDING, SharedCommand, SharedRun,
+        entry_row, folder_badge_ink, relative_luminance, render_access_overview,
+        sharepoint_folder_color,
     };
     use crate::theme::Shade;
 
