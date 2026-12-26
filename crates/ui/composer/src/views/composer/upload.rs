@@ -9,8 +9,8 @@ use super::UploadHandle;
 
 use super::super::attachment_tray::{
     Destination, DoneFile, JobKind, LoadedFile, MAX_ATTACHMENTS, PasteAction, UploadJob,
-    UploadResult, names_of, paste_action, pasted_image_name,
-    prepare_fetched_image, prepare_pasted_image, read_attachment,
+    UploadResult, names_of, paste_action, pasted_image_name, prepare_fetched_image,
+    prepare_pasted_image, read_attachment,
 };
 use crate::remote_image::RemoteImage;
 use crate::runtime;
@@ -53,15 +53,25 @@ pub(super) fn image_id(token: &InlineToken) -> Option<u64> {
 
 impl AttachmentOwnerProof {
     fn matches(&self, file: &UploadedFile) -> bool {
-        self.drive_id == file.drive_id && self.item_id == file.item_id
-            && self.e_tag == file.etag && self.home_drive == file.home_drive
+        self.drive_id == file.drive_id
+            && self.item_id == file.item_id
+            && self.e_tag == file.etag
+            && self.home_drive == file.home_drive
     }
 
-    fn resolve(&self, state: &AppState) -> Option<(Arc<crate::backend::Engine>, teams_core::AttachmentWorkflowEpoch)> {
+    fn resolve(
+        &self,
+        state: &AppState,
+    ) -> Option<(
+        Arc<crate::backend::Engine>,
+        teams_core::AttachmentWorkflowEpoch,
+    )> {
         let store = self.store.upgrade()?;
         // Never issue a discard from an engine belonging to a now-hidden
         // or different account. Its proven original store can queue it.
-        if !state.shown || state.mode.demo || state.mode.read_only
+        if !state.shown
+            || state.mode.demo
+            || state.mode.read_only
             || state.mode.context != state::account_context::TeamsContext::Work
             || self.account.as_deref() != state.account.name()
             || !Arc::ptr_eq(&store, &state.store)
@@ -75,14 +85,18 @@ impl AttachmentOwnerProof {
         if let Some(engine) = self.engine.as_ref().and_then(Weak::upgrade)
             && Arc::ptr_eq(&engine, current)
         {
-            return self.session.as_ref().filter(|epoch| {
-                current.attachment_workflow_epoch_current(epoch, self.home_drive)
-            }).map(|epoch| (current.clone(), epoch.clone()));
+            return self
+                .session
+                .as_ref()
+                .filter(|epoch| current.attachment_workflow_epoch_current(epoch, self.home_drive))
+                .map(|epoch| (current.clone(), epoch.clone()));
         }
         // A verified Work reconnect may adopt a non-home file from its
         // exact same store. Home files require the original separately
         // proven home owner, or a fresh trusted draft restore.
-        if self.home_drive { return None; }
+        if self.home_drive {
+            return None;
+        }
         let epoch = current.capture_attachment_workflow_epoch().ok()?;
         Some((current.clone(), epoch))
     }
@@ -93,32 +107,43 @@ impl AttachmentOwnerProof {
 /// has not been proven. Never attempt remote deletion on a stale session.
 fn defer_unavailable_cleanup(file: &UploadedFile, store: Option<Arc<store::Store>>) {
     if !file.home_drive
-        && !file.drive_id.is_empty() && !file.item_id.is_empty()
+        && !file.drive_id.is_empty()
+        && !file.item_id.is_empty()
         && !matches!(file.etag.trim(), "" | "*")
         && !file.etag.chars().any(char::is_control)
         && let Some(store) = store
     {
         let discard = store::DiscardedUpload {
-            drive_id: file.drive_id.clone(), item_id: file.item_id.clone(), etag: file.etag.clone(),
+            drive_id: file.drive_id.clone(),
+            item_id: file.item_id.clone(),
+            etag: file.etag.clone(),
         };
         if store.queue_discard(&discard).is_ok() {
-            app_base::diagnostics::record("attachments: cleanup deferred to verified original store".to_owned());
+            app_base::diagnostics::record(
+                "attachments: cleanup deferred to verified original store".to_owned(),
+            );
             return;
         }
     }
-    app_base::diagnostics::record("attachments: cleanup skipped because original live owner is unavailable".to_owned());
+    app_base::diagnostics::record(
+        "attachments: cleanup skipped because original live owner is unavailable".to_owned(),
+    );
 }
 
 /// An explicitly discarded, proven original file only. The worker keeps
 /// the exact epoch and store captured by the UI and rechecks them before
 /// the Core method repeats the guard after its discard lock.
 fn discard_verified_attachment(
-    engine: Arc<crate::backend::Engine>, file: UploadedFile,
-    epoch: teams_core::AttachmentWorkflowEpoch, store: Weak<store::Store>,
+    engine: Arc<crate::backend::Engine>,
+    file: UploadedFile,
+    epoch: teams_core::AttachmentWorkflowEpoch,
+    store: Weak<store::Store>,
     inherited: Option<Arc<Vec<teams_core::OrdinaryFileLease>>>,
 ) {
-    if file.drive_id.is_empty() || file.item_id.is_empty()
-        || matches!(file.etag.trim(), "" | "*") || file.etag.chars().any(char::is_control)
+    if file.drive_id.is_empty()
+        || file.item_id.is_empty()
+        || matches!(file.etag.trim(), "" | "*")
+        || file.etag.chars().any(char::is_control)
     {
         defer_unavailable_cleanup(&file, None);
         return;
@@ -126,7 +151,9 @@ fn discard_verified_attachment(
     let ordinary = inherited.or_else(|| engine.begin_ordinary_file_workflow().ok().map(Arc::new));
     drop(runtime::spawn(async move {
         let _ordinary = ordinary;
-        if !store.upgrade().is_some_and(|owner| Arc::ptr_eq(&owner, engine.store()))
+        if !store
+            .upgrade()
+            .is_some_and(|owner| Arc::ptr_eq(&owner, engine.store()))
             || !engine.attachment_workflow_epoch_current(&epoch, file.home_drive)
         {
             defer_unavailable_cleanup(&file, store.upgrade());
@@ -141,25 +168,40 @@ impl UploadWorkflow {
         !state.mode.demo
             && state.mode.context == state::account_context::TeamsContext::Work
             && self.account.as_deref() == state.account.name()
-            && self.store.upgrade().is_some_and(|store| Arc::ptr_eq(&store, &state.store))
+            && self
+                .store
+                .upgrade()
+                .is_some_and(|store| Arc::ptr_eq(&store, &state.store))
     }
 
     fn live_session(&self) -> bool {
-        self.store.upgrade().is_some_and(|store| Arc::ptr_eq(&store, self.engine.store()))
-            && self.engine.attachment_workflow_epoch_current(&self.session, false)
+        self.store
+            .upgrade()
+            .is_some_and(|store| Arc::ptr_eq(&store, self.engine.store()))
+            && self
+                .engine
+                .attachment_workflow_epoch_current(&self.session, false)
     }
 
     fn matches_current_owner(&self, state: &AppState) -> bool {
-        state.shown && !state.mode.read_only && self.same_account_store(state)
+        state.shown
+            && !state.mode.read_only
+            && self.same_account_store(state)
             && self.live_session()
-            && state.engine.as_ref().is_some_and(|engine| Arc::ptr_eq(engine, &self.engine))
+            && state
+                .engine
+                .as_ref()
+                .is_some_and(|engine| Arc::ptr_eq(engine, &self.engine))
     }
 
     fn discard_known(&self, file: UploadedFile, live_owner: bool) {
         if live_owner && self.live_session() {
             discard_verified_attachment(
-                self.engine.clone(), file, self.session.clone(),
-                self.store.clone(), Some(self.ordinary.clone()),
+                self.engine.clone(),
+                file,
+                self.session.clone(),
+                self.store.clone(),
+                Some(self.ordinary.clone()),
             );
         } else {
             defer_unavailable_cleanup(&file, self.store.upgrade());
@@ -215,10 +257,15 @@ impl Composer {
         if state.mode.demo || state.mode.context != state::account_context::TeamsContext::Work {
             return;
         }
-        let owner = state.engine.as_ref()
+        let owner = state
+            .engine
+            .as_ref()
             .filter(|engine| Arc::ptr_eq(engine.store(), &state.store))
             .and_then(|engine| {
-                engine.capture_attachment_workflow_epoch().ok().map(|epoch| (Arc::downgrade(engine), epoch))
+                engine
+                    .capture_attachment_workflow_epoch()
+                    .ok()
+                    .map(|epoch| (Arc::downgrade(engine), epoch))
             });
         for item in self.tray.items() {
             if let Some(file) = self.tray.uploaded_file(item.id) {
@@ -226,8 +273,10 @@ impl Composer {
                 // so its provenance supersedes an old in-memory record.
                 self.attachment_owners.retain(|proof| !proof.matches(&file));
                 self.attachment_owners.push(AttachmentOwnerProof {
-                    drive_id: file.drive_id, item_id: file.item_id,
-                    e_tag: file.etag, home_drive: file.home_drive,
+                    drive_id: file.drive_id,
+                    item_id: file.item_id,
+                    e_tag: file.etag,
+                    home_drive: file.home_drive,
                     account: state.account.name().map(str::to_owned),
                     store: Arc::downgrade(&state.store),
                     engine: owner.as_ref().map(|(engine, _)| engine.clone()),
@@ -238,14 +287,22 @@ impl Composer {
     }
 
     pub(super) fn prune_attachment_owners(&mut self) {
-        let present: Vec<_> = self.tray.items().iter()
-            .filter_map(|item| self.tray.uploaded_file(item.id)).collect();
-        self.attachment_owners.retain(|proof| present.iter().any(|file| proof.matches(file)));
+        let present: Vec<_> = self
+            .tray
+            .items()
+            .iter()
+            .filter_map(|item| self.tray.uploaded_file(item.id))
+            .collect();
+        self.attachment_owners
+            .retain(|proof| present.iter().any(|file| proof.matches(file)));
     }
 
     pub(super) fn discard_uploaded(&mut self, files: Vec<UploadedFile>, cx: &App) {
         for file in files {
-            let proof = self.attachment_owners.iter().position(|proof| proof.matches(&file))
+            let proof = self
+                .attachment_owners
+                .iter()
+                .position(|proof| proof.matches(&file))
                 .map(|index| self.attachment_owners.swap_remove(index));
             if let Some(proof) = proof {
                 if let Some((engine, epoch)) = proof.resolve(self.app.read(cx)) {
@@ -285,8 +342,12 @@ impl Composer {
         }
         // Offline/new-chat images may still be read locally. Actual file
         // upload requires an engine and reserves again before its worker.
-        let Some(engine) = state.engine.as_ref() else { return Ok(Vec::new()); };
-        engine.begin_ordinary_file_workflow().map_err(|error| state::notice::short_error(&error))
+        let Some(engine) = state.engine.as_ref() else {
+            return Ok(Vec::new());
+        };
+        engine
+            .begin_ordinary_file_workflow()
+            .map_err(|error| state::notice::short_error(&error))
     }
 
     pub(super) fn attachment_picker_context(&self, cx: &App) -> Option<AttachmentPickerContext> {
@@ -321,8 +382,14 @@ impl Composer {
         })
     }
 
-    pub(super) fn attachment_picker_context_current(&self, original: &AttachmentPickerContext, cx: &App) -> bool {
-        let Some(current) = self.attachment_picker_context(cx) else { return false; };
+    pub(super) fn attachment_picker_context_current(
+        &self,
+        original: &AttachmentPickerContext,
+        cx: &App,
+    ) -> bool {
+        let Some(current) = self.attachment_picker_context(cx) else {
+            return false;
+        };
         Arc::ptr_eq(&original.identity, &current.identity)
             && original.conversation == current.conversation
             && original.thread == current.thread
@@ -334,13 +401,18 @@ impl Composer {
             && original.store.strong_count() > 0
             && match (&original.engine, &current.engine) {
                 (None, None) => true,
-                (Some(previous), Some(now)) => Weak::ptr_eq(previous, now) && previous.strong_count() > 0,
+                (Some(previous), Some(now)) => {
+                    Weak::ptr_eq(previous, now) && previous.strong_count() > 0
+                }
                 _ => false,
             }
             && match (&original.session, &current.session) {
                 (None, None) => true,
-                (Some(previous), Some(now)) => previous.is_current()
-                    && now.is_current() && previous.expected_key() == now.expected_key(),
+                (Some(previous), Some(now)) => {
+                    previous.is_current()
+                        && now.is_current()
+                        && previous.expected_key() == now.expected_key()
+                }
                 _ => false,
             }
     }
@@ -497,7 +569,8 @@ impl Composer {
                         this.tray.set_notice(tr("shared_tab.item_changed"));
                         cx.notify();
                     }
-                }).ok();
+                })
+                .ok();
             }
         })
         .detach();
@@ -873,7 +946,11 @@ impl Composer {
             return;
         };
         let state = self.app.read(cx);
-        if state.mode.read_only || !state.shown || (!state.mode.demo && state.mode.context != state::account_context::TeamsContext::Work) {
+        if state.mode.read_only
+            || !state.shown
+            || (!state.mode.demo
+                && state.mode.context != state::account_context::TeamsContext::Work)
+        {
             self.tray.finish_upload(job.id, refused_file_job(&job));
             return;
         }
@@ -894,7 +971,10 @@ impl Composer {
             return;
         }
         let session_guard = match &job.kind {
-            JobKind::Share(uploaded) => self.attachment_owners.iter().find(|proof| proof.matches(uploaded))
+            JobKind::Share(uploaded) => self
+                .attachment_owners
+                .iter()
+                .find(|proof| proof.matches(uploaded))
                 .and_then(|proof| proof.resolve(state))
                 .filter(|(owner, _)| Arc::ptr_eq(owner, &engine))
                 .map(|(_, epoch)| epoch),
@@ -917,7 +997,13 @@ impl Composer {
                 return;
             }
         };
-        let workflow = Arc::new(UploadWorkflow { engine: engine.clone(), ordinary, session: session_guard, account, store });
+        let workflow = Arc::new(UploadWorkflow {
+            engine: engine.clone(),
+            ordinary,
+            session: session_guard,
+            account,
+            store,
+        });
         let worker_workflow = workflow.clone();
         let id = job.id;
         let (event_sender, mut event_receiver) =
@@ -944,7 +1030,10 @@ impl Composer {
                             .await;
                         match uploaded {
                             Ok(uploaded) => {
-                                if event_sender.send(UploadEvent::Uploaded(uploaded.clone())).is_err() {
+                                if event_sender
+                                    .send(UploadEvent::Uploaded(uploaded.clone()))
+                                    .is_err()
+                                {
                                     // No receiver can own this upload now. Do
                                     // not continue with a separate sharing write.
                                     return UploadResult::ShareFailed(uploaded);
@@ -965,7 +1054,10 @@ impl Composer {
                     return UploadResult::Failed;
                 };
                 if !_ordinary_workflow.live_session()
-                    || !engine.attachment_workflow_epoch_current(&_ordinary_workflow.session, uploaded.home_drive)
+                    || !engine.attachment_workflow_epoch_current(
+                        &_ordinary_workflow.session,
+                        uploaded.home_drive,
+                    )
                 {
                     return UploadResult::ShareFailed(uploaded);
                 }
@@ -991,10 +1083,18 @@ impl Composer {
             if let Err(lost) = finished_sender.send(UploadEvent::Finished(result))
                 && Self::event_has_remote(&lost.0)
             {
-                app_base::diagnostics::record("attachments: completed upload event lost; no automatic deletion".to_owned());
+                app_base::diagnostics::record(
+                    "attachments: completed upload event lost; no automatic deletion".to_owned(),
+                );
             }
         });
-        self.uploads.insert(id, UploadHandle::Network { abort: handle, workflow: workflow.clone() });
+        self.uploads.insert(
+            id,
+            UploadHandle::Network {
+                abort: handle,
+                workflow: workflow.clone(),
+            },
+        );
         cx.spawn(async move |this, cx| {
             while let Some(event) = event_receiver.recv().await {
                 let known_remote = Self::event_has_remote(&event);
@@ -1032,7 +1132,12 @@ impl Composer {
             Some(UploadHandle::Network { workflow: active, .. }) if Arc::ptr_eq(active, workflow))
     }
 
-    fn end_network_upload(&mut self, id: u64, workflow: &Arc<UploadWorkflow>, cx: &mut Context<Self>) {
+    fn end_network_upload(
+        &mut self,
+        id: u64,
+        workflow: &Arc<UploadWorkflow>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.exact_network_upload(id, workflow) {
             return;
         }
@@ -1041,7 +1146,10 @@ impl Composer {
             handle.cancel();
         }
         if same_owner {
-            let result = self.tray.uploaded_file(id).map(UploadResult::ShareFailed)
+            let result = self
+                .tray
+                .uploaded_file(id)
+                .map(UploadResult::ShareFailed)
                 .unwrap_or(UploadResult::Failed);
             self.tray.finish_upload(id, result);
             cx.notify();
@@ -1051,8 +1159,11 @@ impl Composer {
     // Picker identity is deliberately not consulted here. Editing can
     // invalidate a picker while the exact upload and retained tray survive.
     fn receive_network_upload_event(
-        &mut self, id: u64, workflow: &Arc<UploadWorkflow>,
-        event: UploadEvent, cx: &mut Context<Self>,
+        &mut self,
+        id: u64,
+        workflow: &Arc<UploadWorkflow>,
+        event: UploadEvent,
+        cx: &mut Context<Self>,
     ) -> (Option<UploadedFile>, bool, bool) {
         if !self.exact_network_upload(id, workflow) {
             return (None, false, false);
@@ -1069,7 +1180,10 @@ impl Composer {
         }
         let live_owner = workflow.matches_current_owner(state);
         let orphan = match event {
-            UploadEvent::Progress(percent) => { self.tray.set_progress(id, percent); None }
+            UploadEvent::Progress(percent) => {
+                self.tray.set_progress(id, percent);
+                None
+            }
             UploadEvent::Uploaded(uploaded) => self.tray.mark_uploaded(id, uploaded),
             UploadEvent::Finished(result) => self.finish_upload(id, result),
         };
@@ -1083,7 +1197,9 @@ impl Composer {
     fn event_has_remote(event: &UploadEvent) -> bool {
         match event {
             UploadEvent::Uploaded(_) | UploadEvent::Finished(UploadResult::ShareFailed(_)) => true,
-            UploadEvent::Finished(UploadResult::Done(done) | UploadResult::NotShared(done)) => done.uploaded.is_some(),
+            UploadEvent::Finished(UploadResult::Done(done) | UploadResult::NotShared(done)) => {
+                done.uploaded.is_some()
+            }
             _ => false,
         }
     }
@@ -1165,13 +1281,12 @@ impl Composer {
     }
 }
 
-
 #[cfg(test)]
 mod admission_tests {
     use super::{
-        AppState, AttachmentOwnerProof, Composer, Destination, DoneFile, EditPreview,
-        JobKind, LoadedFile, UploadEvent, UploadHandle, UploadJob, UploadResult,
-        UploadWorkflow, UploadedFile, refused_file_job, runtime,
+        AppState, AttachmentOwnerProof, Composer, Destination, DoneFile, EditPreview, JobKind,
+        LoadedFile, UploadEvent, UploadHandle, UploadJob, UploadResult, UploadWorkflow,
+        UploadedFile, refused_file_job, runtime,
     };
     use gpui_kit::{AppContext as _, Context, TestAppContext, WindowOptions};
     use std::sync::Arc;
@@ -1180,13 +1295,20 @@ mod admission_tests {
         fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
             Box::pin(async { Ok(()) })
         }
-        fn open(&self, _: session::App, _: bool) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
+        fn open(
+            &self,
+            _: session::App,
+            _: bool,
+        ) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
             panic!("attachment owner proof must not open a tab")
         }
         fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> {
             panic!("attachment owner proof must not wake a tab")
         }
-        fn diagnose(&self, _: &'static [session::App]) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+        fn diagnose(
+            &self,
+            _: &'static [session::App],
+        ) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
             panic!("attachment owner proof must not diagnose a tab")
         }
     }
@@ -1194,21 +1316,30 @@ mod admission_tests {
     #[tokio::test]
     async fn completed_attachment_cleanup_uses_verified_original_owner_not_foreign_store() {
         let session = session::Session::with_transport(
-            Arc::new(NoAttachmentNetwork), session::SessionConfig::default(),
-        ).await.unwrap();
+            Arc::new(NoAttachmentNetwork),
+            session::SessionConfig::default(),
+        )
+        .await
+        .unwrap();
         let original_store = Arc::new(store::Store::open_in_memory().unwrap());
         let foreign_store = Arc::new(store::Store::open_in_memory().unwrap());
         let owner = Arc::new(crate::backend::Engine::new(
-            graph::Graph::new(session.clone()), original_store.clone(),
+            graph::Graph::new(session.clone()),
+            original_store.clone(),
         ));
         let foreign = Arc::new(crate::backend::Engine::new(
-            graph::Graph::new(session.clone()), foreign_store.clone(),
+            graph::Graph::new(session.clone()),
+            foreign_store.clone(),
         ));
         let mut state = AppState::new(original_store.clone(), state::app_state::Mode::default());
         let proof = AttachmentOwnerProof {
-            drive_id: "drive".into(), item_id: "item".into(), e_tag: "v1".into(), home_drive: false,
+            drive_id: "drive".into(),
+            item_id: "item".into(),
+            e_tag: "v1".into(),
+            home_drive: false,
             account: state.account.name().map(str::to_owned),
-            store: Arc::downgrade(&original_store), engine: Some(Arc::downgrade(&owner)),
+            store: Arc::downgrade(&original_store),
+            engine: Some(Arc::downgrade(&owner)),
             session: Some(owner.capture_attachment_workflow_epoch().unwrap()),
         };
         state.engine = Some(owner.clone());
@@ -1230,7 +1361,10 @@ mod admission_tests {
         state.engine = Some(foreign.clone());
         drop(owner);
         assert!(proof.resolve(&state).is_none());
-        let reconnect = Arc::new(crate::backend::Engine::new(graph::Graph::new(session), original_store.clone()));
+        let reconnect = Arc::new(crate::backend::Engine::new(
+            graph::Graph::new(session),
+            original_store.clone(),
+        ));
         state.store = original_store;
         state.engine = Some(reconnect.clone());
         assert!(Arc::ptr_eq(&proof.resolve(&state).unwrap().0, &reconnect));
@@ -1240,43 +1374,84 @@ mod admission_tests {
 
     fn uploaded_fixture() -> UploadedFile {
         UploadedFile {
-            drive_id: "drive".into(), item_id: "item".into(), name: "file.txt".into(),
+            drive_id: "drive".into(),
+            item_id: "item".into(),
+            name: "file.txt".into(),
             web_url: "https://contoso.sharepoint.com/sites/demo/file.txt".into(),
-            web_dav_url: None, etag: "\"{4F2A9C1E-0B7D-4C3A-9E55-1A2B3C4D5E6F},1\"".into(), home_drive: false,
+            web_dav_url: None,
+            etag: "\"{4F2A9C1E-0B7D-4C3A-9E55-1A2B3C4D5E6F},1\"".into(),
+            home_drive: false,
         }
     }
 
     #[tokio::test]
     async fn home_attachment_authority_checks_the_actual_home_cleanup_session() {
-        let home = session::Session::with_transport(Arc::new(NoAttachmentNetwork), Default::default()).await.unwrap();
-        let guest = session::Session::with_transport(Arc::new(NoAttachmentNetwork), Default::default()).await.unwrap();
-        let unrelated = session::Session::with_transport(Arc::new(NoAttachmentNetwork), Default::default()).await.unwrap();
+        let home =
+            session::Session::with_transport(Arc::new(NoAttachmentNetwork), Default::default())
+                .await
+                .unwrap();
+        let guest =
+            session::Session::with_transport(Arc::new(NoAttachmentNetwork), Default::default())
+                .await
+                .unwrap();
+        let unrelated =
+            session::Session::with_transport(Arc::new(NoAttachmentNetwork), Default::default())
+                .await
+                .unwrap();
         let home_store = Arc::new(store::Store::open_in_memory().unwrap());
         let guest_store = Arc::new(store::Store::open_in_memory().unwrap());
-        let owner = Arc::new(crate::backend::Engine::new(graph::Graph::new(home.clone()), home_store.clone()));
-        let guest_engine = crate::backend::Engine::new(graph::Graph::new(guest.clone()).with_home_drive(home.clone()), guest_store.clone())
-            .with_home_engine(owner);
+        let owner = Arc::new(crate::backend::Engine::new(
+            graph::Graph::new(home.clone()),
+            home_store.clone(),
+        ));
+        let guest_engine = crate::backend::Engine::new(
+            graph::Graph::new(guest.clone()).with_home_drive(home.clone()),
+            guest_store.clone(),
+        )
+        .with_home_engine(owner);
         let epoch = guest_engine.capture_attachment_workflow_epoch().unwrap();
         assert!(guest_engine.attachment_workflow_epoch_current(&epoch, true));
         home.end_token_cooldowns();
         assert!(!guest_engine.attachment_workflow_epoch_current(&epoch, true));
         let mut item = uploaded_fixture();
         item.home_drive = true;
-        assert!(guest_engine.discard_attachment_with_epoch(&item, &epoch).await.is_err());
+        assert!(
+            guest_engine
+                .discard_attachment_with_epoch(&item, &epoch)
+                .await
+                .is_err()
+        );
         assert!(home_store.pending_discards().unwrap().is_empty());
-        let foreign = Arc::new(crate::backend::Engine::new(graph::Graph::new(unrelated), home_store));
-        let mismatched = crate::backend::Engine::new(graph::Graph::new(guest).with_home_drive(home), guest_store)
-            .with_home_engine(foreign);
+        let foreign = Arc::new(crate::backend::Engine::new(
+            graph::Graph::new(unrelated),
+            home_store,
+        ));
+        let mismatched = crate::backend::Engine::new(
+            graph::Graph::new(guest).with_home_drive(home),
+            guest_store,
+        )
+        .with_home_engine(foreign);
         assert!(mismatched.capture_attachment_workflow_epoch().is_err());
     }
 
     #[gpui_kit::test]
-    fn active_attachment_survives_edit_and_stale_owner_releases_only_original_handle(cx: &mut TestAppContext) {
+    fn active_attachment_survives_edit_and_stale_owner_releases_only_original_handle(
+        cx: &mut TestAppContext,
+    ) {
         cx.update(gpui_kit::init);
-        let session = tokio::runtime::Builder::new_current_thread().build().unwrap()
-            .block_on(session::Session::with_transport(Arc::new(NoAttachmentNetwork), Default::default())).unwrap();
+        let session = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(session::Session::with_transport(
+                Arc::new(NoAttachmentNetwork),
+                Default::default(),
+            ))
+            .unwrap();
         let store = Arc::new(store::Store::open_in_memory().unwrap());
-        let engine = Arc::new(crate::backend::Engine::new(graph::Graph::new(session), store.clone()));
+        let engine = Arc::new(crate::backend::Engine::new(
+            graph::Graph::new(session),
+            store.clone(),
+        ));
         let (window_handle, composer) = cx.update(|cx| {
             let app = cx.new(|_| {
                 let mut state = AppState::new(store.clone(), state::app_state::Mode::default());
@@ -1285,64 +1460,126 @@ mod admission_tests {
             });
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Composer::new(app, window, cx))
-            }).unwrap()
+            })
+            .unwrap()
         });
         cx.update_window(window_handle, |_, window, cx| {
             composer.update(cx, |composer, cx| {
                 composer.set_conversation("chat-a", window, cx);
                 let attach = |composer: &mut Composer, name: &str, cx: &mut Context<Composer>| {
                     let id = composer.tray.add_pending(&[name.to_owned()])[0];
-                    assert!(composer.tray.finish_reading(id, LoadedFile::new(b"abc".to_vec()), Destination::Chat).is_some());
+                    assert!(
+                        composer
+                            .tray
+                            .finish_reading(id, LoadedFile::new(b"abc".to_vec()), Destination::Chat)
+                            .is_some()
+                    );
                     let workflow = Arc::new(UploadWorkflow {
-                        engine: engine.clone(), ordinary: Arc::new(engine.begin_ordinary_file_workflow().unwrap()),
+                        engine: engine.clone(),
+                        ordinary: Arc::new(engine.begin_ordinary_file_workflow().unwrap()),
                         session: engine.capture_attachment_workflow_epoch().unwrap(),
                         account: composer.app.read(cx).account.name().map(str::to_owned),
                         store: Arc::downgrade(&store),
                     });
                     let (_, abort) = runtime::spawn_abortable(async {});
-                    composer.uploads.insert(id, UploadHandle::Network { abort, workflow: workflow.clone() });
+                    composer.uploads.insert(
+                        id,
+                        UploadHandle::Network {
+                            abort,
+                            workflow: workflow.clone(),
+                        },
+                    );
                     (id, workflow)
                 };
                 let (id, workflow) = attach(composer, "file.txt", cx);
                 let picker = composer.attachment_picker_identity.clone();
                 let mut draft = composer.compose(cx);
-                draft.edit = Some(EditPreview { message_id: "m1".into(), excerpt: "old".into(), scheduled: None, post: false });
+                draft.edit = Some(EditPreview {
+                    message_id: "m1".into(),
+                    excerpt: "old".into(),
+                    scheduled: None,
+                    post: false,
+                });
                 composer.begin_edit(draft, window, cx);
                 assert!(!Arc::ptr_eq(&picker, &composer.attachment_picker_identity));
                 assert!(composer.exact_network_upload(id, &workflow));
                 let file = uploaded_fixture();
-                assert!(composer.receive_network_upload_event(id, &workflow, UploadEvent::Uploaded(file.clone()), cx).1);
-                let result = UploadResult::Done(DoneFile { reference: file.reference().unwrap(), uploaded: Some(file.clone()) });
-                assert!(composer.receive_network_upload_event(id, &workflow, UploadEvent::Finished(result), cx).1);
+                assert!(
+                    composer
+                        .receive_network_upload_event(
+                            id,
+                            &workflow,
+                            UploadEvent::Uploaded(file.clone()),
+                            cx
+                        )
+                        .1
+                );
+                let result = UploadResult::Done(DoneFile {
+                    reference: file.reference().unwrap(),
+                    uploaded: Some(file.clone()),
+                });
+                assert!(
+                    composer
+                        .receive_network_upload_event(
+                            id,
+                            &workflow,
+                            UploadEvent::Finished(result),
+                            cx
+                        )
+                        .1
+                );
                 assert!(!composer.exact_network_upload(id, &workflow));
                 assert_eq!(Arc::strong_count(&workflow), 1);
                 assert_eq!(composer.tray.uploaded_file(id), Some(file.clone()));
                 composer.cancel_edit(window, cx);
                 let (stale_id, stale) = attach(composer, "other.txt", cx);
                 let app = composer.app.clone();
-                app.update(cx, |state, _| state.store = Arc::new(store::Store::open_in_memory().unwrap()));
-                assert!(!composer.receive_network_upload_event(stale_id, &stale, UploadEvent::Uploaded(file), cx).1);
+                app.update(cx, |state, _| {
+                    state.store = Arc::new(store::Store::open_in_memory().unwrap())
+                });
+                assert!(
+                    !composer
+                        .receive_network_upload_event(
+                            stale_id,
+                            &stale,
+                            UploadEvent::Uploaded(file),
+                            cx
+                        )
+                        .1
+                );
                 assert!(!composer.exact_network_upload(stale_id, &stale));
                 assert_eq!(Arc::strong_count(&stale), 1);
                 assert!(composer.tray.uploaded_file(stale_id).is_none());
                 assert_eq!(composer.tray.items().len(), 2);
             });
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     #[test]
     fn refusing_a_share_job_keeps_the_existing_uploaded_identity() {
         let uploaded = UploadedFile {
-            drive_id: "drive".into(), item_id: "item".into(), name: "file.txt".into(),
+            drive_id: "drive".into(),
+            item_id: "item".into(),
+            name: "file.txt".into(),
             web_url: "https://contoso.sharepoint.com/sites/demo/file.txt".into(),
-            web_dav_url: None, etag: "v1".into(), home_drive: false,
+            web_dav_url: None,
+            etag: "v1".into(),
+            home_drive: false,
         };
         let job = UploadJob {
-            id: 1, name: "file.txt".into(), bytes: Arc::new(vec![1]),
+            id: 1,
+            name: "file.txt".into(),
+            bytes: Arc::new(vec![1]),
             kind: JobKind::Share(uploaded.clone()),
         };
-        assert!(matches!(refused_file_job(&job), UploadResult::ShareFailed(actual) if actual == uploaded));
-        let upload = UploadJob { kind: JobKind::Upload, ..job };
+        assert!(
+            matches!(refused_file_job(&job), UploadResult::ShareFailed(actual) if actual == uploaded)
+        );
+        let upload = UploadJob {
+            kind: JobKind::Upload,
+            ..job
+        };
         assert!(matches!(refused_file_job(&upload), UploadResult::Failed));
     }
 }
