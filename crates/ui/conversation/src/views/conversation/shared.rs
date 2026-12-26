@@ -208,6 +208,18 @@ impl LibraryOrigin {
     }
 }
 
+/// Immutable navigation input for a future explicit folder import. It is
+/// neither consent nor a service receipt. The original origin is non-owning,
+/// and the exact observed chain/root URL is kept only in the operation.
+#[allow(dead_code)]
+struct FolderUploadInput {
+    origin: LibraryOrigin,
+    generation: u64,
+    chain: Vec<DirectLibraryFolder>,
+    original_root_web_url: String,
+    strict_chain: Vec<session::OriginalFolderIdentity>,
+}
+
 struct PendingLibraryOrigin {
     origin: LibraryOrigin,
     generation: u64,
@@ -1956,6 +1968,116 @@ impl ConversationView {
         Some((origin, chain, web_url))
     }
 
+    /// This is a conservative admission check for the current view only.
+    /// A future import command must also own its picker/consent lifecycle,
+    /// register pending modal competitors (including already-open pickers),
+    /// and recheck this context at each handoff. No command calls this yet.
+    #[allow(dead_code)]
+    fn folder_upload_idle(&self, cx: &App) -> bool {
+        self.shared_active()
+            && !self.covered
+            && self.shared.scope == SharedScope::Library
+            && self.channel_id().as_deref().is_some_and(|channel| {
+                let state = self.app.read(cx);
+                let Some(origin) = LibraryOrigin::capture(state, channel) else {
+                    return false;
+                };
+                state
+                    .engine
+                    .as_ref()
+                    .and_then(|engine| engine.original_folder_preflight_guard())
+                    .is_some_and(|guard| {
+                        guard.is_current() && guard.expected_key() == origin.session.expected_key()
+                    })
+            })
+            && !matches!(&self.shared.listing, Listing::Loading)
+            && self.shared.pending_library_origin.is_none()
+            && self.shared.mutation_running.is_none()
+            && self.shared.bulk_delete_cancel.is_none()
+            && self.shared.bulk_delete_progress.is_none()
+            && self.shared.pending_folder_archive.is_none()
+            && self.shared.access_overview.is_none()
+            && self.shared.uploads_running == 0
+            && self.shared.creations_running == 0
+            && !self.shared.new_folder_open
+            && self.shared.rename_entry.is_none()
+            && self.shared.selected.is_empty()
+    }
+
+    #[allow(dead_code)]
+    fn capture_folder_upload_input(&self, cx: &App) -> Option<FolderUploadInput> {
+        if !self.folder_upload_idle(cx) || !self.library_mutation_allowed(cx) {
+            return None;
+        }
+        let (origin, chain, web_url) = self.bound_original_library_path(cx)?;
+        let strict_chain: Vec<_> = chain
+            .iter()
+            .map(|crumb| {
+                session::OriginalFolderIdentity::new(
+                    &crumb.folder().drive_id,
+                    &crumb.folder().item_id,
+                    crumb.parent_id(),
+                    crumb.name(),
+                    crumb.e_tag(),
+                )
+            })
+            .collect::<Result<_, _>>()
+            .ok()?;
+        // Reject non-Graph IDs, bad origins or noncontiguous identities now;
+        // the core repeats this validation and obtains fresh service proof.
+        session::OriginalFolderRequest::new(&origin.team, &origin.channel, &strict_chain, web_url)
+            .ok()?;
+        Some(FolderUploadInput {
+            origin: origin.clone(),
+            generation: self.shared.generation,
+            chain: chain.to_vec(),
+            original_root_web_url: web_url.into(),
+            strict_chain,
+        })
+    }
+
+    #[allow(dead_code)]
+    fn folder_upload_input_current(&self, input: &FolderUploadInput, cx: &App) -> bool {
+        if !self.folder_upload_idle(cx)
+            || !self.library_mutation_allowed(cx)
+            || input.generation != self.shared.generation
+            || !input.origin.matches(self.app.read(cx))
+        {
+            return false;
+        }
+        self.bound_original_library_path(cx)
+            .is_some_and(|(origin, chain, web_url)| {
+                Arc::ptr_eq(&input.origin.identity, &origin.identity)
+                    && input.chain.as_slice() == chain
+                    && input.original_root_web_url == web_url
+            })
+    }
+
+    /// Explicit recovery must discard the display path, not rebind its old
+    /// observations. A future visible action may request a new root only
+    /// after the user chooses to do so and no competing operation exists.
+    #[allow(dead_code)]
+    fn reset_folder_upload_path(&mut self, cx: &App) -> bool {
+        if !self.folder_upload_idle(cx) {
+            return false;
+        }
+        self.shared.clear_original_library_origin();
+        self.shared.path = None;
+        self.shared.invalidate_library_generation();
+        self.shared.listing = Listing::Loading;
+        self.shared.listed_at = None;
+        true
+    }
+
+    #[allow(dead_code)]
+    fn reroot_for_folder_upload(&mut self, cx: &mut Context<Self>) {
+        if self.reset_folder_upload_path(cx) {
+            // Path is empty, so this uses the actual channel filesFolder
+            // endpoint instead of the cached displayed parent.
+            self.load_library(cx);
+        }
+    }
+
     fn load_library(&mut self, cx: &mut Context<Self>) {
         self.shared.cancel_bulk_delete();
         let Some(channel_id) = self.channel_id() else {
@@ -3257,6 +3379,201 @@ mod tests {
                 view.finish_library_load(generation, Ok((Some(root), vec![child])), cx);
                 assert_eq!(view.bound_original_library_path(cx).unwrap().1.len(), 1);
                 // Any deferred view work runs in demo mode, with no engine.
+                app.update(cx, |state, _| {
+                    state.engine = None;
+                    state.mode.demo = true;
+                });
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn folder_upload_input_is_bound_to_exact_ready_origin_and_idle_mutation_context(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{
+            AccessPanel, AccessPanelState, BulkDeleteCancellation, ChannelPane, ConversationView,
+            FolderArchiveContext, LibraryOrigin, PendingFolderArchive, PendingLibraryOrigin,
+        };
+        use crate::app_state::Selection;
+        use gpui_kit::{AppContext as _, WindowOptions};
+        use std::sync::{Arc, atomic::AtomicBool};
+        use store::{ChannelRecord, TeamRecord};
+
+        const TEAM: &str = "01234567-89ab-cdef-0123-456789abcdef";
+        const CHANNEL: &str = "19:abc_def-123@thread.tacv2";
+        cx.update(gpui_kit::init);
+        let (mut state, _session, _) = crate::runtime::handle().block_on(synthetic_work_origin());
+        state
+            .store
+            .upsert_teams(&[TeamRecord {
+                id: TEAM.into(),
+                name: "Synthetic".into(),
+            }])
+            .unwrap();
+        state
+            .store
+            .upsert_channels(&[ChannelRecord {
+                id: CHANNEL.into(),
+                team_id: TEAM.into(),
+                name: "General".into(),
+                membership_type: None,
+                last_message_at: None,
+                unread: false,
+            }])
+            .unwrap();
+        state.selection = Some(Selection::Channel(CHANNEL.into()));
+        state.sidebar.teams = state.store.sidebar().unwrap().teams;
+        let engine = state.engine.take().unwrap();
+        let restricted = crate::runtime::handle()
+            .block_on(session::Session::with_transport(
+                Arc::new(NoLibraryNetwork),
+                session::SessionConfig {
+                    native_http: true,
+                    apps: &session::App::PERSONAL,
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let restricted_engine = Arc::new(teams_core::SyncEngine::new(
+            graph::Graph::new(restricted),
+            state.store.clone(),
+        ));
+        state.mode.demo = true;
+        let (handle, view) = cx.update(|cx| {
+            let app = cx.new(|_| state);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ConversationView::new(app, window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, _, cx| {
+            view.update(cx, |view, cx| {
+                view.select_pane(ChannelPane::Shared, cx);
+                let app = view.app.clone();
+                app.update(cx, |state, _| {
+                    state.mode.demo = false;
+                    state.engine = Some(engine.clone());
+                });
+                let mut demo = DemoLibrary::default();
+                let mut root = demo.root("channel", "General");
+                root.drive_id = "drive".into();
+                root.id = "root".into();
+                root.parent_item_id = Some("parent".into());
+                root.e_tag = Some("v1".into());
+                root.web_url = "https://contoso.sharepoint.com/sites/demo".into();
+
+                // Simulate only the callback, from the exact current Work
+                // origin. No real library or token acquisition occurs.
+                let finish_root =
+                    |view: &mut ConversationView, cx: &mut gpui_kit::Context<ConversationView>| {
+                        view.shared.clear_original_library_origin();
+                        view.shared.path = None;
+                        view.shared.invalidate_library_generation();
+                        view.shared.listing = Listing::Loading;
+                        let generation = view.shared.generation;
+                        view.shared.pending_library_origin = Some(PendingLibraryOrigin {
+                            origin: LibraryOrigin::capture(view.app.read(cx), CHANNEL).unwrap(),
+                            generation,
+                            folder: None,
+                        });
+                        view.finish_library_load(generation, Ok((Some(root.clone()), vec![])), cx);
+                    };
+                app.update(cx, |state, _| state.engine = Some(restricted_engine));
+                finish_root(view, cx);
+                // General native provenance is not enough: the same
+                // Work-native guard as Core must admit the original scope.
+                assert!(view.bound_original_library_path(cx).is_some());
+                assert!(view.capture_folder_upload_input(cx).is_none());
+                app.update(cx, |state, _| state.engine = Some(engine.clone()));
+                finish_root(view, cx);
+                let input = view.capture_folder_upload_input(cx).unwrap();
+                assert_eq!(input.strict_chain.len(), 1);
+                assert!(view.folder_upload_input_current(&input, cx));
+                view.shared.pending_library_origin = Some(PendingLibraryOrigin {
+                    origin: LibraryOrigin::capture(view.app.read(cx), CHANNEL).unwrap(),
+                    generation: view.shared.generation,
+                    folder: Some(root.folder()),
+                });
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.pending_library_origin = None;
+
+                // Every current known competitor is independently rejected.
+                view.shared.uploads_running = 1;
+                assert!(!view.folder_upload_input_current(&input, cx));
+                assert!(view.capture_folder_upload_input(cx).is_none());
+                view.shared.uploads_running = 0;
+                view.shared.creations_running = 1;
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.creations_running = 0;
+                view.shared.mutation_running = Some(view.shared.generation);
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.mutation_running = None;
+                view.shared.new_folder_open = true;
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.new_folder_open = false;
+                view.shared.rename_entry = Some(root.clone());
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.rename_entry = None;
+                view.shared.bulk_delete_progress = Some((0, 1));
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.bulk_delete_progress = None;
+                view.shared.bulk_delete_cancel = Some(BulkDeleteCancellation {
+                    flag: Arc::new(AtomicBool::new(false)),
+                    engine: Arc::downgrade(&engine),
+                });
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.bulk_delete_cancel = None;
+                view.shared.pending_folder_archive = Some(PendingFolderArchive {
+                    flag: Arc::new(AtomicBool::new(false)),
+                    permit: None,
+                    preparation: None,
+                });
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.pending_folder_archive = None;
+                view.shared.access_overview = Some(AccessPanel {
+                    context: FolderArchiveContext {
+                        conversation: CHANNEL.into(),
+                        folder: root.folder(),
+                        entry: root.clone(),
+                        index: 0,
+                        generation: view.shared.generation,
+                        org_epoch: view.app.read(cx).org_visibility_epoch(),
+                        demo: false,
+                        engine: Some(Arc::downgrade(&engine)),
+                    },
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    session_guard: None,
+                    state: AccessPanelState::Loading,
+                });
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.access_overview = None;
+                view.shared.selected.insert(0);
+                assert!(!view.folder_upload_input_current(&input, cx));
+                view.shared.selected.clear();
+                assert!(view.folder_upload_input_current(&input, cx));
+
+                // Local changes still invalidate an older captured operation
+                // even when the displayed library's own proof survives.
+                view.shared.invalidate_library_generation();
+                assert!(!view.folder_upload_input_current(&input, cx));
+                let next = view.capture_folder_upload_input(cx).unwrap();
+                assert!(view.folder_upload_input_current(&next, cx));
+                view.shared.uploads_running = 1;
+                assert!(!view.reset_folder_upload_path(cx));
+                view.shared.uploads_running = 0;
+                assert!(view.reset_folder_upload_path(cx));
+                assert!(view.shared.path.is_none());
+                assert!(!view.reset_folder_upload_path(cx));
+                assert!(!view.folder_upload_input_current(&next, cx));
+                assert!(view.capture_folder_upload_input(cx).is_none());
+                // Only another fresh root callback can establish eligibility.
+                finish_root(view, cx);
+                assert!(!view.folder_upload_input_current(&next, cx));
+                assert!(view.capture_folder_upload_input(cx).is_some());
+
+                // Restore demo/no-engine before any deferred view work runs.
                 app.update(cx, |state, _| {
                     state.engine = None;
                     state.mode.demo = true;
