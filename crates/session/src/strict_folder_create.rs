@@ -9,13 +9,30 @@
 
 use crate::{strict_content::path_id, trusted_url::library_sharepoint_url};
 use serde_json::{Value, json};
-use std::{collections::HashSet, fmt, fmt::Write as _, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    fmt::Write as _,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 
 const MAX_ANCESTORS: usize = 16;
 const MAX_USED_IDS: usize = 500;
 const MAX_ORIGINAL_CRUMBS: usize = 16;
+// Conservative decoded server-relative path (including site, library,
+// folder and filename) budget. Counting UTF-16 units is deliberately no
+// looser than the documented 400-character service limit.
+const MAX_SERVER_PATH: usize = 400;
+const MAX_REMOTE_CALLS: usize = 4_000;
+const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TREE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_RELATIVE_UTF16: usize = 300;
+const MAX_RELATIVE_BYTES: usize = 2048;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum StrictFolderCreateError {
@@ -81,13 +98,13 @@ fn component_ok(name: &str) -> bool {
     }))
 }
 
-fn new_name(name: &str, selected_root: bool) -> bool {
+fn upload_name_key(name: &str, directory: bool, selected_root: bool) -> Option<String> {
     if !component_ok(name) {
-        return false;
+        return None;
     }
     let normalized: String = name.nfkc().collect();
     if !component_ok(&normalized) {
-        return false;
+        return None;
     }
     let key: String = normalized
         .chars()
@@ -95,10 +112,10 @@ fn new_name(name: &str, selected_root: bool) -> bool {
         .nfkc()
         .collect();
     if !component_ok(&key) {
-        return false;
+        return None;
     }
     let stem = key.split('.').next().unwrap_or("").trim_end();
-    !name.starts_with('.')
+    let valid = !name.starts_with('.')
         && !key.starts_with('.')
         && !key.starts_with("~$")
         && !key.contains("_VTI_")
@@ -106,7 +123,12 @@ fn new_name(name: &str, selected_root: bool) -> bool {
         && !matches!(stem, "COM0" | "LPT0")
         && !key.contains(['#', '%'])
         && !(selected_root && key == "FORMS")
-        && !name.starts_with(['゛', 'ဧ'])
+        && !(directory && name.starts_with(['゛', 'ဧ']));
+    valid.then_some(key)
+}
+
+fn new_name(name: &str, selected_root: bool) -> bool {
+    upload_name_key(name, true, selected_root).is_some()
 }
 
 fn decode_web_segment(raw: &str) -> Option<String> {
@@ -138,7 +160,7 @@ fn decode_web_segment(raw: &str) -> Option<String> {
     Some(segment)
 }
 
-fn origin(web: &str) -> Result<String> {
+fn web_location(web: &str) -> Result<(String, String)> {
     let url = library_sharepoint_url(web).ok_or(StrictFolderCreateError::Changed)?;
     let host = url.host_str().ok_or(StrictFolderCreateError::Changed)?;
     let tenant = host
@@ -161,15 +183,39 @@ fn origin(web: &str) -> Result<String> {
         return Err(StrictFolderCreateError::Changed);
     }
     let path = raw_path.trim_start_matches('/').trim_end_matches('/');
+    let mut decoded_path = String::new();
     if !path.is_empty() {
         for (index, segment) in path.split('/').enumerate() {
             let segment = decode_web_segment(segment).ok_or(StrictFolderCreateError::Changed)?;
             if index == 0 && segment.eq_ignore_ascii_case("personal") {
                 return Err(StrictFolderCreateError::Changed);
             }
+            decoded_path.push('/');
+            decoded_path.push_str(&segment);
         }
+    } else {
+        decoded_path.push('/');
     }
-    Ok(host.into())
+    if decoded_path.encode_utf16().count() > MAX_SERVER_PATH {
+        return Err(StrictFolderCreateError::Changed);
+    }
+    Ok((host.into(), decoded_path))
+}
+
+fn origin(web: &str) -> Result<String> {
+    web_location(web).map(|(host, _)| host)
+}
+
+fn server_path(raw: &Value) -> Result<String> {
+    web_location(text(raw, "webUrl")?).map(|(_, path)| path)
+}
+
+fn child_server_path(parent: &str, name: &str) -> Result<String> {
+    let path = format!("{}/{}", parent.trim_end_matches('/'), name);
+    if path.encode_utf16().count() > MAX_SERVER_PATH {
+        return Err(StrictFolderCreateError::InvalidInput);
+    }
+    Ok(path)
 }
 
 fn valid_origin_host(host: &str) -> bool {
@@ -270,6 +316,7 @@ struct VerifiedOriginalFolder {
     request: OriginalFolderRequest,
     root_parent: String,
     origin_host: String,
+    paths: Vec<String>,
 }
 impl VerifiedOriginalFolder {
     fn from_reads(
@@ -284,10 +331,12 @@ impl VerifiedOriginalFolder {
             .filter(|id| path_id(id) && !request.crumbs.iter().any(|crumb| crumb.item == *id))
             .ok_or(StrictFolderCreateError::Changed)?;
         let origin_host = origin(text(channel_root, "webUrl")?)?;
+        let paths = items.iter().map(server_path).collect::<Result<Vec<_>>>()?;
         let verified = Self {
             request: request.clone(),
             root_parent: root_parent.into(),
             origin_host,
+            paths,
         };
         // Check the channel route and the independent item route. A path
         // returned by filesFolder that aliases some other object is refused.
@@ -312,8 +361,18 @@ impl VerifiedOriginalFolder {
             &first.name,
             &self.origin_host,
         )?;
+        let first_raw = items.first().ok_or(StrictFolderCreateError::Changed)?;
+        if text(channel_root, "eTag")? != text(first_raw, "eTag")?
+            || self
+                .paths
+                .first()
+                .is_none_or(|path| server_path(channel_root).as_ref() != Ok(path))
+            || self.paths.len() != crumbs.len()
+        {
+            return Err(StrictFolderCreateError::Changed);
+        }
         let mut parent = self.root_parent.as_str();
-        for (crumb, raw) in crumbs.iter().zip(items) {
+        for (index, (crumb, raw)) in crumbs.iter().zip(items).enumerate() {
             exact_folder(
                 raw,
                 &crumb.drive,
@@ -322,9 +381,21 @@ impl VerifiedOriginalFolder {
                 &crumb.name,
                 &self.origin_host,
             )?;
+            let observed = server_path(raw)?;
+            if observed != self.paths[index]
+                || observed.rsplit('/').next() != Some(crumb.name.as_str())
+                || (index > 0
+                    && child_server_path(&self.paths[index - 1], &crumb.name).as_ref()
+                        != Ok(&observed))
+            {
+                return Err(StrictFolderCreateError::Changed);
+            }
             parent = &crumb.item;
         }
         Ok(())
+    }
+    fn destination_path(&self) -> &str {
+        self.paths.last().expect("verified nonempty original path")
     }
     fn destination(&self) -> (&OriginalCrumb, &str) {
         let crumbs = &self.request.crumbs;
@@ -344,6 +415,7 @@ impl VerifiedOriginalFolder {
 #[derive(Clone)]
 pub struct FolderCreateAnchor {
     operation: Arc<()>,
+    admitted: Arc<AtomicBool>,
     original: VerifiedOriginalFolder,
     key: (u64, u64),
     drive: String,
@@ -371,6 +443,7 @@ impl FolderCreateAnchor {
         .to_owned();
         Ok(Self {
             operation: Arc::new(()),
+            admitted: Arc::new(AtomicBool::new(false)),
             key,
             drive: destination.drive.clone(),
             item: destination.item.clone(),
@@ -397,6 +470,7 @@ pub struct StrictCreatedFolder {
     name: String,
     e_tag: String,
     origin_host: String,
+    server_path: String,
 }
 impl StrictCreatedFolder {
     pub fn item_id(&self) -> &str {
@@ -428,6 +502,7 @@ pub struct StrictFolderCreateTarget {
     used: HashSet<String>,
     first_create: bool,
     name: String,
+    expected_path: String,
 }
 impl fmt::Debug for StrictFolderCreateTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -456,6 +531,7 @@ impl StrictFolderCreateTarget {
             }
         }
         let mut previous = anchor.item.as_str();
+        let mut previous_path = anchor.original.destination_path();
         let mut chain_ids = HashSet::new();
         for (depth, folder) in ancestors.iter().enumerate() {
             if !Arc::ptr_eq(&folder.operation, &anchor.operation)
@@ -467,11 +543,15 @@ impl StrictFolderCreateTarget {
                 || !chain_ids.insert(folder.item.as_str())
                 || !new_name(&folder.name, depth == 0)
                 || !valid_tag(&folder.e_tag)
+                || child_server_path(previous_path, &folder.name).as_ref()
+                    != Ok(&folder.server_path)
             {
                 return Err(StrictFolderCreateError::InvalidInput);
             }
             previous = &folder.item;
+            previous_path = &folder.server_path;
         }
+        let expected_path = child_server_path(previous_path, name)?;
         let first_create = used.is_empty();
         used.insert(anchor.original.root_parent.clone());
         used.extend(
@@ -488,6 +568,7 @@ impl StrictFolderCreateTarget {
             used,
             first_create,
             name: name.into(),
+            expected_path,
         })
     }
 
@@ -517,6 +598,225 @@ impl StrictFolderCreateTarget {
     }
     fn body(&self) -> Value {
         json!({"name":self.name,"folder":{},"@microsoft.graph.conflictBehavior":"fail"})
+    }
+}
+
+// A preflight for the complete staged local tree, including files, is
+// required before the first POST. This is purely metadata and cannot stage
+// bytes or authorize remote writes. The native operation must retain the
+// exact plan and enforce its real request/deadline limits as it runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlannedKind {
+    Folder,
+    File { size: u64 },
+}
+#[derive(Clone)]
+struct PlannedNode {
+    components: Vec<String>,
+    kind: PlannedKind,
+}
+struct PreparedTree {
+    nodes: Vec<PlannedNode>,
+    max_calls: usize,
+    // Same exact operation anchor; a plan from another preflight/session
+    // must not be used to bypass its full destination-path budget.
+    operation: Arc<()>,
+}
+impl PreparedTree {
+    fn new(anchor: &FolderCreateAnchor, nodes: Vec<PlannedNode>) -> Result<Self> {
+        if nodes.is_empty() || nodes.len() > MAX_USED_IDS {
+            return Err(StrictFolderCreateError::InvalidInput);
+        }
+        let mut paths: HashMap<Vec<String>, PlannedKind> = HashMap::new();
+        let mut keys = HashSet::new();
+        let mut root: Option<&str> = None;
+        let mut bytes = 0u64;
+        // Initial channel/filesFolder and exact original item reads.
+        let mut calls = 1 + anchor.original.request.crumbs.len();
+        for node in &nodes {
+            let path = &node.components;
+            if path.is_empty() || path.len() > MAX_ANCESTORS {
+                return Err(StrictFolderCreateError::InvalidInput);
+            }
+            let directory = node.kind == PlannedKind::Folder;
+            let name = path.last().expect("nonempty path");
+            if path.len() == 1 {
+                if root.is_some() || !directory {
+                    return Err(StrictFolderCreateError::InvalidInput);
+                }
+                root = Some(name);
+            } else if root != Some(path[0].as_str())
+                || paths.get(&path[..path.len() - 1]) != Some(&PlannedKind::Folder)
+            {
+                return Err(StrictFolderCreateError::InvalidInput);
+            }
+            let mut relative_units = path.len() - 1;
+            let mut relative_bytes = path.len() - 1;
+            let mut key = Vec::with_capacity(path.len());
+            let mut remote_path = anchor.original.destination_path().to_owned();
+            for (index, component) in path.iter().enumerate() {
+                let key_part =
+                    upload_name_key(component, index + 1 < path.len() || directory, index == 0)
+                        .ok_or(StrictFolderCreateError::InvalidInput)?;
+                key.push(key_part);
+                relative_units = relative_units
+                    .checked_add(component.encode_utf16().count())
+                    .ok_or(StrictFolderCreateError::InvalidInput)?;
+                relative_bytes = relative_bytes
+                    .checked_add(component.len())
+                    .ok_or(StrictFolderCreateError::InvalidInput)?;
+                remote_path = child_server_path(&remote_path, component)?;
+            }
+            if relative_units > MAX_RELATIVE_UTF16
+                || relative_bytes > MAX_RELATIVE_BYTES
+                || !keys.insert(key)
+                || paths.insert(path.clone(), node.kind).is_some()
+            {
+                return Err(StrictFolderCreateError::InvalidInput);
+            }
+            // Conservatively budget three full chain observations (prior
+            // to name probe, immediately before dispatch, and afterward),
+            // plus name probe, POST and independent new item GET. For file
+            // entries reserve an additional bounded 64 calls for upload
+            // session, fragments and verification; future file transport
+            // must enforce this and actual calls, not treat it as a grant.
+            let chain = 1 + anchor.original.request.crumbs.len() + path.len() - 1;
+            let mut step_calls = 3 * chain + 3;
+            if let PlannedKind::File { size } = node.kind {
+                if size == 0 || size > MAX_FILE_BYTES {
+                    return Err(StrictFolderCreateError::InvalidInput);
+                }
+                bytes = bytes
+                    .checked_add(size)
+                    .filter(|n| *n <= MAX_TREE_BYTES)
+                    .ok_or(StrictFolderCreateError::InvalidInput)?;
+                step_calls += 64;
+            }
+            calls = calls
+                .checked_add(step_calls)
+                .filter(|n| *n <= MAX_REMOTE_CALLS)
+                .ok_or(StrictFolderCreateError::InvalidInput)?;
+        }
+        Ok(Self {
+            nodes,
+            max_calls: calls,
+            operation: Arc::clone(&anchor.operation),
+        })
+    }
+}
+
+// Pure internal sequencing for the directory-only part of a future upload.
+// No caller supplies used IDs or creation receipts as ancestors. Full file
+// transport is not yet implemented and trees containing files cannot start
+// this sequence. A later integrated sequence must implement file steps
+// rather than dispatching a partial directory-only feature into a tenant.
+struct DirectorySequence {
+    anchor: FolderCreateAnchor,
+    plan: PreparedTree,
+    next: usize,
+    active: Option<StrictFolderCreateTarget>,
+    confirmed: HashMap<Vec<String>, StrictCreatedFolder>,
+    stopped: bool,
+}
+impl DirectorySequence {
+    fn new(anchor: FolderCreateAnchor, plan: PreparedTree) -> Result<Self> {
+        if !Arc::ptr_eq(&anchor.operation, &plan.operation)
+            || plan.nodes.iter().any(|n| n.kind != PlannedKind::Folder)
+        {
+            return Err(StrictFolderCreateError::InvalidInput);
+        }
+        if anchor
+            .admitted
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(StrictFolderCreateError::InvalidInput);
+        }
+        Ok(Self {
+            anchor,
+            plan,
+            next: 0,
+            active: None,
+            confirmed: HashMap::new(),
+            stopped: false,
+        })
+    }
+    fn begin_next(&mut self) -> Result<Option<&StrictFolderCreateTarget>> {
+        if self.stopped {
+            return Err(StrictFolderCreateError::Stopped);
+        }
+        if self.active.is_some() {
+            self.active = None;
+            self.stopped = true;
+            return Err(StrictFolderCreateError::Unconfirmed);
+        }
+        let Some(node) = self.plan.nodes.get(self.next) else {
+            return Ok(None);
+        };
+        let mut ancestors = Vec::new();
+        for depth in 1..node.components.len() {
+            let Some(receipt) = self.confirmed.get(&node.components[..depth]) else {
+                self.stopped = true;
+                return Err(StrictFolderCreateError::InvalidInput);
+            };
+            ancestors.push(receipt.clone());
+        }
+        let used = self
+            .confirmed
+            .values()
+            .map(|receipt| receipt.item.clone())
+            .collect::<Vec<_>>();
+        let name = node.components.last().expect("validated nonempty path");
+        match StrictFolderCreateTarget::new(&self.anchor, &ancestors, &used, name) {
+            Ok(target) => {
+                self.active = Some(target);
+                Ok(self.active.as_ref())
+            }
+            Err(error) => {
+                self.stopped = true;
+                Err(error)
+            }
+        }
+    }
+    // Called only with the verified receipt from the actual one-shot
+    // native create+post-chain operation. Any ambiguity stops the whole
+    // plan without changing prior confirmed entries or enabling replay.
+    fn finish(&mut self, result: Result<StrictCreatedFolder>) -> Result<()> {
+        if self.stopped {
+            return Err(StrictFolderCreateError::Stopped);
+        }
+        let Some(target) = self.active.take() else {
+            self.stopped = true;
+            return Err(StrictFolderCreateError::InvalidInput);
+        };
+        let receipt = match result {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                self.stopped = true;
+                return Err(error);
+            }
+        };
+        if !Arc::ptr_eq(&target.anchor.operation, &receipt.operation)
+            || target.anchor.key != receipt.key
+            || receipt.drive != target.anchor.drive
+            || receipt.origin_host != target.anchor.origin_host
+            || receipt.parent != target.current_parent()
+            || receipt.name != target.name
+            || receipt.server_path != target.expected_path
+            || target.used.contains(&receipt.item)
+            || !path_id(&receipt.item)
+            || !valid_tag(&receipt.e_tag)
+        {
+            self.stopped = true;
+            return Err(StrictFolderCreateError::Unconfirmed);
+        }
+        let path = self.plan.nodes[self.next].components.clone();
+        if self.confirmed.insert(path, receipt).is_some() {
+            self.stopped = true;
+            return Err(StrictFolderCreateError::Unconfirmed);
+        }
+        self.next += 1;
+        Ok(())
     }
 }
 
@@ -583,6 +883,9 @@ fn verify_ancestry(
         &anchor.name,
         &anchor.origin_host,
     )?;
+    if server_path(root)? != anchor.original.destination_path() {
+        return Err(StrictFolderCreateError::Changed);
+    }
     // Our own child creates can change directory eTags; initial anchor
     // revision is mandatory only for the first create before dispatch.
     if before_dispatch && target.first_create && text(root, "eTag")? != anchor.initial_e_tag {
@@ -600,6 +903,9 @@ fn verify_ancestry(
             &expected.name,
             &anchor.origin_host,
         )?;
+        if server_path(raw)? != expected.server_path {
+            return Err(StrictFolderCreateError::Changed);
+        }
     }
     Ok(())
 }
@@ -702,9 +1008,11 @@ fn verify_creation(
     }
     if post.get("webUrl").is_some_and(|value| {
         !value.is_null()
-            && !value
-                .as_str()
-                .is_some_and(|web| origin(web).is_ok_and(|host| host == target.anchor.origin_host))
+            && !value.as_str().is_some_and(|web| {
+                web_location(web).is_ok_and(|(host, path)| {
+                    host == target.anchor.origin_host && path == target.expected_path
+                })
+            })
     }) {
         return Err(invalid());
     }
@@ -717,7 +1025,8 @@ fn verify_creation(
         &target.anchor.origin_host,
     )
     .map_err(|_| invalid())?;
-    if fresh.get("eTag").and_then(Value::as_str) != Some(tag)
+    if server_path(fresh).as_ref() != Ok(&target.expected_path)
+        || fresh.get("eTag").and_then(Value::as_str) != Some(tag)
         || fresh.pointer("/folder/childCount").and_then(Value::as_u64) != Some(0)
         || fresh
             .get("size")
@@ -734,6 +1043,7 @@ fn verify_creation(
         name: target.name.clone(),
         e_tag: tag.into(),
         origin_host: target.anchor.origin_host.clone(),
+        server_path: target.expected_path.clone(),
     })
 }
 
@@ -757,8 +1067,16 @@ mod tests {
         FolderCreateAnchor::from_reads((1, 2), &request, &root, &[root.clone()]).unwrap()
     }
     fn folder(id: &str, parent: &str, name: &str, tag: &str) -> Value {
+        let prefix = match parent {
+            "channel-parent" | "parent" => "/sites/demo",
+            "original" => "/sites/demo/Documents",
+            "deep" => "/sites/demo/Documents/Subfolder",
+            "generated" => "/sites/demo/Documents/New%20folder",
+            _ => "/sites/demo/Foreign",
+        };
+        let web = format!("https://contoso.sharepoint.com{prefix}/{}", encode(name));
         json!({"id":id,"name":name,"eTag":tag,"folder":{"childCount":0},"parentReference":{"driveId":"b!drive","id":parent},
-            "webUrl":"https://contoso.sharepoint.com/sites/demo/Shared%20Documents"})
+            "webUrl":web})
     }
     fn target() -> StrictFolderCreateTarget {
         StrictFolderCreateTarget::new(&anchor(), &[], &[], "New folder").unwrap()
@@ -973,6 +1291,143 @@ mod tests {
         renamed["name"] = json!("Renamed");
         assert!(
             verify_full_ancestry(&target, &renamed, &[renamed.clone(), deep], &[], false).is_err()
+        );
+    }
+
+    #[test]
+    fn strict_folder_create_full_decoded_destination_path_before_writes() {
+        let request =
+            OriginalFolderRequest::new(TEAM, CHANNEL, vec![crumb("original", "Documents")])
+                .unwrap();
+        let mut root = folder("original", "channel-parent", "Documents", "v1");
+        // Site + encoded spaces/accents + library contribute to the decoded
+        // server-relative prefix, not to the percent-encoded transport size.
+        let site = format!("{}éx", "é ".repeat(69));
+        let prefix = format!("/sites/{site}/Documents");
+        let web = format!(
+            "https://contoso.sharepoint.com/sites/{}/Documents",
+            encode(&site)
+        );
+        root["webUrl"] = json!(web);
+        let anchor =
+            FolderCreateAnchor::from_reads((1, 2), &request, &root, &[root.clone()]).unwrap();
+        assert_eq!(anchor.original.destination_path(), prefix);
+        let root_component = "Upload";
+        let parent_len = prefix.encode_utf16().count() + 1 + root_component.len();
+        let file_name = "a".repeat(400 - parent_len - 1);
+        assert!(file_name.len() <= 255);
+        let nodes = vec![
+            PlannedNode {
+                components: vec![root_component.into()],
+                kind: PlannedKind::Folder,
+            },
+            PlannedNode {
+                components: vec![root_component.into(), file_name.clone()],
+                kind: PlannedKind::File { size: 1 },
+            },
+        ];
+        let exact = PreparedTree::new(&anchor, nodes.clone()).unwrap();
+        assert!(exact.max_calls < MAX_REMOTE_CALLS);
+        let mut excessive = nodes.clone();
+        excessive[1].components[1].push('a');
+        assert!(PreparedTree::new(&anchor, excessive).is_err());
+        assert_eq!(
+            child_server_path(
+                &child_server_path(&prefix, root_component).unwrap(),
+                &file_name
+            )
+            .unwrap()
+            .encode_utf16()
+            .count(),
+            400
+        );
+        assert!(
+            DirectorySequence::new(anchor, exact).is_err(),
+            "no partial directory-only activation for a mixed plan"
+        );
+    }
+
+    #[test]
+    fn strict_folder_create_sequence_owns_plan_and_never_adopts_old_folder() {
+        let anchor = anchor();
+        let nodes = vec![
+            PlannedNode {
+                components: vec!["New folder".into()],
+                kind: PlannedKind::Folder,
+            },
+            PlannedNode {
+                components: vec!["New folder".into(), "Child".into()],
+                kind: PlannedKind::Folder,
+            },
+            PlannedNode {
+                components: vec!["New folder".into(), "Sibling".into()],
+                kind: PlannedKind::Folder,
+            },
+        ];
+        let plan = PreparedTree::new(&anchor, nodes.clone()).unwrap();
+        let other_anchor = super::tests::anchor();
+        assert!(DirectorySequence::new(other_anchor, plan).is_err());
+        let plan = PreparedTree::new(&anchor, nodes.clone()).unwrap();
+        let mut sequence = DirectorySequence::new(anchor.clone(), plan).unwrap();
+        let target = sequence.begin_next().unwrap().unwrap();
+        let root = folder("generated", "original", "New folder", "created");
+        let receipt = verify_creation(target, &root, &root).unwrap();
+        sequence.finish(Ok(receipt.clone())).unwrap();
+        let child = sequence.begin_next().unwrap().unwrap();
+        assert_eq!(child.current_parent(), "generated");
+        assert_eq!(child.name, "Child");
+        let body = folder("child", "generated", "Child", "created");
+        let child_receipt = verify_creation(child, &body, &body).unwrap();
+        sequence.finish(Ok(child_receipt)).unwrap();
+        let sibling = sequence.begin_next().unwrap().unwrap();
+        assert_eq!(sibling.name, "Sibling");
+        assert!(sibling.used.contains("child"));
+        assert!(sequence.finish(Ok(receipt)).is_err());
+        assert!(sequence.begin_next().is_err());
+        assert_eq!(sequence.confirmed.len(), 2);
+        assert!(
+            DirectorySequence::new(
+                anchor.clone(),
+                PreparedTree::new(&anchor, nodes.clone()).unwrap()
+            )
+            .is_err()
+        );
+        let next_anchor = super::tests::anchor();
+        let mut double = DirectorySequence::new(
+            next_anchor.clone(),
+            PreparedTree::new(&next_anchor, nodes).unwrap(),
+        )
+        .unwrap();
+        assert!(double.begin_next().unwrap().is_some());
+        assert_eq!(
+            double.begin_next().unwrap_err(),
+            StrictFolderCreateError::Unconfirmed
+        );
+        assert!(double.begin_next().is_err());
+    }
+
+    #[test]
+    fn strict_folder_create_plan_rejects_alias_parent_and_request_budget() {
+        let anchor = anchor();
+        let root = PlannedNode {
+            components: vec!["Upload".into()],
+            kind: PlannedKind::Folder,
+        };
+        let node = |name: &str| PlannedNode {
+            components: vec!["Upload".into(), name.into()],
+            kind: PlannedKind::Folder,
+        };
+        assert!(
+            PreparedTree::new(&anchor, vec![root.clone(), node("abc"), node("ＡＢＣ")]).is_err()
+        );
+        assert!(PreparedTree::new(&anchor, vec![node("without-parent"), root.clone()]).is_err());
+        let mut nodes = vec![root];
+        for i in 0..499 {
+            nodes.push(node(&format!("Folder {i}")));
+        }
+        assert!(
+            PreparedTree::new(&anchor, nodes).is_err(),
+            "reject excessive calls before any dispatch"
         );
     }
 
