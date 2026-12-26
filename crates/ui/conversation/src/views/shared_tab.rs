@@ -1693,8 +1693,20 @@ mod tests {
             move |_, _| AccessPanelHarness { commands }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.update(|window, cx| window.focus_next(cx));
-        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(window.focused(cx).is_some());
+            // Button's keyboard handler is drawn using its current focus
+            // state. Match the component's own keyboard activation test.
+            window.draw(cx).clear(cx);
+        });
+        let keystroke = gpui_kit::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui_kit::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
         cx.run_until_parked();
         assert_eq!(&*commands.borrow(), &[SharedCommand::CloseAccessOverview]);
     }
