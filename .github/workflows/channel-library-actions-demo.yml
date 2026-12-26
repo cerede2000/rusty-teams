@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 1d722b9e34a22bf87fccd8244e4fd6f505b3544a
+  SOURCE_SHA: 876f107e0d532ef521affcb39f00a4ad847ef1be
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -38,12 +38,12 @@ jobs:
       - name: Verify source and formatting
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          rustfmt --edition 2024 --config skip_children=true crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/state/src/notice/errors.rs crates/ui/state/src/read_receipt.rs crates/core/src/lib.rs crates/ui/composer/src/views/composer.rs crates/ui/composer/src/views/composer/upload.rs crates/ui/composer/src/views/attachment_tray.rs crates/ui/composer/src/views/composer/attach_menu.rs crates/ui/composer/src/views/composer/tests.rs
-          rustfmt --edition 2024 --config skip_children=true --check crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs crates/ui/state/src/notice/errors.rs crates/ui/state/src/read_receipt.rs crates/core/src/lib.rs crates/ui/composer/src/views/composer.rs crates/ui/composer/src/views/composer/upload.rs crates/ui/composer/src/views/attachment_tray.rs crates/ui/composer/src/views/composer/attach_menu.rs crates/ui/composer/src/views/composer/tests.rs
+          rustfmt --edition 2024 --config skip_children=true crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/state/src/notice/errors.rs crates/ui/state/src/read_receipt.rs crates/core/src/lib.rs crates/ui/composer/src/views/composer.rs crates/ui/composer/src/views/composer/upload.rs crates/ui/composer/src/views/attachment_tray.rs crates/ui/composer/src/views/composer/attach_menu.rs crates/ui/composer/src/views/composer/tests.rs crates/ui/composer/src/views/composer/drafts.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs crates/ui/state/src/notice/errors.rs crates/ui/state/src/read_receipt.rs crates/core/src/lib.rs crates/ui/composer/src/views/composer.rs crates/ui/composer/src/views/composer/upload.rs crates/ui/composer/src/views/attachment_tray.rs crates/ui/composer/src/views/composer/attach_menu.rs crates/ui/composer/src/views/composer/tests.rs crates/ui/composer/src/views/composer/drafts.rs
           echo FORMATTED_DIFF_BEGIN
-          git diff --no-color -- crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/state/src/notice/errors.rs crates/ui/state/src/read_receipt.rs crates/core/src/lib.rs crates/ui/composer/src/views/composer.rs crates/ui/composer/src/views/composer/upload.rs crates/ui/composer/src/views/attachment_tray.rs crates/ui/composer/src/views/composer/attach_menu.rs crates/ui/composer/src/views/composer/tests.rs
+          git diff --no-color -- crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/state/src/notice/errors.rs crates/ui/state/src/read_receipt.rs crates/core/src/lib.rs crates/ui/composer/src/views/composer.rs crates/ui/composer/src/views/composer/upload.rs crates/ui/composer/src/views/attachment_tray.rs crates/ui/composer/src/views/composer/attach_menu.rs crates/ui/composer/src/views/composer/tests.rs crates/ui/composer/src/views/composer/drafts.rs
           echo FORMATTED_DIFF_END
-          git hash-object crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs crates/ui/state/src/notice/errors.rs crates/ui/state/src/read_receipt.rs crates/core/src/lib.rs crates/ui/composer/src/views/composer.rs crates/ui/composer/src/views/composer/upload.rs crates/ui/composer/src/views/attachment_tray.rs crates/ui/composer/src/views/composer/attach_menu.rs crates/ui/composer/src/views/composer/tests.rs
+          git hash-object crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs crates/ui/state/src/notice/errors.rs crates/ui/state/src/read_receipt.rs crates/core/src/lib.rs crates/ui/composer/src/views/composer.rs crates/ui/composer/src/views/composer/upload.rs crates/ui/composer/src/views/attachment_tray.rs crates/ui/composer/src/views/composer/attach_menu.rs crates/ui/composer/src/views/composer/tests.rs crates/ui/composer/src/views/composer/drafts.rs
           git diff --exit-code HEAD -- Cargo.lock
       - name: Validate strict native folder creation and existing session
         run: |
@@ -90,5 +90,6 @@ jobs:
           cargo test --locked --lib -p app-composer 2>&1 | tee "$RUNNER_TEMP/composer-ordinary-workflows.log"
           grep -E 'attachment_picker_context_does_not_rebind_after_chat_roundtrip_or_org_leave .*ok' "$RUNNER_TEMP/composer-ordinary-workflows.log"
           grep -E 'refusing_a_share_job_keeps_the_existing_uploaded_identity .*ok' "$RUNNER_TEMP/composer-ordinary-workflows.log"
+          grep -E 'completed_attachment_cleanup_uses_verified_original_owner_not_foreign_store .*ok' "$RUNNER_TEMP/composer-ordinary-workflows.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
