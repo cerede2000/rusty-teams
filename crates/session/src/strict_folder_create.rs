@@ -1302,17 +1302,18 @@ enum FolderStepEvidence {
     },
 }
 
-/// Private fixed Graph wrapper, deliberately without a production caller.
-/// The future Session entry point must own the write lane and the original
-/// bounded token acquisition before invoking it, and enforce the immutable
-/// selected local ledger. There is no public writer or enabled UI.
+/// Private fixed Graph wrapper, callable only with the original Session's
+/// write-lane/token authority. The Session wrapper is not exposed to the
+/// product or UI; immutable selected ledger binding remains required.
 pub(crate) async fn create_folder_step(
     session: &Session,
     operation: &mut FolderCreateOperation,
     cancelled: &AtomicBool,
-    token: &str,
-    deadline: Instant,
+    permit: &crate::session::FolderCreateWritePermit<'_>,
 ) -> Result<StrictCreatedFolder> {
+    let Some((token, deadline)) = permit.original_credentials(session, operation.expected_key()) else {
+        return Err(operation.fail_before_dispatch(StrictFolderCreateError::Stopped));
+    };
     let client = strict_content::client()
         .ok_or_else(|| operation.fail_before_dispatch(StrictFolderCreateError::Unavailable))?;
     create_folder_step_from(
