@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 687dc9f894ccf9e2389e8136cb17db7b04810ee7
+  SOURCE_SHA: 64583c1b9325b1dab2159fe74bdc57c6c7c96da3
 jobs:
   demo:
     name: Linux original channel small Office create validation
