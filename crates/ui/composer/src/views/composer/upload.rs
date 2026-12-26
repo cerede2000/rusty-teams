@@ -61,15 +61,65 @@ impl AttachmentOwnerProof {
         let store = self.store.upgrade()?;
         if let Some(engine) = self.engine.as_ref().and_then(Weak::upgrade)
             && Arc::ptr_eq(engine.store(), &store)
+            && self.session.as_ref().is_some_and(|guard| {
+                let session = engine.remote().session();
+                guard.is_current() && guard.expected_key() == session.cache_key() && !session.is_revoked()
+            })
         {
             return Some(engine);
         }
-        // A reconnect may replace the engine while retaining this exact
-        // account Store. Never use an unrelated current account or Store.
-        if self.account.as_deref() == state.account.name() && Arc::ptr_eq(&store, &state.store) {
-            return state.engine.as_ref().filter(|engine| Arc::ptr_eq(engine.store(), &store)).cloned();
+        // A verified Work reconnect may replace the engine while retaining
+        // this exact account Store. Do not reuse the same stale engine/epoch,
+        // or a different displayed account, mode, or Store.
+        if state.mode.context != state::account_context::TeamsContext::Work
+            || self.account.as_deref() != state.account.name()
+            || !Arc::ptr_eq(&store, &state.store)
+        {
+            return None;
         }
-        None
+        let engine = state.engine.as_ref()?;
+        if !Arc::ptr_eq(engine.store(), &store)
+            || self.engine.as_ref().is_some_and(|old| Weak::ptr_eq(old, &Arc::downgrade(engine)))
+        {
+            return None;
+        }
+        let session = engine.remote().session();
+        session.epoch_guard(session.cache_key())?;
+        Some(engine.clone())
+    }
+}
+
+/// A known discarded item may be durably queued to its verified original
+/// Store, but only when it is not a home-drive item whose separate owner
+/// has not been proven. Never attempt remote deletion on a stale session.
+fn defer_unavailable_cleanup(file: &UploadedFile, store: Option<Arc<store::Store>>) {
+    if !file.home_drive && !matches!(file.etag.trim(), "" | "*")
+        && let Some(store) = store
+    {
+        let discard = store::DiscardedUpload {
+            drive_id: file.drive_id.clone(), item_id: file.item_id.clone(), etag: file.etag.clone(),
+        };
+        if store.queue_discard(&discard).is_ok() {
+            app_base::diagnostics::record("attachments: cleanup deferred to verified original store".to_owned());
+            return;
+        }
+    }
+    app_base::diagnostics::record("attachments: cleanup skipped because original live owner is unavailable".to_owned());
+}
+
+impl UploadWorkflow {
+    fn discard_known(&self, file: UploadedFile) {
+        let session = self.engine.remote().session();
+        if self.store.upgrade().is_some_and(|store| Arc::ptr_eq(&store, self.engine.store()))
+            && self.session.is_current() && self.session.expected_key() == session.cache_key()
+            && !session.is_revoked()
+        {
+            discard_uploaded_with_workflow(
+                Some(self.engine.clone()), vec![file], Some(self.ordinary.clone()),
+            );
+        } else {
+            defer_unavailable_cleanup(&file, self.store.upgrade());
+        }
     }
 }
 
@@ -110,6 +160,7 @@ impl Composer {
             account: owner.account.clone(),
             store: owner.store.clone(),
             engine: Some(Arc::downgrade(&owner.engine)),
+            session: Some(owner.session.clone()),
         });
     }
 
@@ -122,7 +173,10 @@ impl Composer {
         }
         let owner = state.engine.as_ref()
             .filter(|engine| Arc::ptr_eq(engine.store(), &state.store))
-            .map(Arc::downgrade);
+            .and_then(|engine| {
+                let session = engine.remote().session();
+                session.epoch_guard(session.cache_key()).map(|guard| (Arc::downgrade(engine), guard))
+            });
         for item in self.tray.items() {
             if let Some(file) = self.tray.uploaded_file(item.id) {
                 // This restore is from the exact current account's store,
@@ -133,7 +187,8 @@ impl Composer {
                     e_tag: file.etag, home_drive: file.home_drive,
                     account: state.account.name().map(str::to_owned),
                     store: Arc::downgrade(&state.store),
-                    engine: owner.clone(),
+                    engine: owner.as_ref().map(|(engine, _)| engine.clone()),
+                    session: owner.as_ref().map(|(_, guard)| guard.clone()),
                 });
             }
         }
@@ -149,13 +204,15 @@ impl Composer {
         for file in files {
             let proof = self.attachment_owners.iter().position(|proof| proof.matches(&file))
                 .map(|index| self.attachment_owners.swap_remove(index));
-            let engine = proof.and_then(|proof| proof.resolve(self.app.read(cx)));
-            if let Some(engine) = engine {
-                discard_uploaded(Some(engine), vec![file]);
+            if let Some(proof) = proof {
+                if let Some(engine) = proof.resolve(self.app.read(cx)) {
+                    discard_uploaded(Some(engine), vec![file]);
+                } else {
+                    defer_unavailable_cleanup(&file, proof.store.upgrade());
+                }
             } else {
-                // A stale or foreign draft must not become a deletion in
-                // the currently displayed account. Do not log identifiers.
-                app_base::diagnostics::record("attachments: cleanup skipped because original owner is unavailable".to_owned());
+                // No proof of the owner; do not queue or delete on a guess.
+                defer_unavailable_cleanup(&file, None);
             }
         }
     }
@@ -169,9 +226,7 @@ impl Composer {
             if let Some(index) = owners.iter().position(|(uploaded, _)| uploaded == &file) {
                 let (_, owner) = owners.swap_remove(index);
                 self.attachment_owners.retain(|proof| !proof.matches(&file));
-                discard_uploaded_with_workflow(
-                    Some(owner.engine.clone()), vec![file], Some(owner.ordinary.clone()),
-                );
+                owner.discard_known(file);
             } else {
                 // A completed attachment must use verified old provenance,
                 // not whichever engine the user is currently viewing.
@@ -797,6 +852,13 @@ impl Composer {
         }
         let account = state.account.name().map(str::to_owned);
         let store = Arc::downgrade(&state.store);
+        let session = engine.remote().session();
+        let Some(session_guard) = session.epoch_guard(session.cache_key()) else {
+            self.tray.finish_upload(job.id, refused_file_job(&job));
+            self.tray.set_notice(tr("shared_tab.item_changed"));
+            cx.notify();
+            return;
+        };
         let ordinary = match engine.begin_ordinary_file_workflow() {
             Ok(leases) => Arc::new(leases),
             Err(error) => {
@@ -806,7 +868,7 @@ impl Composer {
                 return;
             }
         };
-        let workflow = Arc::new(UploadWorkflow { engine: engine.clone(), ordinary, account, store });
+        let workflow = Arc::new(UploadWorkflow { engine: engine.clone(), ordinary, session: session_guard, account, store });
         let worker_workflow = workflow.clone();
         let id = job.id;
         let (event_sender, mut event_receiver) =
@@ -891,9 +953,7 @@ impl Composer {
                     orphan
                 });
                 match updated {
-                    Ok(Some(orphan)) => discard_uploaded_with_workflow(
-                        Some(workflow.engine.clone()), vec![orphan], Some(workflow.ordinary.clone()),
-                    ),
+                    Ok(Some(orphan)) => workflow.discard_known(orphan),
                     Ok(None) => {}
                     Err(_) => {
                         if known_remote {
@@ -1024,12 +1084,19 @@ mod admission_tests {
             drive_id: "drive".into(), item_id: "item".into(), e_tag: "v1".into(), home_drive: false,
             account: state.account.name().map(str::to_owned),
             store: Arc::downgrade(&original_store), engine: Some(Arc::downgrade(&owner)),
+            session: Some(owner.remote().session().epoch_guard(owner.remote().session().cache_key()).unwrap()),
         };
         state.engine = Some(owner.clone());
         assert!(Arc::ptr_eq(&proof.resolve(&state).unwrap(), &owner));
         state.store = foreign_store;
         state.engine = Some(foreign.clone());
         assert!(Arc::ptr_eq(&proof.resolve(&state).unwrap(), &owner));
+        owner.remote().session().end_token_cooldowns();
+        assert!(proof.resolve(&state).is_none());
+        state.store = original_store.clone();
+        state.engine = Some(owner.clone());
+        assert!(proof.resolve(&state).is_none());
+        state.engine = Some(foreign.clone());
         drop(owner);
         assert!(proof.resolve(&state).is_none());
         let reconnect = Arc::new(crate::backend::Engine::new(graph::Graph::new(session), original_store.clone()));
