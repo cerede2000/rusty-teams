@@ -1,17 +1,17 @@
-name: Prototype explicit upload conflict demo validation
+name: Explicit upload conflict current-main regression
 on:
   push:
-    branches: [ci/1127-upload-demo]
+    branches: [ci/1127-upload-conflicts-current-main]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-upload-conflicts-demo
+  group: library-upload-conflicts-current-main
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: e1ae73cd4c9dbed8b8d66fe6f0edf8b38a38dedf
+  SOURCE_SHA: 3533daadd476ff81250c513ec153b476876df8f7
 jobs:
   demo:
     name: Linux demo conflict tests
@@ -43,8 +43,10 @@ jobs:
       - name: Run explicit demo workflow regressions
         run: |
           set -o pipefail
-          cargo test --workspace demo_upload -- --nocapture 2>&1 | tee "$RUNNER_TEMP/demo-upload-test.log"
+          cargo test --locked --lib -p app-conversation -p app-demo demo_upload -- --nocapture 2>&1 | tee "$RUNNER_TEMP/demo-upload-test.log"
           grep -E 'demo_upload_conflicts_cancel_or_copy_without_replacing_original .*ok' "$RUNNER_TEMP/demo-upload-test.log"
           grep -E 'explicit_demo_upload_copies_never_replace_or_reuse_the_original_name .*ok' "$RUNNER_TEMP/demo-upload-test.log"
       - name: Run core, Graph and session regressions
-        run: cargo test --lib -p graph -p session -p teams-core
+        run: cargo test --locked --lib -p graph -p session -p teams-core
+      - name: Verify Microsoft hosts
+        run: cargo test --locked -p chatsvc --test internal_endpoints
