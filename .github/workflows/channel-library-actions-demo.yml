@@ -1,17 +1,17 @@
-name: Native read-only original channel folder preflight validation
+name: Original folder read-only core bridge validation
 on:
   push:
-    branches: [ci/1127-strict-folder-read-preflight]
+    branches: [ci/1127-original-folder-preflight-core]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-strict-folder-read-preflight
+  group: library-original-folder-preflight-core
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: a074f4adaa4f99fb823052df988616af0f7ce0f2
+  SOURCE_SHA: 889b5f161997b924e5074dc346962a5b996bb848
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -38,7 +38,12 @@ jobs:
       - name: Verify source and formatting
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          rustfmt --edition 2024 --config skip_children=true --check crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/native.rs crates/session/src/lib.rs
+          rustfmt --edition 2024 --config skip_children=true crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/lib.rs crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/lib.rs crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
+          echo FORMATTED_DIFF_BEGIN
+          git diff --no-color -- crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/lib.rs crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
+          echo FORMATTED_DIFF_END
+          git hash-object crates/session/src/strict_folder_create.rs crates/session/src/session.rs crates/session/src/lib.rs crates/graph/src/library.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
           git diff --exit-code HEAD -- Cargo.lock
       - name: Validate strict native folder creation and existing session
         run: |
@@ -56,5 +61,6 @@ jobs:
           grep -E 'strict_folder_preflight_cancels_stalled_headers_and_body .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'strict_folder_preflight_refuses_page_stale_and_exhausted_deadline_before_dispatch .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           grep -E 'folder_preflight_token_preserves_access_refresh_marker .*ok' "$RUNNER_TEMP/strict-folder-create.log"
+          grep -E 'original_folder_upload_refuses_wrong_team_unknown_channel_and_stale_session_before_io .*ok' "$RUNNER_TEMP/strict-folder-create.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
