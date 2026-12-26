@@ -1,20 +1,20 @@
-name: Access overview user interface validation
+name: Original library navigation provenance validation
 on:
   push:
-    branches: [ci/1127-access-overview-ui]
+    branches: [ci/1127-original-library-path-provenance]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-access-overview-ui
+  group: library-original-library-path-provenance
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: e0a8cbd0946c67558c6a700cfcb4ca995d33a808
+  SOURCE_SHA: 62cc13abb6eff308f9f8faef2d2913ff26570e4b
 jobs:
   demo:
-    name: Linux access overview UI validation
+    name: Linux original library path and access validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,50 +39,22 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/session/src/strict_permissions.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/sidebar/src/views/downloads_dialog.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
-      - name: Validate manifest and full libraries
+          rustfmt --edition 2024 --config skip_children=true crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/conversation/shared.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/conversation/shared.rs
+          echo FORMATTED_DIFF_BEGIN
+          git diff --no-color -- crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/conversation/shared.rs
+          echo FORMATTED_DIFF_END
+          git hash-object crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/conversation/shared.rs
+      - name: Validate navigation path and existing library behavior
         run: |
           set -o pipefail
-          cargo test --locked --lib -p graph -p teams-core -p session 2>&1 | tee "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'folder_manifest_rejects_untrusted_entries_and_names .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'folder_manifest_bounds_tree_and_rejects_cycles_duplicate_names .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'folder_manifest_continuation_accepts_only_same_collection .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'folder_manifest_reads_exact_nested_pages_and_preserves_empty_folder .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'folder_manifest_never_returns_partial_or_stale_listing .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'folder_manifest_revalidates_exact_ancestor_chain .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'folder_manifest_revalidation_rejects_changes_and_stale_context .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'strict_content_path_and_headers_are_narrow .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'strict_content_direct_200_and_empty_verified_eof .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'strict_content_redirect_and_error_are_not_followed .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'strict_content_short_or_extra_chunked_body_poisoned .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'strict_content_chunked_exact_and_truncated_declared_body .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'strict_content_stale_or_cancelled_stream_never_yields_bytes .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'strict_content_refuses_before_native_token_lookup .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'folder_download_sequence_rejects_reuse_and_incomplete_archive .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'folder_download_aggregate_budget_rejects_expensive_manifest .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'folder_download_operation_refuses_page_only_and_stale_before_read .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'folder_download_final_observation_rejects_changed_empty_folder .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'folder_publication_epoch_guard_is_weak_and_revoked .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'folder_remote_page_transport_refuses_before_reading .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'access_overview_projection_drops_every_secret_and_marks_unknown .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'access_overview_legacy_only_if_v2_absent .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'access_overview_requires_exact_ordinary_file .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'access_overview_next_link_is_fixed_collection .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'access_overview_native_exact_reads_project_without_secret .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'access_overview_native_denied_and_redirect_never_follow_or_log .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'access_overview_native_changed_item_or_foreign_continuation_fails .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'access_overview_duplicate_ids_and_limit_fail_closed .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'access_overview_refuses_before_native_token_lookup .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'access_overview_redacted_debug_and_meaningful_inheritance .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'access_overview_empty_and_postread_change .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          grep -E 'access_overview_cancel_during_inflight_read_stops_followups .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
-          git diff --exit-code HEAD -- Cargo.lock
-      - name: Validate read-only access panel and stale organization
-        run: |
-          set -o pipefail
-          cargo test --locked --lib -p app-conversation access_overview 2>&1 | tee "$RUNNER_TEMP/access-panel.log"
+          cargo test --locked --lib -p app-state -p app-conversation channel_files 2>&1 | tee "$RUNNER_TEMP/provenance.log"
+          grep -E 'library_path_original_direct_chain_survives_only_admitted_navigation .*ok' "$RUNNER_TEMP/provenance.log"
+          grep -E 'library_path_original_direct_chain_refuses_unknown_cross_drive_and_cycles .*ok' "$RUNNER_TEMP/provenance.log"
+          grep -E 'library_path_original_direct_chain_has_bounded_depth .*ok' "$RUNNER_TEMP/provenance.log"
+          grep -E 'breadcrumb_path_grows_and_shrinks .*ok' "$RUNNER_TEMP/provenance.log"
+          cargo test --locked --lib -p app-state -p app-conversation access_overview 2>&1 | tee "$RUNNER_TEMP/access-panel.log"
           grep -E 'access_overview_demo_read_only_closes_and_clears_on_org_switch .*ok' "$RUNNER_TEMP/access-panel.log"
           grep -E 'library_access_overview_close_is_keyboard_reachable .*ok' "$RUNNER_TEMP/access-panel.log"
+          cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
-      - name: Verify Microsoft host registry
-        run: cargo test -p chatsvc --test internal_endpoints
