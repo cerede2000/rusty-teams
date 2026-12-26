@@ -121,13 +121,18 @@ impl SessionLifetime {
 
 /// Non-owning publication check for already verified local operations.
 /// No transport, account or access token is retained by this guard.
+#[derive(Clone)]
 pub struct SessionEpochGuard {
     epoch: Weak<AtomicU64>,
     revoked: Weak<AtomicBool>,
     expected_epoch: u64,
+    cache_id: u64,
 }
 
 impl SessionEpochGuard {
+    pub fn expected_key(&self) -> (u64, u64) {
+        (self.cache_id, self.expected_epoch)
+    }
     pub fn is_current(&self) -> bool {
         self.epoch
             .upgrade()
@@ -387,6 +392,7 @@ impl Session {
             epoch: Arc::downgrade(&self.cache_epoch),
             revoked: Arc::downgrade(&self.revoked),
             expected_epoch: expected.1,
+            cache_id: expected.0,
         })
     }
 
@@ -1399,6 +1405,7 @@ mod tests {
                 .unwrap();
         let key = session.cache_key();
         let guard = session.epoch_guard(key).unwrap();
+        assert_eq!(guard.expected_key(), key);
         assert!(guard.is_current());
         let tenant = session.in_tenant("other");
         assert!(tenant.epoch_guard(key).is_none());

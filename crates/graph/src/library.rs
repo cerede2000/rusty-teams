@@ -253,6 +253,7 @@ impl Graph {
         &self,
         parent: &DriveFolder,
         listed: &DriveEntry,
+        expected_key: (u64, u64),
         cancelled: &AtomicBool,
     ) -> std::result::Result<session::LibraryAccessOverview, session::AccessOverviewError> {
         if listed.is_folder()
@@ -265,7 +266,7 @@ impl Graph {
         let session = self.session();
         session
             .read_library_access_overview(
-                session.cache_key(),
+                expected_key,
                 &parent.drive_id,
                 &parent.item_id,
                 &listed.id,
