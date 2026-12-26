@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{
     Arc, Weak,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::Instant;
 
@@ -41,13 +41,16 @@ use crate::views::channel_tabs::{
     tab_action,
 };
 use crate::views::shared_tab::{
-    AccessOverviewView, LibraryView, Listing, MessageItemAction, MessagesView, SharedCommand,
-    SharedRun, SharedScope, render_access_overview, render_library, render_messages,
+    AccessOverviewView, LibraryView, Listing, MessageItemAction, MessagesView, SelectedArchiveView,
+    SharedCommand, SharedRun, SharedScope, render_access_overview, render_library, render_messages,
+    render_selected_archive,
 };
 
 const LIBRARY_KEY: &str = "library";
 const NEW_FOLDER_PLACEHOLDER: &str = "conversation.shared.folder_name";
 const ITEM_SCAN_LIMIT: usize = 5000;
+const MAX_SELECTED_ARCHIVE_ROOTS: usize = 50;
+static SELECTED_ARCHIVE_REQUEST: AtomicU64 = AtomicU64::new(1);
 
 struct BulkDeleteCancellation {
     flag: Arc<AtomicBool>,
@@ -89,10 +92,59 @@ struct FolderArchiveContext {
     engine: Option<Weak<Engine>>,
 }
 
+#[derive(Clone)]
+struct SelectedArchiveContext {
+    conversation: String,
+    team_id: String,
+    folder: DriveFolder,
+    entries: Vec<(usize, DriveEntry)>,
+    generation: u64,
+    org_epoch: usize,
+    demo: bool,
+    engine: Option<Weak<Engine>>,
+    store: Weak<store::Store>,
+    session: Option<teams_core::SessionEpochGuard>,
+}
+
+#[derive(Clone)]
+enum ArchiveRequestContext {
+    Folder(FolderArchiveContext),
+    Selected(SelectedArchiveContext),
+}
+
+impl ArchiveRequestContext {
+    fn conversation(&self) -> &str {
+        match self {
+            Self::Folder(c) => &c.conversation,
+            Self::Selected(c) => &c.conversation,
+        }
+    }
+    fn org_epoch(&self) -> usize {
+        match self {
+            Self::Folder(c) => c.org_epoch,
+            Self::Selected(c) => c.org_epoch,
+        }
+    }
+    fn demo(&self) -> bool {
+        match self {
+            Self::Folder(c) => c.demo,
+            Self::Selected(c) => c.demo,
+        }
+    }
+}
+
+struct SelectedArchivePanel {
+    request: u64,
+    context: SelectedArchiveContext,
+    prepared: Option<PreparedFolderArchive>,
+    choosing_destination: bool,
+}
+
 struct PendingFolderArchive {
     flag: Arc<AtomicBool>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     preparation: Option<tokio::task::AbortHandle>,
+    selected: Option<SelectedArchivePanel>,
 }
 
 impl Drop for PendingFolderArchive {
@@ -381,15 +433,35 @@ impl SharedState {
             .then(|| entry.clone())
     }
 
+    fn cancel_selected_archive(&mut self) {
+        if self
+            .pending_folder_archive
+            .as_ref()
+            .is_some_and(|pending| pending.selected.is_some())
+        {
+            self.pending_folder_archive = None;
+        }
+    }
+
+    #[cfg(test)]
     fn select_file(&mut self, index: usize, checked: bool) {
+        self.select_entry(index, checked, false);
+    }
+
+    fn select_entry(&mut self, index: usize, checked: bool, allow_folder: bool) {
         self.cancel_bulk_delete();
+        self.cancel_selected_archive();
         let Listing::Ready(entries) = &self.listing else {
             return;
         };
+        let parent = self.path.as_ref().map(|path| path.current());
         if checked
-            && entries
-                .get(index)
-                .is_some_and(|entry| !entry.is_folder() && library_name_matches(entry, &self.query))
+            && entries.get(index).is_some_and(|entry| {
+                library_name_matches(entry, &self.query)
+                    && (!entry.is_folder()
+                        || (allow_folder
+                            && parent.is_some_and(|folder| entry.can_modify_in(folder))))
+            })
         {
             self.selected.insert(index);
         } else {
@@ -399,14 +471,55 @@ impl SharedState {
 
     fn select_all_files(&mut self, checked: bool) {
         self.cancel_bulk_delete();
-        self.selected.clear();
-        if checked && let Listing::Ready(entries) = &self.listing {
-            self.selected = self
-                .visible_indices()
-                .into_iter()
-                .filter(|&index| !entries[index].is_folder())
-                .collect();
+        self.cancel_selected_archive();
+        let Listing::Ready(entries) = &self.listing else {
+            self.selected.clear();
+            return;
+        };
+        // The header controls files only. A folder is selected explicitly
+        // through its own checkbox; Clear removes the whole selection.
+        self.selected.retain(|&index| {
+            entries
+                .get(index)
+                .is_some_and(|entry| entry.is_folder() && library_name_matches(entry, &self.query))
+        });
+        if checked {
+            self.selected.extend(
+                visible_library_indices(entries, &self.query, self.sort)
+                    .into_iter()
+                    .filter(|&index| !entries[index].is_folder()),
+            );
         }
+    }
+
+    fn clear_selection(&mut self) {
+        self.cancel_bulk_delete();
+        self.cancel_selected_archive();
+        self.selected.clear();
+    }
+
+    fn selected_archive_entries(&self, generation: u64) -> Option<Vec<(usize, DriveEntry)>> {
+        if !(2..=MAX_SELECTED_ARCHIVE_ROOTS).contains(&self.selected.len()) {
+            return None;
+        }
+        let parent = self.path.as_ref()?.current();
+        let mut ids = HashSet::new();
+        let mut names = HashSet::new();
+        let mut roots = Vec::with_capacity(self.selected.len());
+        for &index in &self.selected {
+            let entry = self.listed_entry(index, generation)?;
+            if !entry.can_modify_in(parent)
+                || !ids.insert(entry.id.as_str())
+                || !names.insert(entry.name.to_lowercase())
+            {
+                return None;
+            }
+            roots.push((index, entry.clone()));
+        }
+        roots
+            .iter()
+            .any(|(_, entry)| entry.is_folder())
+            .then_some(roots)
     }
 
     pub(super) fn entry_at(&self, web_url: &str) -> Option<&DriveEntry> {
@@ -481,11 +594,12 @@ impl SharedState {
             .into_iter()
             .filter(|index| self.selected.contains(index))
             .map(|index| {
-                let url = entries.get(index)?.web_url.trim();
-                (!url.is_empty()).then_some(url)
+                let entry = entries.get(index)?;
+                let url = entry.web_url.trim();
+                (!entry.is_folder() && !url.is_empty()).then_some(url)
             })
             .collect::<Option<Vec<_>>>()?;
-        (!links.is_empty()).then(|| links.join("\n"))
+        (!links.is_empty() && links.len() == self.selected.len()).then(|| links.join("\n"))
     }
 }
 
@@ -772,6 +886,38 @@ impl ConversationView {
                 &run,
             );
         }
+        if let Some(panel) = self
+            .shared
+            .pending_folder_archive
+            .as_ref()
+            .filter(|pending| !pending.flag.load(Ordering::Acquire))
+            .and_then(|pending| pending.selected.as_ref())
+            .filter(|panel| self.selected_archive_context_matches(&panel.context, cx))
+        {
+            let details = if panel.choosing_destination {
+                SelectedArchiveView::ChoosingDestination
+            } else if let Some(prepared) = panel.prepared.as_ref() {
+                SelectedArchiveView::Ready {
+                    files: prepared.file_count(),
+                    bytes: prepared.total_bytes(),
+                }
+            } else {
+                SelectedArchiveView::Preparing
+            };
+            let names = panel
+                .context
+                .entries
+                .iter()
+                .map(|(_, entry)| entry.name.as_str())
+                .collect::<Vec<_>>();
+            return render_selected_archive(
+                panel.request,
+                panel.context.demo,
+                &names,
+                details,
+                &run,
+            );
+        }
         match self.shared.scope {
             SharedScope::Library => {
                 let status = self
@@ -820,6 +966,13 @@ impl ConversationView {
                             .shared
                             .selected_files(self.shared.generation)
                             .is_some(),
+                        selected_archive_available: self.selected_archive_available(cx),
+                        can_download_selected_archive: self.selected_archive_available(cx)
+                            && self
+                                .shared
+                                .selected_archive_entries(self.shared.generation)
+                                .is_some(),
+
                         query: &self.shared.query,
                         sort: self.shared.sort,
                         search: self.shared.search.as_ref().map(|(input, _)| input),
@@ -873,6 +1026,25 @@ impl ConversationView {
                 cx.notify();
             }
         }
+        if self
+            .shared
+            .pending_folder_archive
+            .as_ref()
+            .is_some_and(|pending| pending.selected.is_some())
+        {
+            if self.selected_archive_panel_active(cx) {
+                if !matches!(
+                    command,
+                    SharedCommand::ConfirmSelectedArchive(_)
+                        | SharedCommand::CancelSelectedArchive(_)
+                ) {
+                    return;
+                }
+            } else {
+                self.shared.cancel_selected_archive();
+                cx.notify();
+            }
+        }
         let conversation_id = self.conversation_id().unwrap_or_default();
         match command {
             SharedCommand::Scope(scope) => {
@@ -920,7 +1092,8 @@ impl ConversationView {
                 if !self.current_library_generation(generation) {
                     return;
                 }
-                self.shared.select_file(index, checked);
+                let folders = self.selected_archive_available(cx);
+                self.shared.select_entry(index, checked, folders);
                 cx.notify();
             }
             SharedCommand::SelectAllFiles(checked, generation) => {
@@ -929,6 +1102,30 @@ impl ConversationView {
                 }
                 self.shared.select_all_files(checked);
                 cx.notify();
+            }
+            SharedCommand::ClearSelection(generation) => {
+                if self.current_library_generation(generation) {
+                    self.shared.clear_selection();
+                    cx.notify();
+                }
+            }
+            SharedCommand::DownloadSelectedArchive(generation) => {
+                self.download_selected_archive(generation, cx)
+            }
+            SharedCommand::ConfirmSelectedArchive(request) => {
+                self.confirm_selected_archive(request, cx)
+            }
+            SharedCommand::CancelSelectedArchive(request) => {
+                if self
+                    .shared
+                    .pending_folder_archive
+                    .as_ref()
+                    .and_then(|pending| pending.selected.as_ref())
+                    .is_some_and(|panel| panel.request == request)
+                {
+                    self.shared.cancel_selected_archive();
+                    cx.notify();
+                }
             }
             SharedCommand::CopySelectedLinks(generation) => {
                 if !self.current_library_generation(generation) {
@@ -1283,6 +1480,331 @@ impl ConversationView {
                     .is_some_and(|(old, current)| Arc::ptr_eq(&old, current)))
     }
 
+    fn selected_archive_available(&self, cx: &App) -> bool {
+        let state = self.app.read(cx);
+        if self.covered
+            || !state.shown
+            || !self.shared_active()
+            || self.shared.scope != SharedScope::Library
+            || state.mode.context != state::account_context::TeamsContext::Work
+        {
+            return false;
+        }
+        let Some(channel) = self.channel_id() else {
+            return false;
+        };
+        if !matches!(&state.selection, Some(Selection::Channel(selected)) if selected == &channel)
+            || state.store.channel(&channel).ok().flatten().is_none()
+        {
+            return false;
+        }
+        if state.mode.demo {
+            state.engine.is_none()
+        } else {
+            state.engine.as_ref().is_some_and(|engine| {
+                Arc::ptr_eq(engine.store(), &state.store) && engine.can_attempt_folder_download()
+            })
+        }
+    }
+
+    fn selected_archive_context_matches(&self, context: &SelectedArchiveContext, cx: &App) -> bool {
+        let state = self.app.read(cx);
+        self.selected_archive_available(cx)
+            && state.org_visibility_epoch() == context.org_epoch
+            && state.mode.demo == context.demo
+            && self.channel_id().as_deref() == Some(context.conversation.as_str())
+            && context
+                .store
+                .upgrade()
+                .is_some_and(|store| Arc::ptr_eq(&store, &state.store))
+            && state
+                .store
+                .channel(&context.conversation)
+                .ok()
+                .flatten()
+                .is_some_and(|channel| channel.team_id == context.team_id)
+            && self
+                .shared
+                .path
+                .as_ref()
+                .is_some_and(|path| path.current() == &context.folder)
+            && self
+                .shared
+                .selected_archive_entries(context.generation)
+                .as_ref()
+                == Some(&context.entries)
+            && match (&context.engine, &context.session, &state.engine) {
+                (Some(previous), Some(session), Some(engine)) if !context.demo => {
+                    previous
+                        .upgrade()
+                        .is_some_and(|old| Arc::ptr_eq(&old, engine))
+                        && session.is_current()
+                        && engine.remote().session().cache_key() == session.expected_key()
+                }
+                (None, None, None) => context.demo,
+                _ => false,
+            }
+    }
+
+    pub(super) fn selected_archive_panel_active(&self, cx: &App) -> bool {
+        self.shared
+            .pending_folder_archive
+            .as_ref()
+            .filter(|pending| !pending.flag.load(Ordering::Acquire))
+            .and_then(|pending| pending.selected.as_ref())
+            .is_some_and(|panel| self.selected_archive_context_matches(&panel.context, cx))
+    }
+
+    fn archive_context_matches(&self, context: &ArchiveRequestContext, cx: &App) -> bool {
+        match context {
+            ArchiveRequestContext::Folder(context) => {
+                self.folder_archive_context_matches(context, cx)
+            }
+            ArchiveRequestContext::Selected(context) => {
+                self.selected_archive_context_matches(context, cx)
+            }
+        }
+    }
+
+    fn download_selected_archive(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if !self.current_library_generation(generation) || !self.selected_archive_available(cx) {
+            return;
+        }
+        if self.shared.pending_folder_archive.is_some() {
+            self.show_notice(&tr("shared_tab.folder_archive_busy"), cx);
+            return;
+        }
+        let Some(entries) = self.shared.selected_archive_entries(generation) else {
+            self.show_notice(&tr("shared_tab.selected_archive_unavailable"), cx);
+            return;
+        };
+        let Some(folder) = self.shared.path.as_ref().map(|path| path.current().clone()) else {
+            return;
+        };
+        let Some(conversation) = self.channel_id() else {
+            return;
+        };
+        let context = {
+            let state = self.app.read(cx);
+            let Some(channel) = state.store.channel(&conversation).ok().flatten() else {
+                return;
+            };
+            let session = state.engine.as_ref().and_then(|engine| {
+                let session = engine.remote().session();
+                session.epoch_guard(session.cache_key())
+            });
+            SelectedArchiveContext {
+                conversation,
+                team_id: channel.team_id,
+                folder,
+                entries,
+                generation,
+                org_epoch: state.org_visibility_epoch(),
+                demo: state.mode.demo,
+                engine: state.engine.as_ref().map(Arc::downgrade),
+                store: Arc::downgrade(&state.store),
+                session,
+            }
+        };
+        if !self.selected_archive_context_matches(&context, cx) {
+            return;
+        }
+        let listed = context
+            .entries
+            .iter()
+            .map(|(_, entry)| entry.clone())
+            .collect::<Vec<_>>();
+        let native = if context.demo {
+            None
+        } else {
+            let state = self.app.read(cx);
+            let Some(engine) = state.engine.as_ref() else {
+                return;
+            };
+            match engine.library_selected_archive_context(
+                &context.conversation,
+                &context.folder,
+                &listed,
+            ) {
+                Ok(Some(native)) if native.is_current() => Some(native),
+                _ => {
+                    self.show_notice(&tr("shared_tab.selected_archive_unavailable"), cx);
+                    return;
+                }
+            }
+        };
+        if !self.selected_archive_context_matches(&context, cx) {
+            return;
+        }
+        let Some(permit) = try_folder_archive_permit() else {
+            self.show_notice(&tr("shared_tab.folder_archive_busy"), cx);
+            return;
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        if !self.app.update(cx, |state, _| {
+            state.register_org_leave_cancellation(context.org_epoch, &cancelled)
+        }) {
+            return;
+        }
+        let request = SELECTED_ARCHIVE_REQUEST.fetch_add(1, Ordering::Relaxed);
+        self.shared.pending_folder_archive = Some(PendingFolderArchive {
+            flag: cancelled.clone(),
+            permit: Some(permit),
+            preparation: None,
+            selected: Some(SelectedArchivePanel {
+                request,
+                context: context.clone(),
+                prepared: None,
+                choosing_destination: false,
+            }),
+        });
+        cx.notify();
+        let watch_flag = cancelled.clone();
+        let watch_context = context.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(200))
+                    .await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        if !this.shared.owns_folder_archive(&watch_flag) {
+                            return false;
+                        }
+                        if watch_flag.load(Ordering::Acquire)
+                            || !this.selected_archive_context_matches(&watch_context, cx)
+                        {
+                            this.shared.cancel_folder_archive_preparation(&watch_flag);
+                            cx.notify();
+                            return false;
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+        if context.demo {
+            let result = PreparedFolderArchive::prepare_demo_selection(
+                &self.demo_library,
+                &context.folder,
+                &listed,
+            );
+            self.selected_archive_prepared(request, result, cancelled, cx);
+            return;
+        }
+        let Some(native) = native else {
+            self.shared.cancel_folder_archive_preparation(&cancelled);
+            cx.notify();
+            return;
+        };
+        let flag = cancelled.clone();
+        let (receiver, preparation) = runtime::spawn_abortable(async move {
+            PreparedFolderArchive::prepare_work_selection(native, &flag).await
+        });
+        if let Some(pending) = &mut self.shared.pending_folder_archive {
+            pending.preparation = Some(preparation);
+        } else {
+            preparation.abort();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = receiver
+                .await
+                .unwrap_or_else(|_| Err(FolderArchiveError::Stopped));
+            this.update(cx, |this, cx| {
+                this.selected_archive_prepared(request, result, cancelled, cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn selected_archive_prepared(
+        &mut self,
+        request: u64,
+        result: Result<PreparedFolderArchive, FolderArchiveError>,
+        cancelled: Arc<AtomicBool>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.shared.owns_folder_archive(&cancelled) {
+            return;
+        }
+        let current = self
+            .shared
+            .pending_folder_archive
+            .as_ref()
+            .and_then(|pending| pending.selected.as_ref())
+            .is_some_and(|panel| {
+                panel.request == request
+                    && self.selected_archive_context_matches(&panel.context, cx)
+            });
+        if cancelled.load(Ordering::Acquire) || !current {
+            self.shared.cancel_folder_archive_preparation(&cancelled);
+            cx.notify();
+            return;
+        }
+        match result {
+            Ok(prepared) => {
+                let state = self.app.read(cx);
+                let matches = prepared.matches(state.mode.demo, state.engine.as_ref());
+                if !matches {
+                    self.shared.cancel_folder_archive_preparation(&cancelled);
+                    cx.notify();
+                    return;
+                }
+                if let Some(pending) = &mut self.shared.pending_folder_archive {
+                    pending.preparation = None;
+                    if let Some(panel) = &mut pending.selected {
+                        panel.prepared = Some(prepared);
+                    }
+                }
+            }
+            Err(error) => {
+                self.shared.cancel_folder_archive_preparation(&cancelled);
+                self.show_notice(&folder_archive_error_message(&error), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn confirm_selected_archive(&mut self, request: u64, cx: &mut Context<Self>) {
+        let current = self
+            .shared
+            .pending_folder_archive
+            .as_ref()
+            .and_then(|pending| pending.selected.as_ref())
+            .is_some_and(|panel| {
+                panel.request == request
+                    && !panel.choosing_destination
+                    && panel.prepared.is_some()
+                    && self.selected_archive_context_matches(&panel.context, cx)
+            });
+        if !current {
+            return;
+        }
+        let Some(pending) = self.shared.pending_folder_archive.as_mut() else {
+            return;
+        };
+        let cancelled = pending.flag.clone();
+        if cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(panel) = pending.selected.as_mut() else {
+            return;
+        };
+        let Some(prepared) = panel.prepared.take() else {
+            return;
+        };
+        panel.choosing_destination = true;
+        let context = ArchiveRequestContext::Selected(panel.context.clone());
+        cx.notify();
+        self.choose_archive_destination(context, prepared, cancelled, cx);
+    }
+
     fn download_folder_archive(&mut self, index: usize, generation: u64, cx: &mut Context<Self>) {
         let Some(entry) = self.library_entry(index, generation) else {
             return;
@@ -1344,6 +1866,7 @@ impl ConversationView {
             flag: cancelled.clone(),
             permit: Some(permit),
             preparation: None,
+            selected: None,
         });
 
         // In addition to synchronous generation invalidation, observe external
@@ -1441,9 +1964,38 @@ impl ConversationView {
                 return;
             }
         };
+        self.choose_archive_destination(
+            ArchiveRequestContext::Folder(context),
+            prepared,
+            cancelled,
+            cx,
+        );
+    }
+
+    fn choose_archive_destination(
+        &mut self,
+        context: ArchiveRequestContext,
+        prepared: PreparedFolderArchive,
+        cancelled: Arc<AtomicBool>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.shared.owns_folder_archive(&cancelled)
+            || cancelled.load(Ordering::Acquire)
+            || !self.archive_context_matches(&context, cx)
+        {
+            self.shared.cancel_folder_archive_preparation(&cancelled);
+            cx.notify();
+            return;
+        }
+        let state = self.app.read(cx);
+        if !prepared.matches(context.demo(), state.engine.as_ref()) {
+            self.shared.cancel_folder_archive_preparation(&cancelled);
+            cx.notify();
+            return;
+        }
         let ask = downloads::load_ask_where(&self.app.read(cx).store);
         if !ask {
-            let directory = if context.demo {
+            let directory = if context.demo() {
                 downloads::demo_directory()
             } else {
                 downloads::downloads_directory()
@@ -1482,6 +2034,7 @@ impl ConversationView {
                     this.queue_folder_archive(context, prepared, directory, cancelled, cx);
                 } else {
                     this.shared.cancel_folder_archive_preparation(&cancelled);
+                    cx.notify();
                 }
             })
             .ok();
@@ -1491,7 +2044,7 @@ impl ConversationView {
 
     fn queue_folder_archive(
         &mut self,
-        context: FolderArchiveContext,
+        context: ArchiveRequestContext,
         prepared: PreparedFolderArchive,
         directory: PathBuf,
         cancelled: Arc<AtomicBool>,
@@ -1502,8 +2055,15 @@ impl ConversationView {
         if !self.shared.owns_folder_archive(&cancelled) {
             return;
         }
-        if cancelled.load(Ordering::Acquire) || !self.folder_archive_context_matches(&context, cx) {
+        if cancelled.load(Ordering::Acquire) || !self.archive_context_matches(&context, cx) {
             self.shared.cancel_folder_archive_preparation(&cancelled);
+            cx.notify();
+            return;
+        }
+        let state = self.app.read(cx);
+        if !prepared.matches(context.demo(), state.engine.as_ref()) {
+            self.shared.cancel_folder_archive_preparation(&cancelled);
+            cx.notify();
             return;
         }
         let Some(destination) = downloads::BulkDestination::confirm(&directory) else {
@@ -1518,8 +2078,8 @@ impl ConversationView {
         let target = directory.join(prepared.suggested_name());
         let started = self.app.update(cx, |state, cx| {
             state.start_folder_archive(
-                &context.conversation,
-                context.org_epoch,
+                context.conversation(),
+                context.org_epoch(),
                 prepared,
                 target,
                 destination,
@@ -1531,6 +2091,7 @@ impl ConversationView {
         if !started {
             self.show_notice(&tr("shared_tab.folder_archive_cancelled"), cx);
         }
+        cx.notify();
     }
 
     fn download_selected(&mut self, generation: u64, cx: &mut Context<Self>) {
@@ -1990,6 +2551,15 @@ impl ConversationView {
     pub(super) fn cancel_bulk_delete_if_session_changed(&mut self, cx: &App) {
         if self
             .shared
+            .pending_folder_archive
+            .as_ref()
+            .and_then(|pending| pending.selected.as_ref())
+            .is_some_and(|panel| !self.selected_archive_context_matches(&panel.context, cx))
+        {
+            self.shared.cancel_selected_archive();
+        }
+        if self
+            .shared
             .access_overview
             .as_ref()
             .is_some_and(|panel| !self.access_panel_current(panel, cx))
@@ -2334,7 +2904,13 @@ impl ConversationView {
     pub(super) fn upload_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         // A drop or a previously opened file picker can bypass the row
         // command dispatcher. Never start a new upload behind this panel.
-        if self.access_overview_active(cx) {
+        if self.access_overview_active(cx)
+            || self
+                .shared
+                .pending_folder_archive
+                .as_ref()
+                .is_some_and(|pending| pending.selected.is_some())
+        {
             self.show_notice(&tr("shared_tab.access_upload_blocked"), cx);
             return;
         }
@@ -2915,6 +3491,7 @@ mod tests {
             flag: flag.clone(),
             permit: Some(semaphore.clone().try_acquire_owned().unwrap()),
             preparation: Some(aborted.abort_handle()),
+            selected: None,
         });
         assert!(semaphore.clone().try_acquire_owned().is_err());
         state.invalidate_library_generation();
@@ -2925,6 +3502,7 @@ mod tests {
             flag: successor.clone(),
             permit: Some(semaphore.clone().try_acquire_owned().unwrap()),
             preparation: None,
+            selected: None,
         });
         state.cancel_folder_archive_preparation(&flag);
         assert!(state.take_folder_archive_permit(&flag).is_none());
@@ -3061,6 +3639,152 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn selected_archive_demo_explicit_selection_confirmation_and_stale_owner(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{ChannelPane, ConversationView, Listing, SharedCommand};
+        use crate::app_state::{AppState, Mode, Selection};
+        use gpui_kit::{AppContext as _, WindowOptions};
+        use std::sync::{Arc, atomic::Ordering};
+        use store::Store;
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        crate::demo::seed(&store);
+        let (handle, view) = cx.update(|cx| {
+            let app = cx.new(|_| {
+                let mut state = AppState::new(
+                    store,
+                    Mode {
+                        demo: true,
+                        ..Default::default()
+                    },
+                );
+                state.sidebar.teams = state.store.sidebar().unwrap().teams;
+                state.selection = Some(Selection::Channel("demo-channel-1-1".into()));
+                state
+            });
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ConversationView::new(app, window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.select_pane(ChannelPane::Shared, cx);
+                assert!(view.selected_archive_available(cx));
+                let Listing::Ready(entries) = &view.shared.listing else {
+                    panic!("demo library")
+                };
+                let folder = entries
+                    .iter()
+                    .position(|entry| entry.name == "Specs")
+                    .unwrap();
+                let file = entries
+                    .iter()
+                    .position(|entry| entry.name == "Postmortem-Draft.docx")
+                    .unwrap();
+                let generation = view.shared.generation;
+                view.run_shared(
+                    SharedCommand::SelectFile(folder, true, generation),
+                    window,
+                    cx,
+                );
+                assert_eq!(view.shared.selected.len(), 1);
+                assert!(view.shared.selected_archive_entries(generation).is_none());
+                view.run_shared(SharedCommand::SelectAllFiles(true, generation), window, cx);
+                assert!(view.shared.selected.contains(&folder));
+                assert_eq!(view.shared.selected.len(), 7);
+                assert!(view.shared.selected_files(generation).is_none());
+                assert!(view.shared.selected_mutable_files(generation).is_none());
+                assert!(view.shared.selected_links().is_none());
+                view.run_shared(SharedCommand::SelectAllFiles(false, generation), window, cx);
+                assert_eq!(view.shared.selected.len(), 1);
+                assert!(view.shared.selected.contains(&folder));
+                view.run_shared(SharedCommand::ClearSelection(generation), window, cx);
+                assert!(view.shared.selected.is_empty());
+                view.run_shared(
+                    SharedCommand::SelectFile(folder, true, generation),
+                    window,
+                    cx,
+                );
+                view.run_shared(
+                    SharedCommand::SelectFile(file, true, generation),
+                    window,
+                    cx,
+                );
+                view.run_shared(
+                    SharedCommand::DownloadSelectedArchive(generation),
+                    window,
+                    cx,
+                );
+                let pending = view.shared.pending_folder_archive.as_ref().unwrap();
+                let panel = pending.selected.as_ref().unwrap();
+                let request = panel.request;
+                let flag = pending.flag.clone();
+                assert_eq!(panel.prepared.as_ref().unwrap().file_count(), 4);
+                assert_eq!(panel.prepared.as_ref().unwrap().total_bytes(), 1_088_200);
+                assert!(!panel.choosing_destination);
+                assert!(view.selected_archive_panel_active(cx));
+                view.run_shared(
+                    SharedCommand::ConfirmSelectedArchive(request.wrapping_add(1)),
+                    window,
+                    cx,
+                );
+                view.run_shared(
+                    SharedCommand::SelectFile(file, false, generation),
+                    window,
+                    cx,
+                );
+                assert_eq!(
+                    view.shared.selected.len(),
+                    2,
+                    "hidden row cannot mutate selection"
+                );
+                view.upload_paths(vec![std::path::PathBuf::from("synthetic-blocked-drop")], cx);
+                assert_eq!(view.shared.uploads_running, 0);
+                assert!(!flag.load(Ordering::Acquire));
+                view.run_shared(SharedCommand::CancelSelectedArchive(request), window, cx);
+                assert!(flag.load(Ordering::Acquire));
+                assert!(view.shared.pending_folder_archive.is_none());
+                view.run_shared(
+                    SharedCommand::DownloadSelectedArchive(generation),
+                    window,
+                    cx,
+                );
+                let pending = view.shared.pending_folder_archive.as_ref().unwrap();
+                let panel = pending.selected.as_ref().unwrap();
+                let successor = panel.request;
+                let successor_flag = pending.flag.clone();
+                assert_ne!(request, successor);
+                view.run_shared(SharedCommand::ConfirmSelectedArchive(request), window, cx);
+                view.run_shared(SharedCommand::CancelSelectedArchive(request), window, cx);
+                assert!(view.selected_archive_panel_active(cx));
+                assert!(!successor_flag.load(Ordering::Acquire));
+                view.shared.select_entry(file, false, true);
+                assert!(successor_flag.load(Ordering::Acquire));
+                assert!(view.shared.pending_folder_archive.is_none());
+                view.shared.select_entry(file, true, true);
+                view.run_shared(
+                    SharedCommand::DownloadSelectedArchive(generation),
+                    window,
+                    cx,
+                );
+                let pending = view.shared.pending_folder_archive.as_ref().unwrap();
+                let request = pending.selected.as_ref().unwrap().request;
+                let flag = pending.flag.clone();
+                let app = view.app.clone();
+                app.update(cx, |state, cx| state.set_shown(false, cx));
+                assert!(flag.load(Ordering::Acquire));
+                app.update(cx, |state, cx| state.set_shown(true, cx));
+                assert!(!view.selected_archive_panel_active(cx));
+                view.run_shared(SharedCommand::ConfirmSelectedArchive(request), window, cx);
+                assert!(view.shared.pending_folder_archive.is_none());
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn folder_archive_context_rejects_refresh_cover_and_org_reentry(
         cx: &mut gpui_kit::TestAppContext,
     ) {
@@ -3124,6 +3848,7 @@ mod tests {
                     flag: flag.clone(),
                     permit: Some(semaphore.clone().try_acquire_owned().unwrap()),
                     preparation: None,
+                    selected: None,
                 });
                 view.load_library(cx);
                 assert!(!view.folder_archive_context_matches(&original, cx));
@@ -3134,6 +3859,7 @@ mod tests {
                     flag: flag.clone(),
                     permit: Some(semaphore.clone().try_acquire_owned().unwrap()),
                     preparation: None,
+                    selected: None,
                 });
                 view.set_covered(true, cx);
                 assert!(!view.folder_archive_context_matches(&pre_cover, cx));

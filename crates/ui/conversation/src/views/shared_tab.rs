@@ -71,6 +71,10 @@ pub enum SharedCommand {
     Delete(usize, u64),
     SelectFile(usize, bool, u64),
     SelectAllFiles(bool, u64),
+    ClearSelection(u64),
+    DownloadSelectedArchive(u64),
+    ConfirmSelectedArchive(u64),
+    CancelSelectedArchive(u64),
     CopySelectedLinks(u64),
     DownloadSelected(u64),
     DeleteSelected(u64),
@@ -97,6 +101,8 @@ pub struct LibraryView<'a> {
     pub listing: &'a Listing,
     pub selected: &'a BTreeSet<usize>,
     pub can_download_selected: bool,
+    pub selected_archive_available: bool,
+    pub can_download_selected_archive: bool,
     pub folder_archive_available: bool,
     pub access_overview_available: bool,
     pub can_delete_selected: bool,
@@ -401,6 +407,99 @@ fn library_row_menu(
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum SelectedArchiveView {
+    Preparing,
+    Ready { files: usize, bytes: u64 },
+    ChoosingDestination,
+}
+
+/// Only a current explicit selection can confirm this immutable observed plan.
+/// No file bytes or destination selection until the caller accepts it.
+pub fn render_selected_archive(
+    request: u64,
+    demo: bool,
+    names: &[&str],
+    state: SelectedArchiveView,
+    run: &SharedRun,
+) -> AnyElement {
+    let cancel = run.clone();
+    let confirm = run.clone();
+    let ready = matches!(state, SelectedArchiveView::Ready { .. });
+    let count = names.len().to_string();
+    let detail = match state {
+        SelectedArchiveView::Preparing => tr("shared_tab.selected_archive_preparing"),
+        SelectedArchiveView::ChoosingDestination => tr("shared_tab.selected_archive_choosing"),
+        SelectedArchiveView::Ready { files, bytes } => tr_with(
+            "shared_tab.selected_archive_observed",
+            &[
+                ("count", &count),
+                ("files", &files.to_string()),
+                ("size", &app_base::format::file_size_label(bytes)),
+            ],
+        ),
+    };
+    v_flex()
+        .id("selected-archive-panel")
+        .size_full()
+        .p(px(SIDE_PADDING))
+        .gap(px(10.))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tr("shared_tab.selected_archive_download")),
+                )
+                .when(demo, |row| row.child(tr("title_bar.demo")))
+                .child(
+                    Button::new("selected-archive-cancel")
+                        .ghost()
+                        .compact()
+                        .label(tr("common.cancel"))
+                        .tab_stop(true)
+                        .on_click(move |_, window, cx| {
+                            cancel(SharedCommand::CancelSelectedArchive(request), window, cx)
+                        }),
+                ),
+        )
+        .child(div().text_size(theme::text_label()).child(detail))
+        .child(
+            div()
+                .text_color(theme::text_muted())
+                .text_size(theme::text_small())
+                .child(tr("shared_tab.selected_archive_limits")),
+        )
+        .child(
+            v_flex()
+                .id("selected-archive-roots")
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .gap(px(4.))
+                .children(
+                    names
+                        .iter()
+                        .map(|name| div().truncate().child((*name).to_owned())),
+                ),
+        )
+        .child(
+            Button::new("selected-archive-confirm")
+                .label(tr("shared_tab.selected_archive_confirm"))
+                .disabled(!ready)
+                .tab_stop(true)
+                .on_click(move |_, window, cx| {
+                    confirm(SharedCommand::ConfirmSelectedArchive(request), window, cx)
+                }),
+        )
+        .into_any_element()
+}
+
 pub enum AccessOverviewView<'a> {
     Loading,
     Ready(&'a LibraryAccessOverview),
@@ -662,6 +761,7 @@ fn entry_row(
     generation: u64,
     mutation_generation: Option<u64>,
     folder_archive: bool,
+    selectable_folder: bool,
     access_overview: bool,
     run: &SharedRun,
 ) -> impl IntoElement {
@@ -702,21 +802,26 @@ fn entry_row(
         .when(selected, |row| row.bg(theme::selection()))
         .hover(|row| row.bg(theme::row_hover()))
         .on_click(move |_, window, cx| open_run(SharedCommand::Open(index, generation), window, cx))
-        .child(div().w_4().flex_none().when(!folder, |cell| {
-            cell.child(
-                Checkbox::new(("library-check", index))
-                    .accessibility_label(entry.name.clone())
-                    .checked(selected)
-                    .on_change(move |checked, window, cx| {
-                        cx.stop_propagation();
-                        select(
-                            SharedCommand::SelectFile(index, *checked, generation),
-                            window,
-                            cx,
-                        );
-                    }),
-            )
-        }))
+        .child(
+            div()
+                .w_4()
+                .flex_none()
+                .when(!folder || selectable_folder, |cell| {
+                    cell.child(
+                        Checkbox::new(("library-check", index))
+                            .accessibility_label(entry.name.clone())
+                            .checked(selected)
+                            .on_change(move |checked, window, cx| {
+                                cx.stop_propagation();
+                                select(
+                                    SharedCommand::SelectFile(index, *checked, generation),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    )
+                }),
+        )
         .child(name)
         .child(
             div()
@@ -1007,17 +1112,26 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
         .iter()
         .filter(|&&index| !entries[index].is_folder())
         .count();
+    let selected_files = visible
+        .iter()
+        .filter(|&&index| view.selected.contains(&index) && !entries[index].is_folder())
+        .count();
+    let includes_folder = view
+        .selected
+        .iter()
+        .any(|&index| entries.get(index).is_some_and(DriveEntry::is_folder));
     let toolbar = view.path.map(|path| {
         if !view.selected.is_empty() {
             let copy = run.clone();
             let download = run.clone();
             let delete = run.clone();
             let generation = view.generation;
-            let can_copy = view.selected.iter().all(|&index| {
-                entries
-                    .get(index)
-                    .is_some_and(|entry| !entry.web_url.trim().is_empty())
-            });
+            let can_copy = !includes_folder
+                && view.selected.iter().all(|&index| {
+                    entries
+                        .get(index)
+                        .is_some_and(|entry| !entry.web_url.trim().is_empty())
+                });
             return h_flex()
                 .gap(px(4.))
                 .child(
@@ -1034,7 +1148,28 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                             copy(SharedCommand::CopySelectedLinks(generation), window, cx)
                         }),
                 )
-                .child(
+                .child(if includes_folder {
+                    Button::new("library-download-selected-archive")
+                        .ghost()
+                        .compact()
+                        .icon(IconName::Download)
+                        .label(tr("shared_tab.selected_archive_download"))
+                        .tooltip(if view.can_download_selected_archive {
+                            tr("shared_tab.selected_archive_hint")
+                        } else {
+                            tr("shared_tab.selected_archive_unavailable")
+                        })
+                        .disabled(!view.can_download_selected_archive)
+                        .tab_stop(true)
+                        .on_click(move |_, window, cx| {
+                            download(
+                                SharedCommand::DownloadSelectedArchive(generation),
+                                window,
+                                cx,
+                            )
+                        })
+                        .into_any_element()
+                } else {
                     Button::new("library-download-selected")
                         .ghost()
                         .compact()
@@ -1057,8 +1192,9 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                         .tab_stop(true)
                         .on_click(move |_, window, cx| {
                             download(SharedCommand::DownloadSelected(generation), window, cx)
-                        }),
-                )
+                        })
+                        .into_any_element()
+                })
                 .child(
                     Button::new("library-delete-selected")
                         .ghost()
@@ -1075,7 +1211,7 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                         } else {
                             tr("shared_tab.bulk_delete_body")
                         })
-                        .disabled(!view.can_delete_selected)
+                        .disabled(includes_folder || !view.can_delete_selected)
                         .tab_stop(true)
                         .on_click(move |_, window, cx| {
                             delete(SharedCommand::DeleteSelected(generation), window, cx)
@@ -1085,7 +1221,7 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                     "library-clear",
                     tr("common.cancel"),
                     IconName::X,
-                    SharedCommand::SelectAllFiles(false, generation),
+                    SharedCommand::ClearSelection(generation),
                     run,
                 ))
                 .into_any_element();
@@ -1188,6 +1324,11 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                         && view
                             .path
                             .is_some_and(|path| entry.can_modify_in(path.current())),
+                    view.selected_archive_available
+                        && entry.is_folder()
+                        && view
+                            .path
+                            .is_some_and(|path| entry.can_modify_in(path.current())),
                     view.access_overview_available
                         && !entry.is_folder()
                         && view.path.is_some_and(|path| {
@@ -1219,7 +1360,7 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
         }))
         .child(column_header(
             files,
-            view.selected.len(),
+            selected_files,
             view.generation,
             view.sort,
             run,
@@ -1591,6 +1732,7 @@ mod tests {
                 42,
                 Some(42),
                 self.folder_archive,
+                false,
                 false,
                 &run,
             ))
