@@ -253,7 +253,10 @@ fn ordinary_folder_web_url(
         .get("webUrl")
         .and_then(Value::as_str)
         .ok_or(SmallLibraryCreateError::Changed)?;
-    channel_library_web_url(web).ok_or(SmallLibraryCreateError::Changed)?;
+    let checked = channel_library_web_url(web).ok_or(SmallLibraryCreateError::Changed)?;
+    if checked.query().is_some() {
+        return Err(SmallLibraryCreateError::Changed);
+    }
     Ok(web.to_owned())
 }
 

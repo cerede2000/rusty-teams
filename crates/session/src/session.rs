@@ -442,6 +442,12 @@ impl Session {
         let client = strict_content::client().ok_or(SmallLibraryCreateError::Unavailable)?;
         let dispatched = AtomicBool::new(false);
         let create = async {
+            // Use the ordinary serialized per-session write lane. The outer
+            // deadline and cancellation watcher also bound waiting for it.
+            let _write = self.writes.lock().await;
+            if !current() {
+                return Err(SmallLibraryCreateError::Stopped);
+            }
             let scope = Scope::graph("Files.ReadWrite");
             let Some((_, token)) = native.token(self, &scope, false).await else {
                 return Err(SmallLibraryCreateError::Unavailable);
@@ -1633,6 +1639,36 @@ mod tests {
                 .await,
             Err(SmallLibraryCreateError::Stopped)
         ));
+        assert!(tab.expressions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn small_library_create_cancelled_in_write_queue_never_looks_up_token() {
+        use crate::SmallLibraryCreateError;
+        let tab = ScriptedTab::answering(vec![]);
+        let native = native_session(tab.clone()).await;
+        let key = native.cache_key();
+        let stopped = AtomicBool::new(false);
+        let _held = native.writes.lock().await;
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                native.create_small_library_file_once(
+                    key,
+                    "b!drive",
+                    "parent",
+                    "Report.docx",
+                    b"PK\x03\x04synthetic",
+                    &stopped,
+                ),
+                async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    stopped.store(true, Ordering::Release);
+                }
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, Err(SmallLibraryCreateError::Stopped));
         assert!(tab.expressions().is_empty());
     }
 

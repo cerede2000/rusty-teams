@@ -207,31 +207,7 @@ pub(crate) fn channel_library_web_url(raw: &str) -> Option<Url> {
     Some(url)
 }
 
-fn channel_site_prefix(path: &str) -> Option<&str> {
-    let lower = path.to_ascii_lowercase();
-    if lower == "/personal" || lower.starts_with("/personal/") {
-        return None;
-    }
-    for prefix in ["/sites/", "/teams/"] {
-        if let Some(rest) = path.strip_prefix(prefix) {
-            let segment = rest.split('/').next()?;
-            if !safe_library_site_segment(segment) {
-                return None;
-            }
-            return path.get(..prefix.len() + segment.len());
-        }
-    }
-    if lower == "/sites"
-        || lower == "/teams"
-        || lower.starts_with("/sites/")
-        || lower.starts_with("/teams/")
-    {
-        return None;
-    }
-    Some("")
-}
-
-fn upload_path_id(raw: &str) -> Option<String> {
+fn decoded_channel_segment(raw: &str) -> Option<String> {
     let mut decoded = Vec::with_capacity(raw.len());
     let mut bytes = raw.bytes();
     while let Some(byte) = bytes.next() {
@@ -244,6 +220,53 @@ fn upload_path_id(raw: &str) -> Option<String> {
         }
     }
     let decoded = String::from_utf8(decoded).ok()?;
+    if decoded.is_empty()
+        || matches!(decoded.as_str(), "." | "..")
+        || decoded.chars().any(|c| {
+            c.is_control()
+                || (c.is_whitespace() && c != ' ')
+                || matches!(c, '/' | '\\' | '%' | '?' | '#')
+        })
+    {
+        return None;
+    }
+    Some(decoded)
+}
+
+fn channel_site_prefix(path: &str) -> Option<&str> {
+    let relative = path.strip_prefix('/')?;
+    if relative.is_empty() {
+        return Some("");
+    }
+    // A folder may use ordinary escaped spaces or Unicode, but never a
+    // decoded separator, ambiguous encoded dot, control or double escape.
+    let segments: Vec<_> = relative
+        .strip_suffix('/')
+        .unwrap_or(relative)
+        .split('/')
+        .collect();
+    for segment in &segments {
+        decoded_channel_segment(segment)?;
+    }
+    let first = decoded_channel_segment(segments.first()?)?.to_ascii_lowercase();
+    match first.as_str() {
+        "personal" => None,
+        "sites" | "teams" => {
+            if segments.first().copied()? != first.as_str() {
+                return None;
+            }
+            let site = segments.get(1)?;
+            if !safe_library_site_segment(site) {
+                return None;
+            }
+            path.get(..first.len() + site.len() + 2)
+        }
+        _ => Some(""),
+    }
+}
+
+fn upload_path_id(raw: &str) -> Option<String> {
+    let decoded = decoded_channel_segment(raw)?;
     crate::strict_content::path_id(&decoded).then_some(decoded)
 }
 
@@ -302,6 +325,8 @@ pub(crate) fn same_channel_library_upload_url(
     // Parse keys only for validation; never rebuild or expose the opaque query.
     let mut keys = std::collections::HashSet::new();
     let mut preauthenticated = false;
+    let mut no_overwrite = false;
+    let mut no_rename = false;
     for (key, value) in target.query_pairs() {
         let key = key.to_ascii_lowercase();
         if key.is_empty()
@@ -314,11 +339,24 @@ pub(crate) fn same_channel_library_upload_url(
         }
         match key.as_str() {
             "tempauth" => preauthenticated = !value.trim().is_empty(),
-            "overwrite" | "rename" if !value.eq_ignore_ascii_case("false") => return None,
+            "overwrite" => {
+                if !value.eq_ignore_ascii_case("false") {
+                    return None;
+                }
+                no_overwrite = true;
+            }
+            "rename" => {
+                if !value.eq_ignore_ascii_case("false") {
+                    return None;
+                }
+                no_rename = true;
+            }
+            "conflictbehavior" if !value.eq_ignore_ascii_case("fail") => return None,
             _ => {}
         }
     }
-    preauthenticated.then_some(target)
+    // Only the known non-overwriting legacy capability shape is admitted.
+    (preauthenticated && no_overwrite && no_rename).then_some(target)
 }
 
 /// Accept a short-lived URL returned by Graph for the freshly observed file
@@ -441,6 +479,10 @@ mod tests {
             signed.replace("temp/uploadSession", "../uploadSession"),
             signed.replace("temp/uploadSession", "temp%2fother/uploadSession"),
             signed.replace("overwrite=false", "overwrite=true"),
+            signed.replace("overwrite=false&", ""),
+            signed.replace("rename=false&", ""),
+            format!("{signed}&conflictBehavior=replace"),
+            format!("{signed}&%40microsoft.graph.conflictBehavior=replace"),
             signed.replace("rename=false", "rename=true"),
             signed.replace("overwrite=false", "overwrite=false&%6fverwrite=true"),
             signed.replace("tempauth=opaque%2Babc", "tempauth="),
@@ -452,6 +494,16 @@ mod tests {
             format!("{signed}#fragment"),
         ] {
             assert!(same_channel_library_upload_url(parent, &bad, "b!drive").is_none());
+        }
+        for ambiguous in [
+            "https://contoso.sharepoint.com/%73ites/demo/Docs",
+            "https://contoso.sharepoint.com/sites%2Fdemo/Docs",
+            "https://contoso.sharepoint.com/%70ersonal/user/Docs",
+            "https://contoso.sharepoint.com/sites/demo/Docs%252Fother",
+            "https://contoso.sharepoint.com/sites/demo/Docs%00",
+            "https://contoso.sharepoint.com/sites/demo/../Docs",
+        ] {
+            assert!(channel_library_web_url(ambiguous).is_none());
         }
         assert!(
             channel_library_web_url("https://contoso-my.sharepoint.com/personal/user/Docs")
