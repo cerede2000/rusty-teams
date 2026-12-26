@@ -129,6 +129,20 @@ enum UploadEvent {
 struct UploadWorkflow {
     engine: Arc<crate::backend::Engine>,
     ordinary: Arc<Vec<teams_core::OrdinaryFileLease>>,
+    account: Option<String>,
+    store: std::sync::Weak<store::Store>,
+}
+
+/// Verified local cleanup provenance only. No ordinary lease survives a
+/// completed upload; no URLs, tokens or local bytes are duplicated.
+struct AttachmentOwnerProof {
+    drive_id: String,
+    item_id: String,
+    e_tag: String,
+    home_drive: bool,
+    account: Option<String>,
+    store: std::sync::Weak<store::Store>,
+    engine: Option<std::sync::Weak<crate::backend::Engine>>,
 }
 
 enum UploadHandle {
@@ -294,6 +308,7 @@ pub struct Composer {
     extra_input_width: Rc<Cell<Pixels>>,
     tray: AttachmentTray,
     uploads: HashMap<u64, UploadHandle>,
+    attachment_owners: Vec<AttachmentOwnerProof>,
     demo_failed: HashSet<u64>,
     carry_images_into: Option<String>,
     preserve_stored_draft: Option<String>,
@@ -459,6 +474,7 @@ impl Composer {
             extra_input_width: Rc::new(Cell::new(px(0.))),
             tray: AttachmentTray::default(),
             uploads: HashMap::new(),
+            attachment_owners: Vec::new(),
             demo_failed: HashSet::new(),
             carry_images_into: None,
             preserve_stored_draft: None,
@@ -1298,6 +1314,7 @@ impl Composer {
                 self.tray.clear()
             };
             self.discard_uploaded_with_owners(dropped, cancelled_owners, cx);
+            self.attachment_owners.clear();
             self.remove_orphan_image_tokens(window, cx);
             self.replies.clear();
             self.link.reset();
@@ -1654,6 +1671,7 @@ impl Composer {
         self.mention_inputs.clear();
         if self.editing.is_none() {
             self.tray.clear();
+            self.attachment_owners.clear();
             self.clear_stored_draft(cx);
         }
         self.replies.clear();
@@ -1702,7 +1720,9 @@ impl Composer {
     pub fn restore(&mut self, outgoing: &Outgoing, window: &mut Window, cx: &mut Context<Self>) {
         let image_ids = if outgoing.edit.is_none() {
             let _ = self.cancel_uploads();
-            self.tray.restore(&outgoing.images, &outgoing.files)
+            let images = self.tray.restore(&outgoing.images, &outgoing.files);
+            self.prune_attachment_owners();
+            images
         } else {
             Vec::new()
         };
