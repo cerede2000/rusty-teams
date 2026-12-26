@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use graph::{
     DriveEntry, DriveFolder, FolderDownloadError, FolderDownloadOperation, LibraryFolderManifest,
@@ -38,6 +38,55 @@ impl<R: Remote> SyncEngine<R> {
         self.remote
             .library_access_overview(parent, listed, expected_key, cancelled)
             .await
+    }
+
+    /// Native preflight is read-only. This guard alone is not authorization
+    /// to upload, and the original UI operation must still be current.
+    pub fn original_folder_preflight_guard(&self) -> Option<session::SessionEpochGuard> {
+        self.remote.original_folder_preflight_guard()
+    }
+
+    /// Bind the fixed native reads to the original stored channel/team and
+    /// original session key. Do not fetch an unknown conversation, reinterpret
+    /// a chat or substitute another library. UI must supply its bound direct
+    /// navigation observations, never a generic cloud picker path.
+    pub async fn preflight_original_folder_upload(
+        &self,
+        channel_id: &str,
+        expected_team: &str,
+        original_root_web_url: &str,
+        original: &[session::OriginalFolderIdentity],
+        expected_key: (u64, u64),
+        cancelled: &AtomicBool,
+    ) -> std::result::Result<session::FolderCreateAnchor, session::StrictFolderCreateError> {
+        use session::StrictFolderCreateError as E;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(E::Stopped);
+        }
+        let guard = self.remote.original_folder_preflight_guard().ok_or(E::Unsupported)?;
+        if guard.expected_key() != expected_key || !guard.is_current() {
+            return Err(E::Stopped);
+        }
+        let check_channel = || {
+            match self.resolve_stored(channel_id).map_err(|_| E::Changed)? {
+                Conversation::Channel { team_id } if team_id == expected_team => Ok(()),
+                _ => Err(E::Changed),
+            }
+        };
+        check_channel()?;
+        let request = session::OriginalFolderRequest::new(expected_team, channel_id, original, original_root_web_url)?;
+        if cancelled.load(Ordering::Acquire) || !guard.is_current() {
+            return Err(E::Stopped);
+        }
+        let anchor = self.remote.preflight_original_folder_once(expected_key, request, cancelled).await?;
+        if cancelled.load(Ordering::Acquire) || !guard.is_current() {
+            return Err(E::Stopped);
+        }
+        check_channel()?;
+        if cancelled.load(Ordering::Acquire) || !guard.is_current() {
+            return Err(E::Stopped);
+        }
+        Ok(anchor)
     }
 
     /// Native availability is only eligibility to attempt, not a promise the
@@ -197,5 +246,74 @@ impl<R: Remote> SyncEngine<R> {
                 &progress,
             )
             .await
+    }
+}
+
+
+// No network is used in this test: each invalid original context must be
+// refused before native token acquisition, including unknown channels.
+#[cfg(test)]
+mod original_folder_tests {
+    use super::*;
+    use std::sync::Arc;
+    use graph::Graph;
+    use store::{ChannelRecord, Store, TeamRecord};
+
+    struct NoReads;
+    impl session::Transport for NoReads {
+        fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn open(&self, _: session::App, _: bool) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
+            panic!("preflight refusal must not open a token tab")
+        }
+        fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> {
+            panic!("preflight refusal must not wake a token tab")
+        }
+        fn diagnose(&self, _: &'static [session::App]) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+            panic!("preflight refusal must not diagnose a token tab")
+        }
+    }
+
+    #[tokio::test]
+    async fn original_folder_upload_refuses_wrong_team_unknown_channel_and_stale_session_before_io() {
+        use session::StrictFolderCreateError as E;
+        const TEAM: &str = "01234567-89ab-cdef-0123-456789abcdef";
+        const CHANNEL: &str = "19:abc_def-123@thread.tacv2";
+        const WEB: &str = "https://contoso.sharepoint.com/sites/demo/Shared%20Documents";
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        store.upsert_teams(&[TeamRecord { id: TEAM.into(), name: "Synthetic".into() }]).unwrap();
+        store.upsert_channels(&[ChannelRecord {
+            id: CHANNEL.into(), team_id: TEAM.into(), name: "General".into(),
+            membership_type: None, last_message_at: None, unread: false,
+        }]).unwrap();
+        let native_session = session::Session::with_transport(
+            Arc::new(NoReads), session::SessionConfig { native_http: true, ..Default::default() },
+        ).await.unwrap();
+        let engine = SyncEngine::new(Graph::new(native_session.clone()), store.clone());
+        let key = engine.original_folder_preflight_guard().unwrap().expected_key();
+        let roots = [session::OriginalFolderIdentity::new("b!drive", "folder", "parent", "General", "v1").unwrap()];
+        let cancelled = AtomicBool::new(false);
+        for (channel, team, web, expected_key, expected) in [
+            (CHANNEL, "11234567-89ab-cdef-0123-456789abcdef", WEB, key, E::Changed),
+            ("19:unknown@thread.tacv2", TEAM, WEB, key, E::Changed),
+            (CHANNEL, TEAM, "https://contoso-my.sharepoint.com/sites/demo", key, E::Changed),
+            (CHANNEL, TEAM, WEB, (key.0, key.1 + 1), E::Stopped),
+        ] {
+            let result = engine.preflight_original_folder_upload(channel, team, web, &roots, expected_key, &cancelled).await;
+            assert!(matches!(result, Err(error) if error == expected), "{expected}");
+        }
+        cancelled.store(true, Ordering::Release);
+        assert!(matches!(engine.preflight_original_folder_upload(CHANNEL, TEAM, WEB, &roots, key, &cancelled).await, Err(E::Stopped)));
+        cancelled.store(false, Ordering::Release);
+        let page_session = session::Session::with_transport(
+            Arc::new(NoReads), session::SessionConfig::default(),
+        ).await.unwrap();
+        let page_key = page_session.cache_key();
+        let page = SyncEngine::new(Graph::new(page_session), store);
+        assert!(page.original_folder_preflight_guard().is_none());
+        assert!(matches!(page.preflight_original_folder_upload(CHANNEL, TEAM, WEB, &roots, page_key, &cancelled).await, Err(E::Unsupported)));
+        native_session.revoke();
+        assert!(engine.original_folder_preflight_guard().is_none());
     }
 }
