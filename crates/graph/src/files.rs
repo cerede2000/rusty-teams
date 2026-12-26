@@ -23,27 +23,42 @@ const MAX_NAME_ATTEMPTS: usize = 50;
 type LibraryUploadGuard<'a> = Option<(&'a AtomicBool, (u64, u64))>;
 
 fn library_upload_current(session: &Session, guard: LibraryUploadGuard<'_>) -> bool {
-    guard.is_none_or(|(cancelled, key)| !cancelled.load(Ordering::Acquire)
-        && !session.is_revoked() && session.cache_key() == key)
+    guard.is_none_or(|(cancelled, key)| {
+        !cancelled.load(Ordering::Acquire) && !session.is_revoked() && session.cache_key() == key
+    })
 }
 
 /// Race the exact original workflow guard against each asynchronous token,
 /// name observation and request. Once a write might be dispatched, losing
 /// its observation is unconfirmed; never start the next fragment or replay.
 async fn library_upload_wait<T>(
-    session: &Session, guard: LibraryUploadGuard<'_>, uncertain: bool,
+    session: &Session,
+    guard: LibraryUploadGuard<'_>,
+    uncertain: bool,
     future: impl Future<Output = T>,
 ) -> Result<T> {
-    let error = || if uncertain { Error::LibraryUploadUnconfirmed } else { Error::LibraryItemChanged };
-    if !library_upload_current(session, guard) { return Err(error()); }
+    let error = || {
+        if uncertain {
+            Error::LibraryUploadUnconfirmed
+        } else {
+            Error::LibraryItemChanged
+        }
+    };
+    if !library_upload_current(session, guard) {
+        return Err(error());
+    }
     let output = if guard.is_some() {
         tokio::select! {
             biased;
             _ = async { while library_upload_current(session, guard) { tokio::time::sleep(Duration::from_millis(50)).await; } } => return Err(error()),
             value = future => value,
         }
-    } else { future.await };
-    if !library_upload_current(session, guard) { return Err(error()); }
+    } else {
+        future.await
+    };
+    if !library_upload_current(session, guard) {
+        return Err(error());
+    }
     Ok(output)
 }
 
@@ -417,8 +432,15 @@ impl Graph {
         let session = self.drive_session(home_drive)?;
         let shown_name = file_name;
         let file_name = self.free_name(session, destination, file_name, 0).await?;
-        self.upload_named_file(destination, &file_name, Some(shown_name), bytes, progress, None)
-            .await
+        self.upload_named_file(
+            destination,
+            &file_name,
+            Some(shown_name),
+            bytes,
+            progress,
+            None,
+        )
+        .await
     }
 
     /// Check only the chosen folder/name. A folder with the same name is also a conflict.
@@ -451,20 +473,39 @@ impl Graph {
         bytes: &[u8],
         progress: &(dyn Fn(u8) + Send + Sync),
     ) -> Result<UploadedFile> {
-        self.upload_library_file_inner(folder, file_name, choice, bytes, progress, None).await
+        self.upload_library_file_inner(folder, file_name, choice, bytes, progress, None)
+            .await
     }
 
     pub async fn upload_library_file_guarded(
-        &self, folder: &DriveFolder, file_name: &str, choice: LibraryUploadChoice,
-        bytes: &[u8], progress: &(dyn Fn(u8) + Send + Sync),
-        expected_key: (u64, u64), cancelled: &AtomicBool,
+        &self,
+        folder: &DriveFolder,
+        file_name: &str,
+        choice: LibraryUploadChoice,
+        bytes: &[u8],
+        progress: &(dyn Fn(u8) + Send + Sync),
+        expected_key: (u64, u64),
+        cancelled: &AtomicBool,
     ) -> Result<UploadedFile> {
-        self.upload_library_file_inner(folder, file_name, choice, bytes, progress, Some((cancelled, expected_key))).await
+        self.upload_library_file_inner(
+            folder,
+            file_name,
+            choice,
+            bytes,
+            progress,
+            Some((cancelled, expected_key)),
+        )
+        .await
     }
 
     async fn upload_library_file_inner(
-        &self, folder: &DriveFolder, file_name: &str, choice: LibraryUploadChoice,
-        bytes: &[u8], progress: &(dyn Fn(u8) + Send + Sync), guard: LibraryUploadGuard<'_>,
+        &self,
+        folder: &DriveFolder,
+        file_name: &str,
+        choice: LibraryUploadChoice,
+        bytes: &[u8],
+        progress: &(dyn Fn(u8) + Send + Sync),
+        guard: LibraryUploadGuard<'_>,
     ) -> Result<UploadedFile> {
         validate_library_upload_name(file_name)?;
         if bytes.is_empty() {
@@ -473,7 +514,14 @@ impl Graph {
         let destination = UploadDestination::Folder(folder.clone());
         let chosen = match choice {
             LibraryUploadChoice::Create => {
-                if library_upload_wait(self.session(), guard, false, self.library_name_taken(folder, file_name)).await?? {
+                if library_upload_wait(
+                    self.session(),
+                    guard,
+                    false,
+                    self.library_name_taken(folder, file_name),
+                )
+                .await??
+                {
                     return Err(Error::LibraryNameConflict);
                 }
                 file_name.to_owned()
@@ -484,7 +532,14 @@ impl Graph {
                 let mut free = None;
                 for number in 1..MAX_NAME_ATTEMPTS {
                     let candidate = numbered_name(file_name, number);
-                    if !library_upload_wait(self.session(), guard, false, self.library_name_taken(folder, &candidate)).await?? {
+                    if !library_upload_wait(
+                        self.session(),
+                        guard,
+                        false,
+                        self.library_name_taken(folder, &candidate),
+                    )
+                    .await??
+                    {
                         free = Some(candidate);
                         break;
                     }
@@ -520,7 +575,10 @@ impl Graph {
                 urls::folder_upload_session(&folder.drive_id, &folder.item_id, file_name)
             }
         };
-        let created = library_upload_wait(session, workflow_guard, true,
+        let created = library_upload_wait(
+            session,
+            workflow_guard,
+            true,
             session.send(
                 Request {
                     method: Method::Post,
@@ -530,15 +588,16 @@ impl Graph {
                     ..Request::get(session_url)
                 },
                 &scope,
-            )
-        ).await?
-            .map_err(|error| {
-                if strict_create && library_name_conflict(&error) {
-                    Error::LibraryNameConflict
-                } else {
-                    error.into()
-                }
-            })?;
+            ),
+        )
+        .await?
+        .map_err(|error| {
+            if strict_create && library_name_conflict(&error) {
+                Error::LibraryNameConflict
+            } else {
+                error.into()
+            }
+        })?;
         let upload_url = created
             .body
             .get("uploadUrl")
@@ -576,7 +635,9 @@ impl Graph {
             if strict_create {
                 guard.disarm();
             }
-            match library_upload_wait(session, workflow_guard, true, session.send(request, &scope)).await? {
+            match library_upload_wait(session, workflow_guard, true, session.send(request, &scope))
+                .await?
+            {
                 Ok(answer) if matches!(answer.status, 200 | 201) => {
                     // A completion or possible completion is never cleaned up as an item delete.
                     guard.disarm();
@@ -854,10 +915,25 @@ async fn resume_offset(session: &Session, upload_url: &str, scope: &Scope) -> Op
 mod tests {
     struct NoExplicitUploadNetwork;
     impl session::Transport for NoExplicitUploadNetwork {
-        fn check(&self) -> session::BoxFuture<'_, session::Result<()>> { Box::pin(async { Ok(()) }) }
-        fn open(&self, _: session::App, _: bool) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> { panic!("no actual network") }
-        fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> { panic!("no actual network") }
-        fn diagnose(&self, _: &'static [session::App]) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> { panic!("no actual network") }
+        fn check(&self) -> session::BoxFuture<'_, session::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn open(
+            &self,
+            _: session::App,
+            _: bool,
+        ) -> session::BoxFuture<'_, session::Result<Option<session::OpenedTab>>> {
+            panic!("no actual network")
+        }
+        fn wake(&self, _: session::App) -> session::BoxFuture<'_, session::Result<()>> {
+            panic!("no actual network")
+        }
+        fn diagnose(
+            &self,
+            _: &'static [session::App],
+        ) -> session::BoxFuture<'_, session::Result<session::Diagnosis>> {
+            panic!("no actual network")
+        }
     }
 
     #[tokio::test]
@@ -865,7 +941,10 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::time::Duration;
-        let session = session::Session::with_transport(Arc::new(NoExplicitUploadNetwork), Default::default()).await.unwrap();
+        let session =
+            session::Session::with_transport(Arc::new(NoExplicitUploadNetwork), Default::default())
+                .await
+                .unwrap();
         let key = session.cache_key();
         let cancelled = Arc::new(AtomicBool::new(false));
         let other = cancelled.clone();
@@ -877,16 +956,24 @@ mod tests {
         let result = super::library_upload_wait(&session, Some((&cancelled, key)), false, async {
             tokio::time::sleep(Duration::from_secs(2)).await;
             reached.store(true, Ordering::Release);
-        }).await;
+        })
+        .await;
         change.await.unwrap();
-        assert!(matches!(result, Err(crate::error::Error::LibraryItemChanged)));
+        assert!(matches!(
+            result,
+            Err(crate::error::Error::LibraryItemChanged)
+        ));
         assert!(!reached.load(Ordering::Acquire));
         cancelled.store(false, Ordering::Release);
         session.end_token_cooldowns();
         let write = super::library_upload_wait(&session, Some((&cancelled, key)), true, async {
             reached.store(true, Ordering::Release);
-        }).await;
-        assert!(matches!(write, Err(crate::error::Error::LibraryUploadUnconfirmed)));
+        })
+        .await;
+        assert!(matches!(
+            write,
+            Err(crate::error::Error::LibraryUploadUnconfirmed)
+        ));
         assert!(!reached.load(Ordering::Acquire));
     }
 
