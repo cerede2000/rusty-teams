@@ -1,4 +1,4 @@
-name: Bounded folder download metadata validation
+name: Local folder ZIP validation
 on:
   push:
     branches: [ci/1127-folder-download-manifest]
@@ -11,10 +11,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: b8bbf6aec3c74ba5124e32cf30f032dd9f389c8a
+  SOURCE_SHA: b5217ec045fe66fca4eb358d33fb37ecc3432293
 jobs:
   demo:
-    name: Linux folder manifest validation
+    name: Linux folder ZIP validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,11 +39,11 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs
       - name: Validate manifest and full libraries
         run: |
           set -o pipefail
-          cargo test --lib -p graph -p teams-core 2>&1 | tee "$RUNNER_TEMP/folder-manifest-tests.log"
+          cargo test --locked --lib -p graph -p teams-core 2>&1 | tee "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_manifest_rejects_untrusted_entries_and_names .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_manifest_bounds_tree_and_rejects_cycles_duplicate_names .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_manifest_continuation_accepts_only_same_collection .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
@@ -51,5 +51,14 @@ jobs:
           grep -E 'folder_manifest_never_returns_partial_or_stale_listing .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_manifest_revalidates_exact_ancestor_chain .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_manifest_revalidation_rejects_changes_and_stale_context .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+      - name: Validate local archive and existing downloads
+        run: |
+          set -o pipefail
+          cargo test --locked --lib -p app-base downloads:: 2>&1 | tee "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_preserves_exact_hierarchy_and_never_clobbers .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_rejects_unsafe_names_aliases_and_missing_parents .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_short_long_read_error_or_cancel_never_publish .*ok' "$RUNNER_TEMP/folder-zip.log"
+          grep -E 'folder_zip_destination_replacement_is_rejected .*ok' "$RUNNER_TEMP/folder-zip.log"
+          git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
