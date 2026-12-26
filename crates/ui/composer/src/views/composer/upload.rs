@@ -101,9 +101,7 @@ impl Composer {
         self.carry_images_into = Some(conversation_id);
     }
     fn remember_attachment_owner(&mut self, file: &UploadedFile, owner: &UploadWorkflow) {
-        if self.attachment_owners.iter().any(|proof| proof.matches(file)) {
-            return;
-        }
+        self.attachment_owners.retain(|proof| !proof.matches(file));
         self.attachment_owners.push(AttachmentOwnerProof {
             drive_id: file.drive_id.clone(),
             item_id: file.item_id.clone(),
@@ -127,15 +125,16 @@ impl Composer {
             .map(Arc::downgrade);
         for item in self.tray.items() {
             if let Some(file) = self.tray.uploaded_file(item.id) {
-                if !self.attachment_owners.iter().any(|proof| proof.matches(&file)) {
-                    self.attachment_owners.push(AttachmentOwnerProof {
-                        drive_id: file.drive_id, item_id: file.item_id,
-                        e_tag: file.etag, home_drive: file.home_drive,
-                        account: state.account.name().map(str::to_owned),
-                        store: Arc::downgrade(&state.store),
-                        engine: owner.clone(),
-                    });
-                }
+                // This restore is from the exact current account's store,
+                // so its provenance supersedes an old in-memory record.
+                self.attachment_owners.retain(|proof| !proof.matches(&file));
+                self.attachment_owners.push(AttachmentOwnerProof {
+                    drive_id: file.drive_id, item_id: file.item_id,
+                    e_tag: file.etag, home_drive: file.home_drive,
+                    account: state.account.name().map(str::to_owned),
+                    store: Arc::downgrade(&state.store),
+                    engine: owner.clone(),
+                });
             }
         }
     }
