@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: dafa8cf69ddb47ea1e4e4c2a05c0f2bef01e1bd0
+  SOURCE_SHA: ee50cd4aaf148fc0a84e1f3ea4e16252645c5e1c
 jobs:
   demo:
     name: Linux cached Shared history validation
@@ -42,6 +42,7 @@ jobs:
           rustfmt --edition 2024 --config skip_children=true --check crates/ui/state/src/channel_files.rs
           cargo test --locked --lib -p app-state channel_files::tests 2>&1 | tee "$RUNNER_TEMP/shared-cache.log"
           grep -E 'shared_cache_window_finds_older_attachment_and_keeps_timestamp_ties_local .*ok' "$RUNNER_TEMP/shared-cache.log"
+          grep -E 'shared_result_page_preserves_indices_across_groups_and_filters .*ok' "$RUNNER_TEMP/shared-cache.log"
           grep -E 'shared_message_copy_uses_original_safe_reference_only .*ok' "$RUNNER_TEMP/shared-cache.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
