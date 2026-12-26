@@ -207,16 +207,22 @@ impl Composer {
 
     /// Removes file chips, which this chat cannot take, and says why.
     pub(super) fn drop_refused_files(&mut self, cx: &mut Context<Self>) -> bool {
+        let known: Vec<_> = self.tray.items().iter().filter_map(|item| {
+            self.tray.uploaded_file(item.id).map(|file| (item.id, file))
+        }).collect();
         let (ids, uploaded) = self.tray.take_files();
         if ids.is_empty() {
             return false;
         }
+        let mut owners = Vec::new();
         for id in ids {
             if let Some(upload) = self.uploads.remove(&id) {
-                upload.cancel();
+                if let (Some((_, file)), Some(owner)) = (known.iter().find(|(known, _)| *known == id), upload.cancel()) {
+                    owners.push((file.clone(), owner));
+                }
             }
         }
-        self.discard_uploaded(uploaded, cx);
+        self.discard_uploaded_with_owners(uploaded, owners, cx);
         self.tray.set_notice(tr(FILES_EXTERNAL));
         self.schedule_draft_save(cx);
         true
