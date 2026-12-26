@@ -83,7 +83,7 @@ fn component_ok(name: &str) -> bool {
     }))
 }
 
-fn collision_key(name: &str) -> io::Result<String> {
+pub(crate) fn collision_key(name: &str) -> io::Result<String> {
     let normalized: String = name.nfkc().collect();
     if !component_ok(name) || !component_ok(&normalized) {
         return Err(invalid());
