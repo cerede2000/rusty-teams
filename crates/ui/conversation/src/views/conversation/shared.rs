@@ -1982,9 +1982,13 @@ impl ConversationView {
                 let Some(origin) = LibraryOrigin::capture(state, channel) else {
                     return false;
                 };
-                state.engine.as_ref().and_then(|engine| engine.original_folder_preflight_guard())
-                    .is_some_and(|guard| guard.is_current()
-                        && guard.expected_key() == origin.session.expected_key())
+                state
+                    .engine
+                    .as_ref()
+                    .and_then(|engine| engine.original_folder_preflight_guard())
+                    .is_some_and(|guard| {
+                        guard.is_current() && guard.expected_key() == origin.session.expected_key()
+                    })
             })
             && !matches!(&self.shared.listing, Listing::Loading)
             && self.shared.pending_library_origin.is_none()
@@ -2006,20 +2010,23 @@ impl ConversationView {
             return None;
         }
         let (origin, chain, web_url) = self.bound_original_library_path(cx)?;
-        let strict_chain: Vec<_> = chain.iter().map(|crumb| {
-            session::OriginalFolderIdentity::new(
-                &crumb.folder().drive_id,
-                &crumb.folder().item_id,
-                crumb.parent_id(),
-                crumb.name(),
-                crumb.e_tag(),
-            )
-        }).collect::<Result<_, _>>().ok()?;
+        let strict_chain: Vec<_> = chain
+            .iter()
+            .map(|crumb| {
+                session::OriginalFolderIdentity::new(
+                    &crumb.folder().drive_id,
+                    &crumb.folder().item_id,
+                    crumb.parent_id(),
+                    crumb.name(),
+                    crumb.e_tag(),
+                )
+            })
+            .collect::<Result<_, _>>()
+            .ok()?;
         // Reject non-Graph IDs, bad origins or noncontiguous identities now;
         // the core repeats this validation and obtains fresh service proof.
-        session::OriginalFolderRequest::new(
-            &origin.team, &origin.channel, &strict_chain, web_url,
-        ).ok()?;
+        session::OriginalFolderRequest::new(&origin.team, &origin.channel, &strict_chain, web_url)
+            .ok()?;
         Some(FolderUploadInput {
             origin: origin.clone(),
             generation: self.shared.generation,
@@ -2038,11 +2045,12 @@ impl ConversationView {
         {
             return false;
         }
-        self.bound_original_library_path(cx).is_some_and(|(origin, chain, web_url)| {
-            Arc::ptr_eq(&input.origin.identity, &origin.identity)
-                && input.chain.as_slice() == chain
-                && input.original_root_web_url == web_url
-        })
+        self.bound_original_library_path(cx)
+            .is_some_and(|(origin, chain, web_url)| {
+                Arc::ptr_eq(&input.origin.identity, &origin.identity)
+                    && input.chain.as_slice() == chain
+                    && input.original_root_web_url == web_url
+            })
     }
 
     /// Explicit recovery must discard the display path, not rebind its old
@@ -3384,43 +3392,61 @@ mod tests {
     fn folder_upload_input_is_bound_to_exact_ready_origin_and_idle_mutation_context(
         cx: &mut gpui_kit::TestAppContext,
     ) {
-        use super::{AccessPanel, AccessPanelState, BulkDeleteCancellation, ChannelPane, ConversationView, FolderArchiveContext, LibraryOrigin, PendingFolderArchive, PendingLibraryOrigin};
+        use super::{
+            AccessPanel, AccessPanelState, BulkDeleteCancellation, ChannelPane, ConversationView,
+            FolderArchiveContext, LibraryOrigin, PendingFolderArchive, PendingLibraryOrigin,
+        };
         use crate::app_state::Selection;
         use gpui_kit::{AppContext as _, WindowOptions};
-        use store::{ChannelRecord, TeamRecord};
         use std::sync::{Arc, atomic::AtomicBool};
+        use store::{ChannelRecord, TeamRecord};
 
         const TEAM: &str = "01234567-89ab-cdef-0123-456789abcdef";
         const CHANNEL: &str = "19:abc_def-123@thread.tacv2";
         cx.update(gpui_kit::init);
         let (mut state, _session, _) = crate::runtime::handle().block_on(synthetic_work_origin());
-        state.store.upsert_teams(&[TeamRecord {
-            id: TEAM.into(), name: "Synthetic".into(),
-        }]).unwrap();
-        state.store.upsert_channels(&[ChannelRecord {
-            id: CHANNEL.into(), team_id: TEAM.into(), name: "General".into(),
-            membership_type: None, last_message_at: None, unread: false,
-        }]).unwrap();
+        state
+            .store
+            .upsert_teams(&[TeamRecord {
+                id: TEAM.into(),
+                name: "Synthetic".into(),
+            }])
+            .unwrap();
+        state
+            .store
+            .upsert_channels(&[ChannelRecord {
+                id: CHANNEL.into(),
+                team_id: TEAM.into(),
+                name: "General".into(),
+                membership_type: None,
+                last_message_at: None,
+                unread: false,
+            }])
+            .unwrap();
         state.selection = Some(Selection::Channel(CHANNEL.into()));
         state.sidebar.teams = state.store.sidebar().unwrap().teams;
         let engine = state.engine.take().unwrap();
-        let restricted = crate::runtime::handle().block_on(session::Session::with_transport(
-            Arc::new(NoLibraryNetwork),
-            session::SessionConfig {
-                native_http: true,
-                apps: &session::App::PERSONAL,
-                ..Default::default()
-            },
-        )).unwrap();
+        let restricted = crate::runtime::handle()
+            .block_on(session::Session::with_transport(
+                Arc::new(NoLibraryNetwork),
+                session::SessionConfig {
+                    native_http: true,
+                    apps: &session::App::PERSONAL,
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
         let restricted_engine = Arc::new(teams_core::SyncEngine::new(
-            graph::Graph::new(restricted), state.store.clone(),
+            graph::Graph::new(restricted),
+            state.store.clone(),
         ));
         state.mode.demo = true;
         let (handle, view) = cx.update(|cx| {
             let app = cx.new(|_| state);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| ConversationView::new(app, window, cx))
-            }).unwrap()
+            })
+            .unwrap()
         });
         cx.update_window(handle, |_, _, cx| {
             view.update(cx, |view, cx| {
@@ -3440,18 +3466,20 @@ mod tests {
 
                 // Simulate only the callback, from the exact current Work
                 // origin. No real library or token acquisition occurs.
-                let finish_root = |view: &mut ConversationView, cx: &mut gpui_kit::Context<ConversationView>| {
-                    view.shared.clear_original_library_origin();
-                    view.shared.path = None;
-                    view.shared.invalidate_library_generation();
-                    view.shared.listing = Listing::Loading;
-                    let generation = view.shared.generation;
-                    view.shared.pending_library_origin = Some(PendingLibraryOrigin {
-                        origin: LibraryOrigin::capture(view.app.read(cx), CHANNEL).unwrap(),
-                        generation, folder: None,
-                    });
-                    view.finish_library_load(generation, Ok((Some(root.clone()), vec![])), cx);
-                };
+                let finish_root =
+                    |view: &mut ConversationView, cx: &mut gpui_kit::Context<ConversationView>| {
+                        view.shared.clear_original_library_origin();
+                        view.shared.path = None;
+                        view.shared.invalidate_library_generation();
+                        view.shared.listing = Listing::Loading;
+                        let generation = view.shared.generation;
+                        view.shared.pending_library_origin = Some(PendingLibraryOrigin {
+                            origin: LibraryOrigin::capture(view.app.read(cx), CHANNEL).unwrap(),
+                            generation,
+                            folder: None,
+                        });
+                        view.finish_library_load(generation, Ok((Some(root.clone()), vec![])), cx);
+                    };
                 app.update(cx, |state, _| state.engine = Some(restricted_engine));
                 finish_root(view, cx);
                 // General native provenance is not enough: the same
@@ -3551,7 +3579,8 @@ mod tests {
                     state.mode.demo = true;
                 });
             });
-        }).unwrap();
+        })
+        .unwrap();
     }
 
     #[test]
