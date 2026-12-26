@@ -388,7 +388,11 @@ pub struct FolderCreateAnchor {
 impl FolderCreateAnchor {
     /// Private until native preflight proves the original channel path and
     /// exact session. The chain is constructed only from matched observations.
-    fn new(key: (u64, u64), original: OriginalFolderChain, queue: Option<crate::session::FolderQueueIdentity>) -> Self {
+    fn new(
+        key: (u64, u64),
+        original: OriginalFolderChain,
+        queue: Option<crate::session::FolderQueueIdentity>,
+    ) -> Self {
         let target = original
             .request
             .folders
@@ -608,7 +612,11 @@ async fn read_original_chain_from(
         }
         let proof = OriginalFolderChain::new(request, &root, &fixed)?;
         check(session, key, cancelled, deadline)?;
-        Ok(FolderCreateAnchor::new(key, proof, Some(session.original_folder_queue_identity())))
+        Ok(FolderCreateAnchor::new(
+            key,
+            proof,
+            Some(session.original_folder_queue_identity()),
+        ))
     })
     .await
 }
@@ -992,7 +1000,10 @@ impl FolderCreateOperation {
     }
 
     pub(crate) fn matches_original_queue(&self, session: &Session) -> bool {
-        self.anchor.queue.as_ref().is_some_and(|queue| session.matches_original_folder_queue(queue))
+        self.anchor
+            .queue
+            .as_ref()
+            .is_some_and(|queue| session.matches_original_folder_queue(queue))
     }
 
     pub(crate) fn is_prepared(&self) -> bool {
@@ -1143,7 +1154,10 @@ impl FolderCreateOperation {
         Ok(receipt)
     }
 
-    pub(crate) fn fail_before_dispatch(&mut self, error: StrictFolderCreateError) -> StrictFolderCreateError {
+    pub(crate) fn fail_before_dispatch(
+        &mut self,
+        error: StrictFolderCreateError,
+    ) -> StrictFolderCreateError {
         // Never replace a previously recorded terminal reason, especially
         // uncertainty after dispatch, with a later preflight error.
         if self.phase == FolderCreatePhase::Dispatched || self.terminal_error.is_some() {
@@ -1320,7 +1334,8 @@ pub(crate) async fn create_folder_step(
     if !operation.matches_original_queue(session) {
         return Err(operation.fail_before_dispatch(StrictFolderCreateError::Stopped));
     }
-    let Some((token, deadline)) = permit.original_credentials(session, operation.expected_key()) else {
+    let Some((token, deadline)) = permit.original_credentials(session, operation.expected_key())
+    else {
         return Err(operation.fail_before_dispatch(StrictFolderCreateError::Stopped));
     };
     let client = strict_content::client()
@@ -1341,7 +1356,10 @@ pub(crate) struct FolderStepDropGuard<'a> {
 }
 impl<'a> FolderStepDropGuard<'a> {
     pub(crate) fn new(operation: &'a mut FolderCreateOperation) -> Self {
-        Self { operation, completed: false }
+        Self {
+            operation,
+            completed: false,
+        }
     }
 
     pub(crate) fn operation(&mut self) -> &mut FolderCreateOperation {
@@ -1545,18 +1563,31 @@ async fn create_folder_step_inner(
 /// Synthetic fixture for the Session's pre-I/O refusal and queue tests.
 /// Not compiled into production and never supplies an actual tenant or token.
 #[cfg(test)]
-pub(crate) fn synthetic_prepared_folder_operation(session: &Session, key: (u64, u64)) -> FolderCreateOperation {
-    let identity = OriginalFolderIdentity::new("b!drive", "original", "parent", "General", "v1").unwrap();
+pub(crate) fn synthetic_prepared_folder_operation(
+    session: &Session,
+    key: (u64, u64),
+) -> FolderCreateOperation {
+    let identity =
+        OriginalFolderIdentity::new("b!drive", "original", "parent", "General", "v1").unwrap();
     let web = "https://contoso.sharepoint.com/sites/demo";
     let request = OriginalFolderRequest::new(
-        "01234567-89ab-cdef-0123-456789abcdef", "19:abc_def-123@thread.tacv2", &[identity], web,
-    ).unwrap();
+        "01234567-89ab-cdef-0123-456789abcdef",
+        "19:abc_def-123@thread.tacv2",
+        &[identity],
+        web,
+    )
+    .unwrap();
     let root = json!({
         "id":"original", "name":"General", "eTag":"v1", "folder":{"childCount":0},
         "parentReference":{"driveId":"b!drive","id":"parent"}, "webUrl":web,
     });
     let original = OriginalFolderChain::new(request, &root, std::slice::from_ref(&root)).unwrap();
-    let mut operation = FolderCreateOperation::new(FolderCreateAnchor::new(key, original, Some(session.original_folder_queue_identity()))).unwrap();
+    let mut operation = FolderCreateOperation::new(FolderCreateAnchor::new(
+        key,
+        original,
+        Some(session.original_folder_queue_identity()),
+    ))
+    .unwrap();
     operation.prepare(&[], "Upload").unwrap();
     operation
 }
