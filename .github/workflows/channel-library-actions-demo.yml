@@ -1,20 +1,20 @@
-name: Verified bounded folder ZIP bridge validation
+name: Folder download core interface validation
 on:
   push:
-    branches: [ci/1127-folder-download-gated-zip]
+    branches: [ci/1127-folder-download-core-interface]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-folder-download-gated-zip
+  group: library-folder-download-core-interface
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 9f0470dcbd5f211d77c60701ce131cae7ad67356
+  SOURCE_SHA: 1828ad78cedcbdeb9235e3bab87bb3ab4418b8cb
 jobs:
   demo:
-    name: Linux verified ZIP bridge validation
+    name: Linux folder core interface validation
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs
       - name: Validate manifest and full libraries
         run: |
           set -o pipefail
@@ -62,6 +62,8 @@ jobs:
           grep -E 'folder_download_aggregate_budget_rejects_expensive_manifest .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_download_operation_refuses_page_only_and_stale_before_read .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
           grep -E 'folder_download_final_observation_rejects_changed_empty_folder .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'folder_publication_epoch_guard_is_weak_and_revoked .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
+          grep -E 'folder_remote_page_transport_refuses_before_reading .*ok' "$RUNNER_TEMP/folder-manifest-tests.log"
       - name: Validate local archive and existing downloads
         run: |
           set -o pipefail
