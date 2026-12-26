@@ -1,0 +1,48 @@
+name: Bounded shared cache window validation
+on:
+  push:
+    branches: [ci/1127-shared-cache-window]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: shared-cache-window
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.100.1
+  SOURCE_SHA: dafa8cf69ddb47ea1e4e4c2a05c0f2bef01e1bd0
+jobs:
+  demo:
+    name: Linux cached Shared history validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CC: clang-21
+      CXX: clang++-21
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang-21
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: library-actions-demo
+          cache-on-failure: true
+      - name: Validate cache window and existing Shared item actions
+        run: |
+          set -o pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          rustfmt --edition 2024 --config skip_children=true --check crates/ui/state/src/channel_files.rs
+          cargo test --locked --lib -p app-state channel_files::tests 2>&1 | tee "$RUNNER_TEMP/shared-cache.log"
+          grep -E 'shared_cache_window_finds_older_attachment_and_keeps_timestamp_ties_local .*ok' "$RUNNER_TEMP/shared-cache.log"
+          grep -E 'shared_message_copy_uses_original_safe_reference_only .*ok' "$RUNNER_TEMP/shared-cache.log"
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Verify Microsoft host registry
+        run: cargo test --locked -p chatsvc --test internal_endpoints
