@@ -3149,8 +3149,7 @@ mod tests {
         use gpui_kit::{AppContext as _, WindowOptions};
 
         cx.update(gpui_kit::init);
-        let (mut state, _session, _) =
-            crate::runtime::handle().block_on(synthetic_work_origin());
+        let (mut state, _session, _) = crate::runtime::handle().block_on(synthetic_work_origin());
         let engine = state.engine.take().unwrap();
         state.mode.demo = true;
         state.sidebar.teams = state.store.sidebar().unwrap().teams;
@@ -3170,25 +3169,22 @@ mod tests {
                     state.mode.demo = false;
                     state.engine = Some(engine.clone());
                 });
-                let fresh_root_load = |view: &mut ConversationView,
-                                       cx: &mut gpui_kit::Context<ConversationView>| {
-                    view.shared.clear_original_library_origin();
-                    view.shared.path = None;
-                    view.shared.invalidate_library_generation();
-                    view.shared.listing = Listing::Loading;
-                    let generation = view.shared.generation;
-                    let origin = LibraryOrigin::capture(
-                        view.app.read(cx),
-                        "demo-channel-1-1",
-                    )
-                    .unwrap();
-                    view.shared.pending_library_origin = Some(PendingLibraryOrigin {
-                        origin,
-                        generation,
-                        folder: None,
-                    });
-                    generation
-                };
+                let fresh_root_load =
+                    |view: &mut ConversationView, cx: &mut gpui_kit::Context<ConversationView>| {
+                        view.shared.clear_original_library_origin();
+                        view.shared.path = None;
+                        view.shared.invalidate_library_generation();
+                        view.shared.listing = Listing::Loading;
+                        let generation = view.shared.generation;
+                        let origin =
+                            LibraryOrigin::capture(view.app.read(cx), "demo-channel-1-1").unwrap();
+                        view.shared.pending_library_origin = Some(PendingLibraryOrigin {
+                            origin,
+                            generation,
+                            folder: None,
+                        });
+                        generation
+                    };
                 let mut demo = DemoLibrary::default();
                 let mut root = demo.root("channel", "General");
                 root.drive_id = "drive".into();
@@ -3212,10 +3208,7 @@ mod tests {
                     Ok((Some(root.clone()), vec![child.clone()])),
                     cx,
                 );
-                assert_eq!(
-                    view.bound_original_library_path(cx).unwrap().1.len(),
-                    1
-                );
+                assert_eq!(view.bound_original_library_path(cx).unwrap().1.len(), 1);
 
                 // A direct child uses the same original context, but an
                 // alias lacking its own observed tag cannot extend the prefix.
@@ -3232,7 +3225,10 @@ mod tests {
                 });
                 view.finish_library_load(generation, Ok((None, vec![])), cx);
                 assert!(view.bound_original_library_path(cx).is_none());
-                assert_eq!(view.shared.path.as_ref().unwrap().current(), &alias.folder());
+                assert_eq!(
+                    view.shared.path.as_ref().unwrap().current(),
+                    &alias.folder()
+                );
 
                 let generation = fresh_root_load(view, cx);
                 view.set_covered(true, cx);
@@ -3259,10 +3255,7 @@ mod tests {
                 // Only a new root observation can recover a cleared context.
                 let generation = fresh_root_load(view, cx);
                 view.finish_library_load(generation, Ok((Some(root), vec![child])), cx);
-                assert_eq!(
-                    view.bound_original_library_path(cx).unwrap().1.len(),
-                    1
-                );
+                assert_eq!(view.bound_original_library_path(cx).unwrap().1.len(), 1);
                 // Any deferred view work runs in demo mode, with no engine.
                 app.update(cx, |state, _| {
                     state.engine = None;
