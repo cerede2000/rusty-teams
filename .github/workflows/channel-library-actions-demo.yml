@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 63496d3cb86148db5d1e2f658dbda070ff55b10f
+  SOURCE_SHA: d0e6d875b2cf03499636e6e41ceea313740b65ae
 jobs:
   demo:
     name: Linux folder ZIP UI validation
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs crates/ui/state/src/folder_archive.rs crates/ui/state/src/lib.rs crates/ui/state/src/download_actions.rs crates/ui/state/src/org_actions.rs crates/ui/state/src/app_state.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/sidebar/src/views/downloads_dialog.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/graph/src/library.rs crates/graph/src/library/folder_manifest.rs crates/graph/src/lib.rs crates/ui/base/src/downloads.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/session/src/strict_content.rs crates/session/src/trusted_url.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/core/src/library.rs crates/core/src/remote.rs crates/core/src/lib.rs crates/ui/state/src/folder_archive.rs crates/ui/state/src/lib.rs crates/ui/state/src/download_actions.rs crates/ui/state/src/org_actions.rs crates/ui/state/src/app_state.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/sidebar/src/views/downloads_dialog.rs
       - name: Validate manifest and full libraries
         run: |
           set -o pipefail
