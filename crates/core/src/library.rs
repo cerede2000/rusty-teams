@@ -212,6 +212,14 @@ impl<R: Remote> SyncEngine<R> {
         folders
     }
 
+    /// Retain the owning ordinary workflow lease across view/modal and
+    /// multi-item asynchronous handoffs. Actual Graph remotes reserve their
+    /// Session family (and home drive family when present); mock remotes
+    /// return no authority and cannot activate native folder import.
+    pub fn begin_ordinary_file_workflow(&self) -> Result<Vec<session::OrdinaryFileLease>> {
+        self.remote.begin_ordinary_file_workflow()
+    }
+
     pub async fn change_library_item(
         &self,
         parent: &DriveFolder,
