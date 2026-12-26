@@ -164,6 +164,12 @@ impl LibraryPath {
         )
     }
 
+    /// Keep the displayed path but never rebind its previous navigation
+    /// observations after an account, session or view context is invalidated.
+    pub fn clear_original_direct_chain(&mut self) {
+        self.direct_prefix.clear();
+    }
+
     pub fn enter(&mut self, entry: &DriveEntry) {
         if self.direct_prefix.len() == self.crumbs.len()
             && self.direct_prefix.len() < MAX_DIRECT_LIBRARY_CRUMBS
