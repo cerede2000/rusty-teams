@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: ce5eb4f0e8e34fb5d26db1d17a984ab5553f1c81
+  SOURCE_SHA: b28a2f70e4ea74469910cda62594290dc1545d5f
 jobs:
   demo:
     name: Linux folder ZIP UI validation
@@ -100,8 +100,9 @@ jobs:
           grep -E 'library_more_actions_folder_zip_is_keyboard_reachable .*ok' "$RUNNER_TEMP/folder-menu.log"
           grep -E 'library_more_actions_rename_is_keyboard_reachable .*ok' "$RUNNER_TEMP/folder-menu.log"
           grep -E 'library_more_actions_delete_is_keyboard_reachable .*ok' "$RUNNER_TEMP/folder-menu.log"
-          cargo test --locked --lib -p app-conversation folder_archive_context 2>&1 | tee "$RUNNER_TEMP/folder-context.log"
+          cargo test --locked --lib -p app-conversation folder_archive_ 2>&1 | tee "$RUNNER_TEMP/folder-context.log"
           grep -E 'folder_archive_context_rejects_refresh_cover_and_org_reentry .*ok' "$RUNNER_TEMP/folder-context.log"
+          grep -E 'folder_archive_pending_owner_releases_permit_and_rejects_stale_handoffs .*ok' "$RUNNER_TEMP/folder-context.log"
           cargo check --locked -p app-sidebar
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
