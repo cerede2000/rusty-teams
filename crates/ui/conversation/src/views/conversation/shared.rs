@@ -1204,6 +1204,19 @@ impl ConversationView {
         self.shared.message_cache.remote.available = available;
     }
 
+    fn register_remote_history_cancellation(
+        &self,
+        context: &RemoteHistoryContext,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<AtomicBool>> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.app
+            .update(cx, |state, _| {
+                state.register_org_leave_cancellation(context.org_epoch, &cancelled)
+            })
+            .then_some(cancelled)
+    }
+
     fn start_remote_history(&mut self, generation: u64, cx: &mut Context<Self>) {
         if generation != self.shared.message_generation
             || !self.remote_history_local_ready(cx)
@@ -1257,13 +1270,21 @@ impl ConversationView {
         }
         remote.context = Some(context.clone());
         remote.available = false;
-        let flag = Arc::new(AtomicBool::new(false));
+        // Switching away from this organization synchronously sets the
+        // original operation's flag, even before a view event or watcher.
+        let Some(flag) = self.register_remote_history_cancellation(&context, cx) else {
+            self.shared.message_cache.remote.status = Some(RemoteHistoryStatus::Failed(
+                SharedChannelHistoryError::Stale,
+            ));
+            cx.notify();
+            return;
+        };
         let stopped = flag.clone();
         let (receiver, abort) = runtime::spawn_abortable(async move {
             let result = plan.load_next(&stopped).await;
             (plan, result)
         });
-        remote.pending = Some(PendingRemoteHistory {
+        self.shared.message_cache.remote.pending = Some(PendingRemoteHistory {
             flag: flag.clone(),
             abort: Some(abort),
         });
@@ -4056,16 +4077,32 @@ mod tests {
                 assert!(!view.remote_history_local_ready(cx));
                 view.shared.message_cache.scanned = scanned;
 
-                // Covering the view cancels in-flight ownership synchronously;
-                // a late result cannot overwrite the next view's state.
+                // Org departure is synchronous even without a Status event:
+                // the worker's flag is registered before its first request.
                 let old_plan = view.shared.message_cache.remote.plan.take().unwrap();
-                let old = Arc::new(AtomicBool::new(false));
+                let old = view.register_remote_history_cancellation(&context, cx).unwrap();
                 let (_, abort) = crate::runtime::spawn_abortable(std::future::pending::<()>());
                 view.shared.message_cache.remote.pending = Some(PendingRemoteHistory { flag: old.clone(), abort: Some(abort) });
-                view.set_covered(true, cx);
+                let app = view.app.clone();
+                app.update(cx, |state, cx| state.set_shown(false, cx));
                 assert!(old.load(Ordering::Acquire));
-                assert!(!view.shared.message_cache.remote.owns(&old));
+                view.cancel_bulk_delete_if_session_changed(cx);
+                app.update(cx, |state, cx| state.set_shown(true, cx));
+                view.refresh_shared_after_visibility_change(cx);
                 view.finish_remote_history(context, old, Some((old_plan, Err(super::SharedChannelHistoryError::Stale))), cx);
+                assert!(view.shared.message_cache.remote.status.is_none());
+
+                // Covering the view also cancels ownership immediately.
+                let (engine, context) = view.remote_history_work_context(cx).unwrap();
+                let plan = engine.shared_channel_history_plan(&context.conversation).unwrap().unwrap();
+                let flag = view.register_remote_history_cancellation(&context, cx).unwrap();
+                let (_, abort) = crate::runtime::spawn_abortable(std::future::pending::<()>());
+                view.shared.message_cache.remote.context = Some(context.clone());
+                view.shared.message_cache.remote.pending = Some(PendingRemoteHistory { flag: flag.clone(), abort: Some(abort) });
+                view.set_covered(true, cx);
+                assert!(flag.load(Ordering::Acquire));
+                assert!(!view.shared.message_cache.remote.owns(&flag));
+                view.finish_remote_history(context, flag, Some((plan, Err(super::SharedChannelHistoryError::Stale))), cx);
                 assert!(view.shared.message_cache.remote.status.is_none());
                 view.app.update(cx, |state, _| {
                     state.mode.demo = true;
