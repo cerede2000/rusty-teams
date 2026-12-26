@@ -1,17 +1,17 @@
-name: Linux no-follow upload source metadata validation
+name: Linux pinned upload source staging validation
 on:
   push:
-    branches: [ci/1127-local-folder-upload-linux]
+    branches: [ci/1127-local-folder-upload-stage-linux]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-local-folder-upload-linux
+  group: library-local-folder-upload-stage-linux
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 101df70ceed274295e2d8a692b7cee818e7b6f19
+  SOURCE_SHA: 082b968a67d0268c61497dc174d0a1d4a04d0ad4
 jobs:
   demo:
     name: Linux folder ZIP validation
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/ui/base/src/lib.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/folder_upload_plan.rs crates/ui/base/src/folder_upload_ledger.rs crates/ui/base/src/folder_upload_plan/linux_source.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/ui/base/src/lib.rs crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/folder_upload_plan.rs crates/ui/base/src/folder_upload_ledger.rs crates/ui/base/src/folder_upload_plan/linux_source.rs crates/ui/base/src/folder_upload_plan/linux_source/staging.rs
       - name: Validate pure folder upload model
         run: |
           set -o pipefail
@@ -60,6 +60,9 @@ jobs:
           grep -E 'linux_folder_upload_refuses_unsafe_root_and_scan_limits .*ok' "$RUNNER_TEMP/folder-upload.log"
           grep -E 'linux_folder_upload_revalidation_refuses_same_size_new_inode .*ok' "$RUNNER_TEMP/folder-upload.log"
           grep -E 'linux_folder_upload_revalidation_refuses_intermediate_symlink_swap_and_cancel .*ok' "$RUNNER_TEMP/folder-upload.log"
+          grep -E 'linux_folder_upload_stage_reopens_only_pinned_regular_files_and_hashes_exact_bytes .*ok' "$RUNNER_TEMP/folder-upload.log"
+          grep -E 'linux_folder_upload_stage_refuses_changed_replaced_hardlinked_and_cancelled_sources .*ok' "$RUNNER_TEMP/folder-upload.log"
+          grep -E 'linux_folder_upload_stage_bounded_reader_rejects_short_excess_and_stops .*ok' "$RUNNER_TEMP/folder-upload.log"
       - name: Preserve existing archive validation
         run: |
           cargo test --locked --lib -p app-base downloads::folder_zip
