@@ -413,6 +413,65 @@ impl Session {
         result
     }
 
+    /// Strict create-only small Office document. No invocation for overwrite,
+    /// automatic rename, page fallback, or replay. The originating caller
+    /// must bind its current channel selection and org cancellation flag.
+    pub async fn create_small_library_file_once(
+        &self,
+        expected_key: (u64, u64),
+        drive: &str,
+        parent: &str,
+        name: &str,
+        bytes: &[u8],
+        stopped: &AtomicBool,
+    ) -> std::result::Result<crate::CreatedSmallLibraryFile, crate::SmallLibraryCreateError> {
+        use crate::strict_content;
+        use crate::strict_small_create::{self, SmallCreate, SmallLibraryCreateError};
+        let current = || strict_content::current(self, expected_key, stopped);
+        if !current() {
+            return Err(SmallLibraryCreateError::Stopped);
+        }
+        let target = SmallCreate::new(drive, parent, name, bytes)?;
+        let native = self
+            .native
+            .as_ref()
+            .ok_or(SmallLibraryCreateError::Unsupported)?;
+        if native.is_down(crate::scope::GRAPH) {
+            return Err(SmallLibraryCreateError::Unavailable);
+        }
+        let client = strict_content::client().ok_or(SmallLibraryCreateError::Unavailable)?;
+        let dispatched = AtomicBool::new(false);
+        let create = async {
+            let scope = Scope::graph("Files.ReadWrite");
+            let Some((_, token)) = native.token(self, &scope, false).await else {
+                return Err(SmallLibraryCreateError::Unavailable);
+            };
+            if !current() {
+                return Err(SmallLibraryCreateError::Stopped);
+            }
+            strict_small_create::run(&client, &target, &token, current, &dispatched).await
+        };
+        let cancel = async {
+            while current() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let interrupted = |before_dispatch| {
+            if dispatched.load(Ordering::Acquire) {
+                SmallLibraryCreateError::Unconfirmed
+            } else {
+                before_dispatch
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancel => Err(interrupted(SmallLibraryCreateError::Stopped)),
+            result = tokio::time::timeout(strict_small_create::CREATE_TIMEOUT, create) => {
+                result.unwrap_or_else(|_| Err(interrupted(SmallLibraryCreateError::Unavailable)))
+            }
+        }
+    }
+
     /// Key shared by clones of the same session/tenant, distinct across [`Session::with_transport`]
     /// and [`Session::in_tenant`], and bumped on [`Session::end_token_cooldowns`] / [`Session::close`].
     pub fn cache_key(&self) -> (u64, u64) {
@@ -1504,6 +1563,75 @@ mod tests {
                 .open_library_content_once(key, "b!drive", "item", 3, &stopped)
                 .await,
             Err(GraphContentError::Stopped)
+        ));
+        assert!(tab.expressions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn small_library_create_refuses_before_native_token_lookup() {
+        use crate::SmallLibraryCreateError;
+        let tab = ScriptedTab::answering(vec![]);
+        let page_only = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let native = native_session(tab.clone()).await;
+        let stopped = AtomicBool::new(false);
+        let key = native.cache_key();
+        let doc = b"PK\x03\x04synthetic";
+        assert!(matches!(
+            page_only
+                .create_small_library_file_once(
+                    page_only.cache_key(),
+                    "b!drive",
+                    "parent",
+                    "Report.docx",
+                    doc,
+                    &stopped
+                )
+                .await,
+            Err(SmallLibraryCreateError::Unsupported)
+        ));
+        assert!(matches!(
+            native
+                .create_small_library_file_once(
+                    key,
+                    "b!drive",
+                    "parent",
+                    "../Report.docx",
+                    doc,
+                    &stopped
+                )
+                .await,
+            Err(SmallLibraryCreateError::InvalidInput)
+        ));
+        stopped.store(true, Ordering::Release);
+        assert!(matches!(
+            native
+                .create_small_library_file_once(
+                    key,
+                    "b!drive",
+                    "parent",
+                    "Report.docx",
+                    doc,
+                    &stopped
+                )
+                .await,
+            Err(SmallLibraryCreateError::Stopped)
+        ));
+        stopped.store(false, Ordering::Release);
+        native.end_token_cooldowns();
+        assert!(matches!(
+            native
+                .create_small_library_file_once(
+                    key,
+                    "b!drive",
+                    "parent",
+                    "Report.docx",
+                    doc,
+                    &stopped
+                )
+                .await,
+            Err(SmallLibraryCreateError::Stopped)
         ));
         assert!(tab.expressions().is_empty());
     }

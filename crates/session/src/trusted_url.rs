@@ -185,6 +185,142 @@ fn safe_library_site_segment(raw: &str) -> bool {
     })
 }
 
+// The Work channel document library must be on a SharePoint site, not a
+// personal OneDrive. Preserve the observed path rather than trusting parser
+// normalization to choose the resource.
+pub(crate) fn channel_library_web_url(raw: &str) -> Option<Url> {
+    let url = library_sharepoint_url(raw)?;
+    let host = url.host_str()?;
+    if host.ends_with("-my.sharepoint.com") || host.ends_with("-my.sharepoint.us") {
+        return None;
+    }
+    let raw_path = raw
+        .strip_prefix("https://")?
+        .split_once('/')?
+        .1
+        .split('?')
+        .next()?;
+    if url.path().strip_prefix('/')? != raw_path {
+        return None;
+    }
+    channel_site_prefix(url.path())?;
+    Some(url)
+}
+
+fn channel_site_prefix(path: &str) -> Option<&str> {
+    let lower = path.to_ascii_lowercase();
+    if lower == "/personal" || lower.starts_with("/personal/") {
+        return None;
+    }
+    for prefix in ["/sites/", "/teams/"] {
+        if let Some(rest) = path.strip_prefix(prefix) {
+            let segment = rest.split('/').next()?;
+            if !safe_library_site_segment(segment) {
+                return None;
+            }
+            return path.get(..prefix.len() + segment.len());
+        }
+    }
+    if lower == "/sites"
+        || lower == "/teams"
+        || lower.starts_with("/sites/")
+        || lower.starts_with("/teams/")
+    {
+        return None;
+    }
+    Some("")
+}
+
+fn upload_path_id(raw: &str) -> Option<String> {
+    let mut decoded = Vec::with_capacity(raw.len());
+    let mut bytes = raw.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let hi = (bytes.next()? as char).to_digit(16)? as u8;
+            let lo = (bytes.next()? as char).to_digit(16)? as u8;
+            decoded.push((hi << 4) | lo);
+        } else {
+            decoded.push(byte);
+        }
+    }
+    let decoded = String::from_utf8(decoded).ok()?;
+    crate::strict_content::path_id(&decoded).then_some(decoded)
+}
+
+/// Compatibility allowlist for a preauthenticated SharePoint upload URL
+/// returned by the exact Graph createUploadSession request. The upload
+/// target may use a service-assigned item ID; it must stay on the observed
+/// channel library's literal origin and managed site. Unknown shapes and new
+/// authentication-required modes are refused, never sent a Graph bearer.
+pub(crate) fn same_channel_library_upload_url(
+    web_url: &str,
+    upload_url: &str,
+    drive: &str,
+) -> Option<Url> {
+    let source = channel_library_web_url(web_url)?;
+    let target = channel_library_web_url(upload_url)?;
+    if source.origin() != target.origin() {
+        return None;
+    }
+    let root = channel_site_prefix(source.path())?;
+    if channel_site_prefix(target.path())? != root {
+        return None;
+    }
+    let endpoint = target
+        .path()
+        .strip_prefix(root)?
+        .strip_prefix("/_api/v2.0/")?;
+    let parts: Vec<_> = endpoint.split('/').collect();
+    let valid_path = match parts.as_slice() {
+        ["drive", "items", id, "uploadSession"] => upload_path_id(id).is_some(),
+        ["drives", target_drive, "items", id, "uploadSession"] => {
+            upload_path_id(target_drive).as_deref() == Some(drive) && upload_path_id(id).is_some()
+        }
+        _ => false,
+    };
+    if !valid_path {
+        return None;
+    }
+    let query = target.query()?;
+    if query.is_empty()
+        || upload_url.split_once('?')?.1 != query
+        || !query.is_ascii()
+        || query.split('&').any(|pair| pair.split_once('=').is_none())
+    {
+        return None;
+    }
+    let mut bytes = query.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let hi = (bytes.next()? as char).to_digit(16)? as u8;
+            let lo = (bytes.next()? as char).to_digit(16)? as u8;
+            if ((hi << 4) | lo).is_ascii_control() {
+                return None;
+            }
+        }
+    }
+    // Parse keys only for validation; never rebuild or expose the opaque query.
+    let mut keys = std::collections::HashSet::new();
+    let mut preauthenticated = false;
+    for (key, value) in target.query_pairs() {
+        let key = key.to_ascii_lowercase();
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            || !keys.insert(key.clone())
+        {
+            return None;
+        }
+        match key.as_str() {
+            "tempauth" => preauthenticated = !value.trim().is_empty(),
+            "overwrite" | "rename" if !value.eq_ignore_ascii_case("false") => return None,
+            _ => {}
+        }
+    }
+    preauthenticated.then_some(target)
+}
+
 /// Accept a short-lived URL returned by Graph for the freshly observed file
 /// only on the exact same SharePoint origin as its own fresh webUrl. This
 /// is an anonymous GET target, never a destination for a Graph bearer.
@@ -280,6 +416,49 @@ mod tests {
         assert!(same_library_download_url("https://evil.invalid/x", signed).is_none());
         assert!(
             same_library_download_url("https://contoso.sharepoint.com:443/x", signed).is_none()
+        );
+    }
+
+    #[test]
+    fn channel_upload_target_requires_same_site_and_pre_authenticated_exact_endpoint() {
+        let parent = "https://contoso.sharepoint.com/sites/demo/Shared%20Documents";
+        let signed = "https://contoso.sharepoint.com/sites/demo/_api/v2.0/drive/items/temp/uploadSession?overwrite=false&rename=false&tempauth=opaque%2Babc";
+        assert_eq!(
+            same_channel_library_upload_url(parent, signed, "b!drive")
+                .unwrap()
+                .as_str(),
+            signed
+        );
+        let explicit = signed.replace("/drive/items/", "/drives/b%21drive/items/");
+        assert!(same_channel_library_upload_url(parent, &explicit, "b!drive").is_some());
+        for bad in [
+            signed.replace("contoso.sharepoint.com", "other.sharepoint.com"),
+            signed.replace("contoso.sharepoint.com", "contoso.sharepoint.com:443"),
+            signed.replace("contoso.sharepoint.com", "user@contoso.sharepoint.com"),
+            signed.replace("/sites/demo/", "/sites/other/"),
+            signed.replace("/sites/demo/", "/"),
+            signed.replace("/sites/demo/", "/sites/demo%2Fother/"),
+            signed.replace("temp/uploadSession", "../uploadSession"),
+            signed.replace("temp/uploadSession", "temp%2fother/uploadSession"),
+            signed.replace("overwrite=false", "overwrite=true"),
+            signed.replace("rename=false", "rename=true"),
+            signed.replace("overwrite=false", "overwrite=false&%6fverwrite=true"),
+            signed.replace("tempauth=opaque%2Babc", "tempauth="),
+            signed.replace("&tempauth=opaque%2Babc", ""),
+            signed.replace("opaque%2Babc", "opaque%0aabc"),
+            signed.replace("opaque%2Babc", "opaque%ZZ"),
+            signed.replace("tempauth=opaque%2Babc", "tempauth=one&tempauth=two"),
+            explicit.replace("b%21drive", "wrong"),
+            format!("{signed}#fragment"),
+        ] {
+            assert!(same_channel_library_upload_url(parent, &bad, "b!drive").is_none());
+        }
+        assert!(
+            channel_library_web_url("https://contoso-my.sharepoint.com/personal/user/Docs")
+                .is_none()
+        );
+        assert!(
+            channel_library_web_url("https://contoso.sharepoint.com/personal/user/Docs").is_none()
         );
     }
 
