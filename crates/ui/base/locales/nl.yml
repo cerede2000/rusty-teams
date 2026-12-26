@@ -976,6 +976,15 @@ regional:
     tw: Taiwan
     us: Verenigde Staten
 shared_tab:
+  version_history: "Versiegeschiedenis (alleen-lezen)"
+  version_loading: "Versiegeschiedenis laden…"
+  version_disclaimer: "Alleen beschikbare versiemetadata wordt getoond. Oudere versies kunnen onvolledige informatie bevatten. Versies kunnen hier niet worden gedownload of hersteld."
+  version_empty: "Er zijn geen versies voor dit bestand geretourneerd."
+  version_truncated: "Een beperkt deel van de versiegeschiedenis wordt getoond. Open het bestand in SharePoint voor de volledige geschiedenis."
+  version_unavailable: "De versiegeschiedenis is niet beschikbaar. Open het bestand in SharePoint."
+  version_limit: "De versiegeschiedenis heeft de grootte- of tijdslimiet overschreden. Open het bestand in SharePoint."
+  version_upload_blocked: "Sluit de versiegeschiedenis voordat je bestanden uploadt."
+  version_label: "Versie"
   access_overview: "Toegangsoverzicht (alleen-lezen)"
   access_upload_blocked: "Sluit het toegangsoverzicht voordat je bestanden uploadt."
   access_disclaimer: "Toont de deelmachtigingen die voor uw account zijn geretourneerd. Resultaten kunnen onvolledig zijn, overgenomen machtigingen kunnen ontbreken en links verlopen zijn. Wijzigen is hier niet mogelijk."

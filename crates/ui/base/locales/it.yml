@@ -2971,6 +2971,15 @@ share_bar:
   keep_visible: Mantieni visibile la barra
   unpin: Non fissare più la barra
 shared_tab:
+  version_history: "Cronologia versioni (sola lettura)"
+  version_loading: "Caricamento della cronologia versioni…"
+  version_disclaimer: "Sono mostrati solo i metadati disponibili. Le versioni precedenti potrebbero avere informazioni incomplete. Qui non è possibile scaricare o ripristinare versioni."
+  version_empty: "Non sono state restituite versioni per questo file."
+  version_truncated: "È mostrata solo una parte della cronologia. Apri il file in SharePoint per la cronologia completa."
+  version_unavailable: "La cronologia versioni non è disponibile. Apri il file in SharePoint."
+  version_limit: "La cronologia versioni ha superato il limite di dimensione o tempo. Apri il file in SharePoint."
+  version_upload_blocked: "Chiudi la cronologia versioni prima di caricare file."
+  version_label: "Versione"
   access_overview: "Panoramica accessi (sola lettura)"
   access_upload_blocked: "Chiudi la panoramica degli accessi prima di caricare i file."
   access_disclaimer: "Mostra le autorizzazioni di condivisione restituite al tuo account. I risultati possono essere incompleti, le autorizzazioni ereditate mancanti e i collegamenti scaduti. Non è possibile apportare modifiche qui."

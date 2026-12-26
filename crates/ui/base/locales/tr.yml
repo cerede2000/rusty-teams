@@ -2971,6 +2971,15 @@ share_bar:
   keep_visible: Çubuğu görünür tut
   unpin: Çubuğun sabitlemesini kaldır
 shared_tab:
+  version_history: "Sürüm geçmişi (salt okunur)"
+  version_loading: "Sürüm geçmişi yükleniyor…"
+  version_disclaimer: "Yalnızca mevcut sürüm meta verileri gösteriliyor. Eski sürümlerin bilgileri eksik olabilir. Burada sürümler indirilemez veya geri yüklenemez."
+  version_empty: "Bu dosya için hiç sürüm döndürülmedi."
+  version_truncated: "Sürüm geçmişinin sınırlı bir bölümü gösteriliyor. Tüm geçmiş için dosyayı SharePoint’te açın."
+  version_unavailable: "Sürüm geçmişi kullanılamıyor. Dosyayı SharePoint’te açın."
+  version_limit: "Sürüm geçmişi boyut veya zaman sınırını aştı. Dosyayı SharePoint’te açın."
+  version_upload_blocked: "Dosya yüklemeden önce sürüm geçmişini kapatın."
+  version_label: "Sürüm"
   access_overview: "Erişim özeti (salt okunur)"
   access_upload_blocked: "Dosya yüklemeden önce erişim özetini kapatın."
   access_disclaimer: "Hesabınıza döndürülen paylaşım izinlerini gösterir. Sonuçlar eksik olabilir, devralınan izinler görünmeyebilir ve bağlantıların süresi dolmuş olabilir. Burada değişiklik yapılamaz."

@@ -987,6 +987,15 @@ regional:
     tw: Taiwán
     us: Estados Unidos
 shared_tab:
+  version_history: "Historial de versiones (solo lectura)"
+  version_loading: "Cargando historial de versiones…"
+  version_disclaimer: "Solo se muestran los metadatos de versión disponibles. Las versiones anteriores pueden tener información incompleta. No se pueden descargar ni restaurar versiones aquí."
+  version_empty: "No se devolvieron versiones para este archivo."
+  version_truncated: "Se muestra una parte limitada del historial. Abre el archivo en SharePoint para ver el historial completo."
+  version_unavailable: "El historial de versiones no está disponible. Abre el archivo en SharePoint."
+  version_limit: "El historial de versiones superó el límite de tamaño o tiempo. Abre el archivo en SharePoint."
+  version_upload_blocked: "Cierra el historial de versiones antes de cargar archivos."
+  version_label: "Versión"
   access_overview: "Resumen de acceso (solo lectura)"
   access_upload_blocked: "Cierra la vista general de acceso antes de cargar archivos."
   access_disclaimer: "Muestra los permisos de uso compartido devueltos a su cuenta. Los resultados pueden ser incompletos, faltar permisos heredados y haber vínculos caducados. Aquí no se pueden hacer cambios."

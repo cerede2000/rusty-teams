@@ -18,7 +18,7 @@ use store::ChannelTabRecord;
 use teams_core::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
     AccessPermission, AccessPrincipal, AccessPrincipalKind, AccessRole, DriveEntry, DriveFolder,
-    LibraryAccessOverview,
+    LibraryAccessOverview, LibraryVersion, LibraryVersionHistory, VersionHistoryError,
 };
 
 use super::ConversationView;
@@ -42,7 +42,8 @@ use crate::views::channel_tabs::{
 };
 use crate::views::shared_tab::{
     AccessOverviewView, LibraryView, Listing, MessageItemAction, MessagesView, SharedCommand,
-    SharedRun, SharedScope, render_access_overview, render_library, render_messages,
+    SharedRun, SharedScope, VersionHistoryView, render_access_overview, render_library,
+    render_messages, render_version_history,
 };
 
 const LIBRARY_KEY: &str = "library";
@@ -72,6 +73,24 @@ struct AccessPanel {
     state: AccessPanelState,
 }
 impl Drop for AccessPanel {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+enum VersionPanelState {
+    Loading,
+    Ready(LibraryVersionHistory),
+    Failed(String),
+}
+struct VersionPanel {
+    context: FolderArchiveContext,
+    store: Weak<store::Store>,
+    cancelled: Arc<AtomicBool>,
+    session_guard: Option<teams_core::SessionEpochGuard>,
+    state: VersionPanelState,
+}
+impl Drop for VersionPanel {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
     }
@@ -136,6 +155,7 @@ pub(super) struct SharedState {
     bulk_delete_cancel: Option<BulkDeleteCancellation>,
     pending_folder_archive: Option<PendingFolderArchive>,
     access_overview: Option<AccessPanel>,
+    version_history: Option<VersionPanel>,
     bulk_delete_progress: Option<(usize, usize)>,
     uploads_running: usize,
     creations_running: usize,
@@ -162,6 +182,7 @@ impl Default for SharedState {
             bulk_delete_cancel: None,
             pending_folder_archive: None,
             access_overview: None,
+            version_history: None,
             bulk_delete_progress: None,
             uploads_running: 0,
             creations_running: 0,
@@ -176,6 +197,7 @@ impl SharedState {
     fn invalidate_library_generation(&mut self) {
         self.pending_folder_archive = None;
         self.access_overview = None;
+        self.version_history = None;
         self.generation += 1;
     }
 
@@ -205,6 +227,7 @@ impl SharedState {
     pub(super) fn cancel_bulk_delete(&mut self) {
         self.bulk_delete_cancel = None;
         self.access_overview = None;
+        self.version_history = None;
         self.bulk_delete_progress = None;
     }
 
@@ -772,6 +795,24 @@ impl ConversationView {
                 &run,
             );
         }
+        if let Some(panel) = self
+            .shared
+            .version_history
+            .as_ref()
+            .filter(|panel| self.version_panel_current(panel, cx))
+        {
+            let view = match &panel.state {
+                VersionPanelState::Loading => VersionHistoryView::Loading,
+                VersionPanelState::Ready(history) => VersionHistoryView::Ready(history),
+                VersionPanelState::Failed(message) => VersionHistoryView::Failed(message),
+            };
+            return render_version_history(
+                &panel.context.entry.name,
+                panel.context.demo,
+                view,
+                &run,
+            );
+        }
         match self.shared.scope {
             SharedScope::Library => {
                 let status = self
@@ -811,6 +852,14 @@ impl ConversationView {
                                 .engine
                                 .as_ref()
                                 .is_some_and(|engine| engine.can_attempt_access_overview()),
+                        version_history_available: state.mode.context
+                            == state::account_context::TeamsContext::Work
+                            && ((state.mode.demo && state.engine.is_none())
+                                || (!state.mode.demo
+                                    && state.engine.as_ref().is_some_and(|engine| {
+                                        Arc::ptr_eq(engine.store(), &state.store)
+                                            && engine.can_attempt_version_history()
+                                    }))),
                         folder_archive_available: state.mode.demo
                             || state
                                 .engine
@@ -870,6 +919,16 @@ impl ConversationView {
                 // original context is stale; don't let its stored panel
                 // suppress commands from the now-visible library.
                 self.shared.access_overview = None;
+                cx.notify();
+            }
+        }
+        if let Some(panel) = self.shared.version_history.as_ref() {
+            if self.version_panel_current(panel, cx) {
+                if command != SharedCommand::CloseVersionHistory {
+                    return;
+                }
+            } else {
+                self.shared.version_history = None;
                 cx.notify();
             }
         }
@@ -997,6 +1056,13 @@ impl ConversationView {
             }
             SharedCommand::CloseAccessOverview => {
                 self.shared.access_overview = None;
+                cx.notify();
+            }
+            SharedCommand::VersionHistory(index, generation) => {
+                self.open_version_history(index, generation, cx)
+            }
+            SharedCommand::CloseVersionHistory => {
+                self.shared.version_history = None;
                 cx.notify();
             }
             SharedCommand::CopyLink(index, generation) => {
@@ -1248,6 +1314,171 @@ impl ConversationView {
                         Ok(overview) => AccessPanelState::Ready(overview),
                         Err(error) => {
                             AccessPanelState::Failed(tr(access_overview_error_key(error)))
+                        }
+                    };
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn version_history_active(&self, cx: &App) -> bool {
+        self.shared
+            .version_history
+            .as_ref()
+            .is_some_and(|panel| self.version_panel_current(panel, cx))
+    }
+
+    fn version_panel_current(&self, panel: &VersionPanel, cx: &App) -> bool {
+        let state = self.app.read(cx);
+        !panel.cancelled.load(Ordering::Acquire)
+            && state.mode.context == state::account_context::TeamsContext::Work
+            && panel
+                .store
+                .upgrade()
+                .is_some_and(|original| Arc::ptr_eq(&original, &state.store))
+            && (if panel.context.demo {
+                state.engine.is_none() && panel.session_guard.is_none()
+            } else {
+                state
+                    .engine
+                    .as_ref()
+                    .is_some_and(|engine| Arc::ptr_eq(engine.store(), &state.store))
+                    && panel
+                        .session_guard
+                        .as_ref()
+                        .is_some_and(|guard| guard.is_current())
+            })
+            && self.folder_archive_context_matches(&panel.context, cx)
+    }
+
+    fn open_version_history(&mut self, index: usize, generation: u64, cx: &mut Context<Self>) {
+        let Some(entry) = self.library_entry(index, generation) else {
+            return;
+        };
+        let Some(folder) = self.shared.path.as_ref().map(|path| path.current().clone()) else {
+            return;
+        };
+        let Some(conversation) = self.channel_id() else {
+            return;
+        };
+        if entry.is_folder()
+            || entry.drive_id != folder.drive_id
+            || entry.id == folder.item_id
+            || entry.parent_item_id.as_deref() != Some(folder.item_id.as_str())
+        {
+            return;
+        }
+        let (demo, engine, epoch, store, shown) = {
+            let state = self.app.read(cx);
+            if state.mode.context != state::account_context::TeamsContext::Work {
+                return;
+            }
+            (
+                state.mode.demo,
+                state.engine.clone(),
+                state.org_visibility_epoch(),
+                state.store.clone(),
+                state.shown,
+            )
+        };
+        if !shown || self.covered {
+            return;
+        }
+        let guard = if demo {
+            if engine.is_some() {
+                return;
+            }
+            None
+        } else {
+            let Some(engine) = engine.as_ref().filter(|engine| {
+                Arc::ptr_eq(engine.store(), &store) && engine.can_attempt_version_history()
+            }) else {
+                self.show_notice(&tr("shared_tab.version_unavailable"), cx);
+                return;
+            };
+            let Some(guard) = engine.version_history_guard() else {
+                return;
+            };
+            Some(guard)
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        if !self.app.update(cx, |state, _| {
+            state.register_org_leave_cancellation(epoch, &cancelled)
+        }) {
+            return;
+        }
+        let context = FolderArchiveContext {
+            conversation,
+            folder,
+            entry,
+            index,
+            generation,
+            org_epoch: epoch,
+            demo,
+            engine: engine.as_ref().map(Arc::downgrade),
+        };
+        let (parent, listed) = (context.folder.clone(), context.entry.clone());
+        // Read-only panel replaces visible library rows, not AppState-owned
+        // downloads. Only an unconfirmed ZIP destination is abandoned.
+        self.shared.pending_folder_archive = None;
+        self.shared.version_history = Some(VersionPanel {
+            context,
+            store: Arc::downgrade(&store),
+            cancelled: cancelled.clone(),
+            session_guard: guard.clone(),
+            state: if demo {
+                VersionPanelState::Ready(demo_version_history())
+            } else {
+                VersionPanelState::Loading
+            },
+        });
+        cx.notify();
+        if demo {
+            return;
+        }
+        let (Some(engine), Some(guard)) = (engine, guard) else {
+            return;
+        };
+        let flag = cancelled.clone();
+        let receiver = runtime::spawn(async move {
+            if !guard.is_current() {
+                return Err(VersionHistoryError::Stopped);
+            }
+            engine
+                .library_version_history(&parent, &listed, guard.expected_key(), &flag)
+                .await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver
+                .await
+                .unwrap_or(Err(VersionHistoryError::Unavailable));
+            this.update(cx, |this, cx| {
+                if !this
+                    .shared
+                    .version_history
+                    .as_ref()
+                    .is_some_and(|panel| Arc::ptr_eq(&panel.cancelled, &cancelled))
+                {
+                    return;
+                }
+                if !this
+                    .shared
+                    .version_history
+                    .as_ref()
+                    .is_some_and(|panel| this.version_panel_current(panel, cx))
+                {
+                    this.shared.version_history = None;
+                    cx.notify();
+                    return;
+                }
+                if let Some(panel) = this.shared.version_history.as_mut() {
+                    panel.state = match result {
+                        Ok(history) => VersionPanelState::Ready(history),
+                        Err(error) => {
+                            VersionPanelState::Failed(tr(version_history_error_key(error)))
                         }
                     };
                 }
@@ -1996,6 +2227,14 @@ impl ConversationView {
         {
             self.shared.access_overview = None;
         }
+        if self
+            .shared
+            .version_history
+            .as_ref()
+            .is_some_and(|panel| !self.version_panel_current(panel, cx))
+        {
+            self.shared.version_history = None;
+        }
         let Some(batch) = self.shared.bulk_delete_cancel.as_ref() else {
             return;
         };
@@ -2338,6 +2577,10 @@ impl ConversationView {
             self.show_notice(&tr("shared_tab.access_upload_blocked"), cx);
             return;
         }
+        if self.version_history_active(cx) {
+            self.show_notice(&tr("shared_tab.version_upload_blocked"), cx);
+            return;
+        }
         if self.shared.mutation_running.is_some() {
             self.app.update(cx, |state, cx| {
                 state.raise_notice(tr("shared_tab.change_running"), None, cx)
@@ -2490,6 +2733,43 @@ fn access_overview_error_key(error: AccessOverviewError) -> &'static str {
         AccessOverviewError::Changed | AccessOverviewError::Stopped => "shared_tab.access_changed",
         AccessOverviewError::Limit => "shared_tab.access_limit",
         _ => "shared_tab.access_unavailable",
+    }
+}
+
+fn version_history_error_key(error: VersionHistoryError) -> &'static str {
+    match error {
+        VersionHistoryError::Denied | VersionHistoryError::Unauthorized => {
+            "shared_tab.access_denied"
+        }
+        VersionHistoryError::Changed | VersionHistoryError::Stopped => "shared_tab.access_changed",
+        VersionHistoryError::Limit => "shared_tab.version_limit",
+        _ => "shared_tab.version_unavailable",
+    }
+}
+
+fn demo_version_history() -> LibraryVersionHistory {
+    LibraryVersionHistory {
+        versions: vec![
+            LibraryVersion {
+                label: Some("3.0".into()),
+                modified_at: Some("2026-12-17T09:15:00Z".into()),
+                modified_by: Some("Mara Lindqvist".into()),
+                size: Some(91400),
+            },
+            LibraryVersion {
+                label: Some("2.0".into()),
+                modified_at: Some("2026-12-12T10:20:00Z".into()),
+                modified_by: Some("Tobias Klein".into()),
+                size: Some(84200),
+            },
+            LibraryVersion {
+                label: Some("1.0".into()),
+                modified_at: None,
+                modified_by: None,
+                size: None,
+            },
+        ],
+        truncated: false,
     }
 }
 
@@ -3055,6 +3335,104 @@ mod tests {
                 assert!(view.shared.access_overview.is_none());
                 app.update(cx, |state, cx| state.set_shown(true, cx));
                 assert!(view.shared.access_overview.is_none());
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn version_history_demo_is_read_only_scoped_and_closes_on_org_switch(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{ChannelPane, ConversationView, VersionPanelState};
+        use crate::app_state::{AppState, Mode, Selection};
+        use gpui_kit::{AppContext as _, WindowOptions};
+        use std::sync::Arc;
+        use store::Store;
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        crate::demo::seed(&store);
+        let (handle, view) = cx.update(|cx| {
+            let app = cx.new(|_| {
+                let mut state = AppState::new(
+                    store,
+                    Mode {
+                        demo: true,
+                        read_only: true,
+                        ..Default::default()
+                    },
+                );
+                state.sidebar.teams = state.store.sidebar().unwrap().teams;
+                state.selection = Some(Selection::Channel("demo-channel-1-1".into()));
+                state
+            });
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ConversationView::new(app, window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                view.select_pane(ChannelPane::Shared, cx);
+                let Listing::Ready(entries) = &view.shared.listing else {
+                    panic!("demo library not ready")
+                };
+                let index = entries.iter().position(|entry| !entry.is_folder()).unwrap();
+                let folder_index = entries.iter().position(DriveEntry::is_folder).unwrap();
+                let generation = view.shared.generation;
+                let parent = view.shared.path.as_ref().unwrap().current().clone();
+                view.run_shared(
+                    SharedCommand::VersionHistory(folder_index, generation),
+                    window,
+                    cx,
+                );
+                assert!(view.shared.version_history.is_none());
+                view.run_shared(SharedCommand::VersionHistory(index, generation), window, cx);
+                let panel = view.shared.version_history.as_ref().unwrap();
+                let VersionPanelState::Ready(history) = &panel.state else {
+                    panic!("demo history not ready")
+                };
+                assert_eq!(history.versions.len(), 3);
+                assert_eq!(history.versions[0].label.as_deref(), Some("3.0"));
+                assert!(history.versions[2].modified_at.is_none());
+                let prior = panel.cancelled.clone();
+                assert!(view.version_history_active(cx));
+                view.app.update(cx, |state, _| state.mode.read_only = false);
+                view.shared.uploads_running = 1;
+                view.upload_paths(vec![std::path::PathBuf::from("synthetic-blocked")], cx);
+                assert_eq!(view.shared.uploads_running, 1);
+                assert_eq!(
+                    view.app
+                        .read(cx)
+                        .notice
+                        .as_ref()
+                        .map(|notice| notice.text.as_str()),
+                    Some(crate::i18n::tr("shared_tab.version_upload_blocked").as_str())
+                );
+                view.shared.uploads_running = 0;
+                view.app.update(cx, |state, _| state.mode.read_only = true);
+                view.run_shared(SharedCommand::Open(folder_index, generation), window, cx);
+                view.run_shared(SharedCommand::AccessOverview(index, generation), window, cx);
+                assert!(view.shared.access_overview.is_none());
+                assert_eq!(view.shared.path.as_ref().unwrap().current(), &parent);
+                view.run_shared(SharedCommand::CloseVersionHistory, window, cx);
+                assert!(prior.load(Ordering::Acquire));
+                assert!(!view.version_history_active(cx));
+                view.run_shared(SharedCommand::VersionHistory(index, generation), window, cx);
+                let flag = view
+                    .shared
+                    .version_history
+                    .as_ref()
+                    .unwrap()
+                    .cancelled
+                    .clone();
+                let app = view.app.clone();
+                app.update(cx, |state, cx| state.set_shown(false, cx));
+                assert!(flag.load(Ordering::Acquire));
+                view.cancel_bulk_delete_if_session_changed(cx);
+                assert!(view.shared.version_history.is_none());
+                app.update(cx, |state, cx| state.set_shown(true, cx));
+                assert!(view.shared.version_history.is_none());
             });
         })
         .unwrap();

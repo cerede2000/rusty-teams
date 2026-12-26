@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use teams_core::{
     AccessLinkScope, AccessLinkType, AccessOrigin, AccessPrincipalKind, AccessRole, DriveEntry,
-    LibraryAccessOverview,
+    LibraryAccessOverview, LibraryVersionHistory,
 };
 
 use super::drive_entry::{BADGE_SIZE, entry_badge, modified_text};
@@ -66,6 +66,8 @@ pub enum SharedCommand {
     DownloadFolder(usize, u64),
     AccessOverview(usize, u64),
     CloseAccessOverview,
+    VersionHistory(usize, u64),
+    CloseVersionHistory,
     CopyLink(usize, u64),
     Rename(usize, u64),
     Delete(usize, u64),
@@ -99,6 +101,7 @@ pub struct LibraryView<'a> {
     pub can_download_selected: bool,
     pub folder_archive_available: bool,
     pub access_overview_available: bool,
+    pub version_history_available: bool,
     pub can_delete_selected: bool,
     pub bulk_delete_operation: Option<u64>,
     pub query: &'a str,
@@ -339,6 +342,7 @@ fn library_row_menu(
     folder: bool,
     folder_archive: bool,
     access_overview: bool,
+    version_history: bool,
     index: usize,
     generation: u64,
     mutation_generation: Option<u64>,
@@ -390,11 +394,20 @@ fn library_row_menu(
     } else {
         popup
     };
-    if !folder && access_overview {
+    let popup = if !folder && access_overview {
         popup.item(item(
             tr("shared_tab.access_overview"),
             IconName::Link,
             SharedCommand::AccessOverview(index, generation),
+        ))
+    } else {
+        popup
+    };
+    if !folder && version_history {
+        popup.item(item(
+            tr("shared_tab.version_history"),
+            IconName::ChevronRight,
+            SharedCommand::VersionHistory(index, generation),
         ))
     } else {
         popup
@@ -602,6 +615,162 @@ pub fn render_access_overview(
         .into_any_element()
 }
 
+pub enum VersionHistoryView<'a> {
+    Loading,
+    Ready(&'a LibraryVersionHistory),
+    Failed(&'a str),
+}
+
+pub fn render_version_history(
+    name: &str,
+    demo: bool,
+    state: VersionHistoryView<'_>,
+    run: &SharedRun,
+) -> AnyElement {
+    let close = run.clone();
+    let title = h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(theme::text_label())
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(tr("shared_tab.version_history")),
+        )
+        .when(demo, |row| {
+            row.child(
+                div()
+                    .text_size(theme::text_caption())
+                    .text_color(theme::text_muted())
+                    .child(tr("title_bar.demo")),
+            )
+        })
+        .child(
+            Button::new("version-history-close")
+                .ghost()
+                .compact()
+                .icon(IconName::X)
+                .label(tr("common.close"))
+                .tab_stop(true)
+                .on_click(move |_, window, cx| {
+                    close(SharedCommand::CloseVersionHistory, window, cx)
+                }),
+        );
+    let body = match state {
+        VersionHistoryView::Loading => div()
+            .text_color(theme::text_muted())
+            .child(tr("shared_tab.version_loading"))
+            .into_any_element(),
+        VersionHistoryView::Failed(message) => div()
+            .text_color(theme::text_muted())
+            .child(message.to_owned())
+            .into_any_element(),
+        VersionHistoryView::Ready(history) if history.versions.is_empty() => div()
+            .text_color(theme::text_muted())
+            .child(tr("shared_tab.version_empty"))
+            .into_any_element(),
+        VersionHistoryView::Ready(history) => v_flex()
+            .w_full()
+            .gap(px(8.))
+            .when(history.truncated, |body| {
+                body.child(
+                    div()
+                        .text_color(theme::text_muted())
+                        .child(tr("shared_tab.version_truncated")),
+                )
+            })
+            .children(history.versions.iter().map(|version| {
+                let label = version
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| tr("common.unknown"));
+                let author = version
+                    .modified_by
+                    .clone()
+                    .unwrap_or_else(|| tr("common.unknown"));
+                let date = version
+                    .modified_at
+                    .as_deref()
+                    .and_then(|date| chrono::DateTime::parse_from_rfc3339(date).ok())
+                    .map(|date| {
+                        date.with_timezone(&Local)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_else(|| tr("common.unknown"));
+                let size = version
+                    .size
+                    .map(app_base::format::file_size_label)
+                    .unwrap_or_else(|| tr("common.unknown"));
+                v_flex()
+                    .w_full()
+                    .gap(px(5.))
+                    .p(px(8.))
+                    .rounded(px(6.))
+                    .bg(theme::surface_raised())
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                        "{}: {}",
+                        tr("shared_tab.version_label"),
+                        label
+                    )))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(8.))
+                            .child(div().flex_1().min_w_0().truncate().child(format!(
+                                "{}: {}",
+                                tr("shared_tab.modified_by"),
+                                author
+                            )))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(theme::text_muted())
+                                    .child(format!("{}: {}", tr("shared_tab.modified"), date)),
+                            ),
+                    )
+                    .child(div().text_color(theme::text_muted()).child(format!(
+                        "{}: {}",
+                        tr("shared_tab.size"),
+                        size
+                    )))
+            }))
+            .into_any_element(),
+    };
+    v_flex()
+        .id("version-history")
+        .debug_selector(|| "version-history".into())
+        .size_full()
+        .p(px(SIDE_PADDING))
+        .gap(px(10.))
+        .child(title)
+        .child(
+            div()
+                .truncate()
+                .text_size(theme::text_label())
+                .child(name.to_owned()),
+        )
+        .child(
+            div()
+                .text_size(theme::text_small())
+                .text_color(theme::text_muted())
+                .child(tr("shared_tab.version_disclaimer")),
+        )
+        .child(
+            v_flex()
+                .id("version-history-records")
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .child(body),
+        )
+        .into_any_element()
+}
+
 const FOLDER_COLORS: [u32; 16] = [
     0xffce3c, 0xe73e29, 0xee7110, 0x3f9f4a, 0x27938e, 0x1e84d0, 0x9a61c7, 0xcc53b4, 0xb0b7ba,
     0xffbcb2, 0xffbf84, 0x8ed290, 0x7ad1cd, 0x86c8f7, 0xd4aff6, 0xf7aae7,
@@ -663,6 +832,7 @@ fn entry_row(
     mutation_generation: Option<u64>,
     folder_archive: bool,
     access_overview: bool,
+    version_history: bool,
     run: &SharedRun,
 ) -> impl IntoElement {
     let folder = entry.is_folder();
@@ -738,6 +908,7 @@ fn entry_row(
                                 folder,
                                 folder_archive,
                                 access_overview,
+                                version_history,
                                 index,
                                 generation,
                                 mutation_generation,
@@ -755,6 +926,7 @@ fn entry_row(
                 folder,
                 folder_archive,
                 access_overview,
+                version_history,
                 index,
                 generation,
                 mutation_generation,
@@ -1196,6 +1368,14 @@ pub fn render_library(view: LibraryView, run: &SharedRun) -> AnyElement {
                                 && entry.parent_item_id.as_deref() == Some(parent.item_id.as_str())
                                 && entry.id != parent.item_id
                         }),
+                    view.version_history_available
+                        && !entry.is_folder()
+                        && view.path.is_some_and(|path| {
+                            let parent = path.current();
+                            entry.drive_id == parent.drive_id
+                                && entry.parent_item_id.as_deref() == Some(parent.item_id.as_str())
+                                && entry.id != parent.item_id
+                        }),
                     run,
                 )
             }))
@@ -1591,6 +1771,7 @@ mod tests {
                 42,
                 Some(42),
                 self.folder_archive,
+                false,
                 false,
                 &run,
             ))
