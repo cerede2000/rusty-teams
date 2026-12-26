@@ -2039,6 +2039,129 @@ mod tests {
         StrictFolderCreateTarget::new(&anchor(), &[], &[], "New folder").unwrap()
     }
 
+    fn file_protocol_fixture() -> (StrictFileCreateTarget, Value, Value) {
+        let root = folder("original", "channel-parent", "Documents", "v1");
+        let later = folder("original", "channel-parent", "Documents", "v2");
+        let selected = folder("created", "original", "Upload", "new1");
+        let mut operation = FolderCreateOperation::new(anchor()).unwrap();
+        operation.prepare(&[], "Upload").unwrap();
+        operation.begin_dispatch(&root, std::slice::from_ref(&root), &[], 404).unwrap();
+        let receipt = operation.finish(201, Some(&selected), Some(&selected), Some(&later),
+            std::slice::from_ref(&later), &[]).unwrap();
+        let target = StrictFileCreateTarget::new(&operation.anchor, &[receipt], &["created".into()], "Rapport été.txt", 3).unwrap();
+        (target, later, selected)
+    }
+
+    fn file_session_value() -> Value {
+        json!({"uploadUrl":"https://contoso.sharepoint.com/sites/demo/_api/v2.0/drives/b!drive/items/created/uploadSession?guid=opaque%2Btest&overwrite=false"})
+    }
+
+    fn file_receipt_value() -> Value {
+        json!({"id":"new-file", "name":"Rapport été.txt", "size":3, "eTag":"file-v1", "file":{},
+            "parentReference":{"driveId":"b!drive","id":"created"}, "webUrl":"https://contoso.sharepoint.com/sites/demo/Shared%20Documents/Upload/Rapport%20%C3%A9t%C3%A9.txt"})
+    }
+
+    #[test]
+    fn strict_file_create_protocol_fixes_create_only_path_body_and_whole_range() {
+        let (target, _, _) = file_protocol_fixture();
+        assert_eq!(target.session_path(), "/v1.0/drives/b%21drive/items/created:/Rapport%20%C3%A9t%C3%A9.txt:/createUploadSession?@microsoft.graph.conflictBehavior=fail");
+        assert_eq!(target.session_body(), json!({"item":{"name":"Rapport été.txt","@microsoft.graph.conflictBehavior":"fail"},"deferCommit":false}));
+        assert_eq!(target.content_range(), "bytes 0-2/3");
+        assert!(StrictFileCreateTarget::new(&target.parent.anchor, &[], &[], "x.txt", 1).is_err());
+        assert!(StrictFileCreateTarget::new(&target.parent.anchor, &target.parent.ancestors, &["created".into()], "x.txt", 0).is_err());
+        assert!(StrictFileCreateTarget::new(&target.parent.anchor, &target.parent.ancestors, &["created".into()], "x.txt", MAX_PLANNED_FILE_BYTES+1).is_err());
+    }
+
+    #[test]
+    fn strict_file_create_protocol_signed_url_is_exact_same_origin_and_ephemeral() {
+        let (target, _, _) = file_protocol_fixture();
+        let raw = file_session_value();
+        assert_eq!(StrictSignedUploadUrl::from_session(&target, &raw).unwrap().0.as_str(), raw["uploadUrl"].as_str().unwrap());
+        for bad in [
+            "https://other.sharepoint.com/sites/demo/_api/v2.0/drives/d/items/i/uploadSession?x=1",
+            "https://contoso.sharepoint.com:443/_api/v2.0/drives/d/items/i/uploadSession?x=1",
+            "https://user@contoso.sharepoint.com/_api/v2.0/drives/d/items/i/uploadSession?x=1",
+            "https://contoso.sharepoint.com/_api/v2.0/drives/d/items/i/uploadSession?x=1#fragment",
+            "https://contoso.sharepoint.com/_api/v2.0/drives/d/items/i/uploadSession",
+            "https://contoso.sharepoint.com/_api/v2.0/drives/d/items/i/uploadSession?x=%0A",
+            "https://contoso.sharepoint.com/_api/v2.0/drives/d/items/i/uploadSession?x=%zz",
+            "https://contoso.sharepoint.com/_api/v2.0/drives/d/items/i%2Fj/uploadSession?x=1",
+            "https://contoso.sharepoint.com/_api/v2.0/drives/d/items/i/../uploadSession?x=1",
+            "https://contoso.sharepoint.com/_api/v2.0/drives/d/items/i/content?x=1",
+            "https://contoso.sharepoint.com/_layouts/15/download.aspx?x=1",
+            "http://contoso.sharepoint.com/_api/v2.0/drives/d/items/i/uploadSession?x=1",
+        ] {
+            assert!(StrictSignedUploadUrl::from_session(&target, &json!({"uploadUrl":bad})).is_err(), "unexpected URL shape admitted");
+        }
+    }
+
+    fn file_attempt_to_put() -> (StrictFileCreateAttempt, Value, Value) {
+        let (target, root, selected) = file_protocol_fixture();
+        let mut attempt = StrictFileCreateAttempt::new(target);
+        attempt.begin_session(&root, std::slice::from_ref(&root), std::slice::from_ref(&selected), 404).unwrap();
+        attempt.observe_session(200, &file_session_value()).unwrap();
+        let (signed, range) = attempt.begin_put(3, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)).unwrap();
+        assert_eq!(range, "bytes 0-2/3");
+        assert_eq!(signed.0.host_str(), Some("contoso.sharepoint.com"));
+        assert!(attempt.signed.is_none());
+        (attempt, root, selected)
+    }
+
+    #[test]
+    fn strict_file_create_protocol_one_shot_accepts_only_exact_201_and_fresh_receipt() {
+        let (mut attempt, root, selected) = file_attempt_to_put();
+        let raw = file_receipt_value();
+        let receipt = attempt.finish(201, &raw, &raw, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)).unwrap();
+        assert_eq!(receipt.item, "new-file");
+        assert_eq!(receipt.e_tag, "file-v1");
+        assert_eq!(receipt.size, 3);
+        assert!(attempt.phase == FileCreatePhase::Completed);
+        assert_eq!(attempt.stop(), StrictFolderCreateError::Stopped);
+        assert!(attempt.phase == FileCreatePhase::Completed);
+        assert!(attempt.begin_session(&root, std::slice::from_ref(&root), std::slice::from_ref(&selected), 404).is_err());
+
+        for status in [200, 202, 302, 401, 403, 404, 408, 412, 416, 429, 500] {
+            let (mut attempt, root, selected) = file_attempt_to_put();
+            assert!(matches!(attempt.finish(status, &raw, &raw, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)), Err(StrictFolderCreateError::Unconfirmed)));
+            assert!(matches!(attempt.observe_session(200, &file_session_value()), Err(StrictFolderCreateError::Unconfirmed)));
+        }
+        let (mut conflict, root, selected) = file_attempt_to_put();
+        assert!(matches!(conflict.finish(409, &json!({"error":{"code":"nameAlreadyExists"}}), &raw, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)), Err(StrictFolderCreateError::Conflict)));
+
+        for (field, value) in [
+            ("id", json!("created")), ("name", json!("renamed.txt")), ("size", json!(4)), ("eTag", json!("*")),
+            ("folder", json!({})), ("root", json!({})), ("remoteItem", json!({})), ("file", Value::Null),
+            ("parentReference", json!({"driveId":"b!drive","id":"wrong"})), ("webUrl", json!("https://other.sharepoint.com/x"))
+        ] {
+            let (mut attempt, root, selected) = file_attempt_to_put();
+            let mut bad = raw.clone();
+            bad[field] = value;
+            assert!(matches!(attempt.finish(201, &raw, &bad, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)), Err(StrictFolderCreateError::Unconfirmed)));
+            assert!(matches!(attempt.finish(201, &raw, &raw, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)), Err(StrictFolderCreateError::Unconfirmed)));
+        }
+    }
+
+    #[test]
+    fn strict_file_create_protocol_never_replays_or_puts_changed_target_or_wrong_size() {
+        let (target, root, selected) = file_protocol_fixture();
+        let mut attempt = StrictFileCreateAttempt::new(target);
+        assert!(matches!(attempt.begin_session(&root, std::slice::from_ref(&root), std::slice::from_ref(&selected), 200), Err(StrictFolderCreateError::Conflict)));
+        assert!(attempt.begin_session(&root, std::slice::from_ref(&root), std::slice::from_ref(&selected), 404).is_err());
+        for (size, changed) in [(2, false), (3, true)] {
+            let (target, root, selected) = file_protocol_fixture();
+            let mut attempt = StrictFileCreateAttempt::new(target);
+            attempt.begin_session(&root, std::slice::from_ref(&root), std::slice::from_ref(&selected), 404).unwrap();
+            attempt.observe_session(200, &file_session_value()).unwrap();
+            let mut crumb = selected.clone();
+            if changed { crumb["parentReference"]["id"] = json!("moved"); }
+            assert!(matches!(attempt.begin_put(size, &root, std::slice::from_ref(&root), std::slice::from_ref(&crumb)), Err(StrictFolderCreateError::Unconfirmed)));
+            assert!(attempt.signed.is_none());
+            assert!(attempt.begin_put(3, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)).is_err());
+        }
+        let (mut attempt, root, selected) = file_attempt_to_put();
+        assert!(matches!(attempt.begin_put(3, &root, std::slice::from_ref(&root), std::slice::from_ref(&selected)), Err(StrictFolderCreateError::Unconfirmed)));
+    }
+
     fn planned_directory(parent: Option<usize>, name: &str) -> PlannedImportNode {
         PlannedImportNode {
             parent,
