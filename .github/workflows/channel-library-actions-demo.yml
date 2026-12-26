@@ -1,17 +1,17 @@
-name: Strict copy metadata and bounded observation validation
+name: Strict copy dispatch revalidation
 on:
   push:
-    branches: [ci/1127-copy-strict-reads]
+    branches: [ci/1127-copy-strict-dispatch]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-copy-strict-reads
+  group: library-copy-strict-dispatch
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 5450c7aba5673a1634b184f2f9f9dd14d3868d47
+  SOURCE_SHA: 2971adcdc85c73792e81b8c8364943acc707cfc4
 jobs:
   demo:
     name: Linux bounded Copy state machine tests
@@ -44,6 +44,8 @@ jobs:
         run: |
           set -o pipefail
           cargo test --lib -p graph -p session -p teams-core 2>&1 | tee "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'strict_copy_revalidates_both_items_before_submit_and_refuses_changed_destination .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
+          grep -E 'access_metadata_cancel_stalled_headers_and_body_promptly .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'strict_copy_metadata_only_exact_ordinary_expected_item_and_origin .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'strict_copy_metadata_exact_native_read_only_origin_and_no_redirect .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
           grep -E 'strict_copy_metadata_page_only_stale_or_invalid_before_token_lookup .*ok' "$RUNNER_TEMP/copy-read-only-test.log"
