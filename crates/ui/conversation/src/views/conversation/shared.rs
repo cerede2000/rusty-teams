@@ -220,6 +220,16 @@ struct FolderUploadInput {
     strict_chain: Vec<session::OriginalFolderIdentity>,
 }
 
+/// Freeze an ordinary file picker's original view before the native dialog.
+struct LibraryUploadPickerContext {
+    folder: DriveFolder,
+    generation: u64,
+    channel: String,
+    org_epoch: usize,
+    demo: bool,
+    engine: Option<Weak<Engine>>,
+}
+
 struct PendingLibraryOrigin {
     origin: LibraryOrigin,
     generation: u64,
@@ -2497,6 +2507,15 @@ impl ConversationView {
             self.show_notice(&tr("conversation.notice.not_connected"), cx);
             return;
         };
+        // One outer reservation covers all selected items, not just each
+        // individual Graph DELETE. A detached worker retains its own clone.
+        let ordinary_workflow = match engine.begin_ordinary_file_workflow() {
+            Ok(leases) => Arc::new(leases),
+            Err(error) => {
+                self.show_notice(&short_error(&error), cx);
+                return;
+            }
+        };
         let cancelled = Arc::new(AtomicBool::new(false));
         if !self.app.update(cx, |state, _| {
             state.register_org_leave_cancellation(plan.org_epoch, &cancelled)
@@ -2516,6 +2535,7 @@ impl ConversationView {
         self.shared.clear_edit();
         cx.notify();
         cx.spawn(async move |this, cx| {
+            let _ordinary_workflow = ordinary_workflow;
             let mut confirmed = 0;
             let mut stopped = None;
             for entry in &plan.files {
@@ -2537,7 +2557,9 @@ impl ConversationView {
                     entry.clone(),
                     cancelled.clone(),
                 );
+                let worker_workflow = _ordinary_workflow.clone();
                 let receiver = runtime::spawn(async move {
+                    let _ordinary_workflow = worker_workflow;
                     engine
                         .delete_library_file_guarded(&folder, &entry, &cancelled)
                         .await
@@ -2697,12 +2719,62 @@ impl ConversationView {
         }
     }
 
-    fn pick_upload(&mut self, cx: &mut Context<Self>) {
-        if self.shared.mutation_running.is_some() || self.app.read(cx).mode.read_only {
-            return;
+    /// This reserves the known Graph file workflow families before a native
+    /// picker or local read is started. Demo remains entirely local.
+    fn ordinary_library_workflow(&self, cx: &App) -> Result<Vec<session::OrdinaryFileLease>, String> {
+        let state = self.app.read(cx);
+        if state.mode.demo {
+            return Ok(Vec::new());
         }
-        let Some(target) = self.shared.path.as_ref().map(|path| path.current().clone()) else {
+        let engine = state.engine.as_ref().ok_or_else(|| tr("conversation.notice.not_connected"))?;
+        engine.begin_ordinary_file_workflow().map_err(|error| short_error(&error))
+    }
+
+    fn upload_picker_context(&self, cx: &App) -> Option<LibraryUploadPickerContext> {
+        let state = self.app.read(cx);
+        if !self.shared_active() || self.covered || self.shared.scope != SharedScope::Library
+            || !state.shown || !self.library_mutation_allowed(cx) || self.access_overview_active(cx)
+            || (!state.mode.demo && state.engine.is_none())
+        {
+            return None;
+        }
+        Some(LibraryUploadPickerContext {
+            folder: self.shared.path.as_ref()?.current().clone(),
+            generation: self.shared.generation,
+            channel: self.channel_id()?,
+            org_epoch: state.org_visibility_epoch(),
+            demo: state.mode.demo,
+            engine: state.engine.as_ref().map(Arc::downgrade),
+        })
+    }
+
+    fn upload_picker_context_current(&self, original: &LibraryUploadPickerContext, cx: &App) -> bool {
+        let Some(current) = self.upload_picker_context(cx) else {
+            return false;
+        };
+        original.folder == current.folder
+            && original.generation == current.generation
+            && original.channel == current.channel
+            && original.org_epoch == current.org_epoch
+            && original.demo == current.demo
+            && match (&original.engine, &current.engine) {
+                (None, None) => original.demo,
+                (Some(previous), Some(now)) => Weak::ptr_eq(previous, now)
+                    && previous.strong_count() > 0,
+                _ => false,
+            }
+    }
+
+    fn pick_upload(&mut self, cx: &mut Context<Self>) {
+        let Some(original) = self.upload_picker_context(cx) else {
             return;
+        };
+        let workflow = match self.ordinary_library_workflow(cx) {
+            Ok(leases) => leases,
+            Err(error) => {
+                self.show_notice(&error, cx);
+                return;
+            }
         };
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -2711,14 +2783,12 @@ impl ConversationView {
             prompt: None,
         });
         cx.spawn(async move |this, cx| {
+            // Reserve even while the OS dialog is still open. On acceptance,
+            // upload_paths reserves its workers before this lease drops.
+            let _ordinary_workflow = workflow;
             if let Ok(Ok(Some(paths))) = receiver.await {
                 this.update(cx, |this, cx| {
-                    let still_current = this
-                        .shared
-                        .path
-                        .as_ref()
-                        .is_some_and(|path| path.current() == &target);
-                    if still_current {
+                    if this.upload_picker_context_current(&original, cx) {
                         this.upload_paths(paths, cx);
                     } else {
                         this.app.update(cx, |state, cx| {
@@ -2755,7 +2825,9 @@ impl ConversationView {
             });
             return;
         }
-        if self.pane != ChannelPane::Shared || self.shared.scope != SharedScope::Library {
+        if self.pane != ChannelPane::Shared || self.shared.scope != SharedScope::Library
+            || self.covered || !self.app.read(cx).shown
+        {
             return;
         }
         let Some(folder) = self.shared.path.as_ref().map(|path| path.current().clone()) else {
@@ -2763,10 +2835,19 @@ impl ConversationView {
         };
         let state = self.app.read(cx);
         let (demo, engine) = (state.mode.demo, state.engine.clone());
+        let ordinary_workflow = match self.ordinary_library_workflow(cx) {
+            Ok(leases) => Arc::new(leases),
+            Err(error) => {
+                self.show_notice(&error, cx);
+                return;
+            }
+        };
         for path in paths {
             self.shared.uploads_running += 1;
             let (folder, engine) = (folder.clone(), engine.clone());
+            let ordinary_workflow = ordinary_workflow.clone();
             cx.spawn(async move |this, cx| {
+                let _ordinary_workflow = ordinary_workflow;
                 let name = display_name(&path);
                 let loaded = cx
                     .background_executor()
@@ -2787,7 +2868,9 @@ impl ConversationView {
                         None => Err(crate::i18n::tr("conversation.notice.not_connected")),
                         Some(engine) => {
                             let (target, file_name) = (folder.clone(), name.clone());
+                            let worker_workflow = _ordinary_workflow.clone();
                             let receiver = runtime::spawn(async move {
+                                let _ordinary_workflow = worker_workflow;
                                 engine
                                     .upload_to_library(&target, &file_name, &file.bytes, |_| {})
                                     .await
@@ -3581,6 +3664,53 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn ordinary_library_picker_rejects_stale_generation_cover_and_org_reentry(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{ChannelPane, ConversationView};
+        use crate::app_state::{AppState, Mode, Selection};
+        use gpui_kit::{AppContext as _, WindowOptions};
+        use std::sync::Arc;
+        use store::Store;
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        crate::demo::seed(&store);
+        let (handle, view) = cx.update(|cx| {
+            let app = cx.new(|_| {
+                let mut state = AppState::new(store, Mode { demo: true, ..Default::default() });
+                state.sidebar.teams = state.store.sidebar().unwrap().teams;
+                state.selection = Some(Selection::Channel("demo-channel-1-1".into()));
+                state
+            });
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ConversationView::new(app, window, cx))
+            }).unwrap()
+        });
+        cx.update_window(handle, |_, _, cx| {
+            view.update(cx, |view, cx| {
+                view.select_pane(ChannelPane::Shared, cx);
+                assert!(view.ordinary_library_workflow(cx).unwrap().is_empty());
+                let original = view.upload_picker_context(cx).unwrap();
+                assert!(view.upload_picker_context_current(&original, cx));
+                view.shared.invalidate_library_generation();
+                assert!(!view.upload_picker_context_current(&original, cx));
+                let next = view.upload_picker_context(cx).unwrap();
+                view.set_covered(true, cx);
+                assert!(!view.upload_picker_context_current(&next, cx));
+                view.set_covered(false, cx);
+                assert!(!view.upload_picker_context_current(&next, cx));
+                let org = view.upload_picker_context(cx).unwrap();
+                let app = view.app.clone();
+                app.update(cx, |state, cx| state.set_shown(false, cx));
+                assert!(!view.upload_picker_context_current(&org, cx));
+                app.update(cx, |state, cx| state.set_shown(true, cx));
+                assert!(!view.upload_picker_context_current(&org, cx));
+                assert!(view.upload_picker_context(cx).is_some());
+            });
+        }).unwrap();
     }
 
     #[test]
