@@ -3141,6 +3141,138 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    fn library_origin_actual_callback_rejects_stale_org_cover_and_generation(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::{ChannelPane, ConversationView, LibraryOrigin, PendingLibraryOrigin};
+        use gpui_kit::{AppContext as _, WindowOptions};
+
+        cx.update(gpui_kit::init);
+        let (mut state, _session, _) =
+            crate::runtime::handle().block_on(synthetic_work_origin());
+        let engine = state.engine.take().unwrap();
+        state.mode.demo = true;
+        state.sidebar.teams = state.store.sidebar().unwrap().teams;
+        let (handle, view) = cx.update(|cx| {
+            let app = cx.new(|_| state);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| ConversationView::new(app, window, cx))
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, _, cx| {
+            view.update(cx, |view, cx| {
+                // Initial rendering and pane navigation use only the demo store.
+                view.select_pane(ChannelPane::Shared, cx);
+                let app = view.app.clone();
+                app.update(cx, |state, _| {
+                    state.mode.demo = false;
+                    state.engine = Some(engine.clone());
+                });
+                let fresh_root_load = |view: &mut ConversationView,
+                                       cx: &mut gpui_kit::Context<ConversationView>| {
+                    view.shared.clear_original_library_origin();
+                    view.shared.path = None;
+                    view.shared.invalidate_library_generation();
+                    view.shared.listing = Listing::Loading;
+                    let generation = view.shared.generation;
+                    let origin = LibraryOrigin::capture(
+                        view.app.read(cx),
+                        "demo-channel-1-1",
+                    )
+                    .unwrap();
+                    view.shared.pending_library_origin = Some(PendingLibraryOrigin {
+                        origin,
+                        generation,
+                        folder: None,
+                    });
+                    generation
+                };
+                let mut demo = DemoLibrary::default();
+                let mut root = demo.root("channel", "General");
+                root.drive_id = "drive".into();
+                root.id = "root".into();
+                root.parent_item_id = Some("parent".into());
+                root.e_tag = Some("v1".into());
+                root.web_url = "https://contoso.sharepoint.com/sites/demo".into();
+                let mut child = root.clone();
+                child.id = "child".into();
+                child.parent_item_id = Some(root.id.clone());
+                child.name = "Child".into();
+
+                // An older result must not consume the newer pending stamp.
+                let old = fresh_root_load(view, cx);
+                let current = fresh_root_load(view, cx);
+                view.finish_library_load(old, Ok((Some(root.clone()), vec![])), cx);
+                assert!(matches!(view.shared.listing, Listing::Loading));
+                assert!(view.shared.pending_library_origin.is_some());
+                view.finish_library_load(
+                    current,
+                    Ok((Some(root.clone()), vec![child.clone()])),
+                    cx,
+                );
+                assert_eq!(
+                    view.bound_original_library_path(cx).unwrap().1.len(),
+                    1
+                );
+
+                // A direct child uses the same original context, but an
+                // alias lacking its own observed tag cannot extend the prefix.
+                let mut alias = child.clone();
+                alias.e_tag = None;
+                view.shared.path.as_mut().unwrap().enter(&alias);
+                view.shared.invalidate_library_generation();
+                view.shared.listing = Listing::Loading;
+                let generation = view.shared.generation;
+                view.shared.pending_library_origin = Some(PendingLibraryOrigin {
+                    origin: view.shared.original_library_origin.clone().unwrap(),
+                    generation,
+                    folder: Some(alias.folder()),
+                });
+                view.finish_library_load(generation, Ok((None, vec![])), cx);
+                assert!(view.bound_original_library_path(cx).is_none());
+                assert_eq!(view.shared.path.as_ref().unwrap().current(), &alias.folder());
+
+                let generation = fresh_root_load(view, cx);
+                view.set_covered(true, cx);
+                assert!(view.shared.pending_library_origin.is_none());
+                view.set_covered(false, cx);
+                view.finish_library_load(generation, Ok((Some(root.clone()), vec![])), cx);
+                assert!(matches!(view.shared.listing, Listing::Ready(_)));
+                assert!(view.bound_original_library_path(cx).is_none());
+
+                // Use the real foreground epoch transitions, with the
+                // synthetic engine removed while foreground work is triggered.
+                let generation = fresh_root_load(view, cx);
+                app.update(cx, |state, cx| {
+                    state.engine = None;
+                    state.mode.demo = true;
+                    state.set_shown(false, cx);
+                    state.set_shown(true, cx);
+                    state.mode.demo = false;
+                    state.engine = Some(engine.clone());
+                });
+                view.finish_library_load(generation, Ok((Some(root.clone()), vec![])), cx);
+                assert!(view.bound_original_library_path(cx).is_none());
+
+                // Only a new root observation can recover a cleared context.
+                let generation = fresh_root_load(view, cx);
+                view.finish_library_load(generation, Ok((Some(root), vec![child])), cx);
+                assert_eq!(
+                    view.bound_original_library_path(cx).unwrap().1.len(),
+                    1
+                );
+                // Any deferred view work runs in demo mode, with no engine.
+                app.update(cx, |state, _| {
+                    state.engine = None;
+                    state.mode.demo = true;
+                });
+            });
+        })
+        .unwrap();
+    }
+
     #[test]
     fn bulk_delete_selection_requires_exact_current_writable_files() {
         let mut demo = DemoLibrary::default();
