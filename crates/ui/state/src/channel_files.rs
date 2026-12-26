@@ -311,6 +311,45 @@ fn post_label(root: Option<&MessageRecord>) -> String {
     }
 }
 
+/// Shared searches a bounded recent window of the existing local cache.
+/// The user may deliberately expand it; no Teams request is made here.
+pub const INITIAL_SHARED_CACHE_LIMIT: usize = 5_000;
+pub const MAX_SHARED_CACHE_LIMIT: usize = 20_000;
+pub const SHARED_CACHE_STEP: usize = 1_000;
+
+pub struct SharedCacheWindow {
+    pub items: Vec<SharedItem>,
+    pub scanned_messages: usize,
+    /// There is at least one additional *cached* message, not necessarily
+    /// another file/link or any message available from the server.
+    pub has_more_cached: bool,
+    pub scan_limit: usize,
+}
+
+pub fn shared_cache_window(
+    store: &store::Store,
+    conversation_id: &str,
+    requested_limit: usize,
+) -> store::Result<SharedCacheWindow> {
+    let scan_limit = requested_limit.clamp(INITIAL_SHARED_CACHE_LIMIT, MAX_SHARED_CACHE_LIMIT);
+    // Store returns the newest records in ascending (timestamp, id) order.
+    // The sentinel is the oldest extra record, so this also handles a tie in
+    // created_at without skipping messages at a timestamp-only cursor.
+    let mut records = store.messages(conversation_id, None, scan_limit + 1)?;
+    let has_more_cached = records.len() > scan_limit;
+    if has_more_cached {
+        records.drain(..records.len() - scan_limit);
+    }
+    let scanned_messages = records.len();
+    let items = shared_items(&records);
+    Ok(SharedCacheWindow {
+        items,
+        scanned_messages,
+        has_more_cached,
+        scan_limit,
+    })
+}
+
 pub fn shared_items(records: &[MessageRecord]) -> Vec<SharedItem> {
     let roots: HashMap<&str, &MessageRecord> = records
         .iter()
@@ -483,6 +522,55 @@ mod tests {
     fn today() -> (NaiveDate, FixedOffset) {
         let offset = FixedOffset::east_opt(0).unwrap();
         (NaiveDate::from_ymd_opt(2026, 10, 9).unwrap(), offset)
+    }
+
+    #[test]
+    fn shared_cache_window_finds_older_attachment_and_keeps_timestamp_ties_local() {
+        let store = store::Store::open_in_memory().unwrap();
+        let mut records = (0..=INITIAL_SHARED_CACHE_LIMIT)
+            .map(|i| {
+                let id = format!("{i:05}");
+                if i == 0 {
+                    with_file(
+                        record(&id, None, 0, "<p>old attachment</p>"),
+                        "Older-report.docx",
+                    )
+                } else {
+                    record(&id, None, 0, "<p>message</p>")
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut foreign = with_file(
+            record("foreign", None, 0, "<p>foreign</p>"),
+            "Other-chat.docx",
+        );
+        foreign.conversation_id = "different-conversation".into();
+        records.push(foreign);
+        store.upsert_messages(&records).unwrap();
+
+        // Every selected record has the same timestamp; stable newest ID
+        // sorting means the sentinel still reveals that there is more.
+        let first = shared_cache_window(&store, "channel", INITIAL_SHARED_CACHE_LIMIT).unwrap();
+        assert_eq!(first.scanned_messages, INITIAL_SHARED_CACHE_LIMIT);
+        assert!(first.has_more_cached);
+        assert!(first.items.is_empty());
+        let next = shared_cache_window(
+            &store,
+            "channel",
+            INITIAL_SHARED_CACHE_LIMIT + SHARED_CACHE_STEP,
+        )
+        .unwrap();
+        assert_eq!(next.scanned_messages, INITIAL_SHARED_CACHE_LIMIT + 1);
+        assert!(!next.has_more_cached);
+        assert_eq!(next.items.len(), 1);
+        assert_eq!(next.items[0].name(), "Older-report.docx");
+        assert_eq!(next.items[0].message_id, "00000");
+        assert!(next.items[0].matches_query(MessageFilter::Files, "older"));
+        assert!(!next.items[0].matches_query(MessageFilter::Links, "older"));
+        let empty = shared_cache_window(&store, "no-such-conversation", usize::MAX).unwrap();
+        assert_eq!(empty.scan_limit, MAX_SHARED_CACHE_LIMIT);
+        assert_eq!(empty.scanned_messages, 0);
+        assert!(!empty.has_more_cached);
     }
 
     #[test]
