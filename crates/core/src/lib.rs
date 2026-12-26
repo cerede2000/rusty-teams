@@ -88,7 +88,7 @@ mod translation;
 mod user_writes;
 mod youtube;
 
-pub use actions::{OpenedPost, RecoveredChat, SentMessage};
+pub use actions::{AttachmentWorkflowEpoch, OpenedPost, RecoveredChat, SentMessage};
 pub use activity_sync::stored_activity_feed;
 pub use adaptive_card::{
     ActionSplit, AdaptiveCard, CARD_THEME, CardAction, CardActionIcon, CardActionKind, CardColumn,
