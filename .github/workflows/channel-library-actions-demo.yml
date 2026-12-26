@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 60f67b11f633414cd52324ee2a5928af2d457b2d
+  SOURCE_SHA: 80225e4ffbc92f1a95f96dcc9bc2f373dfb81b2c
 jobs:
   demo:
     name: Linux access overview UI validation
@@ -80,8 +80,9 @@ jobs:
       - name: Validate read-only access panel and stale organization
         run: |
           set -o pipefail
-          cargo test --locked --lib -p app-conversation access_overview_demo 2>&1 | tee "$RUNNER_TEMP/access-panel.log"
+          cargo test --locked --lib -p app-conversation access_overview 2>&1 | tee "$RUNNER_TEMP/access-panel.log"
           grep -E 'access_overview_demo_read_only_closes_and_clears_on_org_switch .*ok' "$RUNNER_TEMP/access-panel.log"
+          grep -E 'library_access_overview_close_is_keyboard_reachable .*ok' "$RUNNER_TEMP/access-panel.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test -p chatsvc --test internal_endpoints
