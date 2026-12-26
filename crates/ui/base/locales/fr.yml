@@ -2983,6 +2983,7 @@ shared_tab:
   cache_previous: "Page précédente"
   cache_next: "Page suivante"
   access_overview: "Aperçu des accès (lecture seule)"
+  access_upload_blocked: "Fermez l’aperçu des accès avant de charger des fichiers."
   access_disclaimer: "Affiche les autorisations de partage retournées à votre compte. Les résultats peuvent être incomplets, les autorisations héritées absentes et les liens expirés. Aucune modification possible ici."
   access_loading: "Chargement des informations d'accès…"
   access_empty: "Aucune autorisation de partage n'a été retournée à votre compte."

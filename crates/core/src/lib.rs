@@ -75,6 +75,7 @@ pub mod roster_event;
 mod scheduled;
 mod search;
 mod server_search;
+mod shared_channel_history;
 mod sidebar_sync;
 mod skin_tone;
 mod spans;
@@ -233,6 +234,9 @@ pub use session::{
     AccessLink, AccessLinkScope, AccessLinkType, AccessOrigin, AccessOverviewError,
     AccessPermission, AccessPrincipal, AccessPrincipalKind, AccessRole, GraphContentError,
     LibraryAccessOverview, SessionEpochGuard,
+};
+pub use shared_channel_history::{
+    SharedChannelHistoryError, SharedChannelHistoryPlan, SharedChannelHistoryProgress,
 };
 pub use skin_tone::{skin_tone, store_account_skin_tone};
 pub use spans::{

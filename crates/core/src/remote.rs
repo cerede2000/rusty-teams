@@ -92,7 +92,12 @@ pub trait Remote {
         channel_id: &str,
         top: usize,
     ) -> Result<RemotePage>;
-    async fn channel_messages_at(&self, next_link: &str) -> Result<RemotePage>;
+    async fn channel_messages_at(
+        &self,
+        team_id: &str,
+        channel_id: &str,
+        next_link: &str,
+    ) -> Result<RemotePage>;
     async fn channel_message(
         &self,
         team_id: &str,
@@ -913,8 +918,17 @@ impl Remote for Graph {
             .into())
     }
 
-    async fn channel_messages_at(&self, next_link: &str) -> Result<RemotePage> {
-        Ok(Graph::channel_messages_at(self, next_link).await?.into())
+    async fn channel_messages_at(
+        &self,
+        team_id: &str,
+        channel_id: &str,
+        next_link: &str,
+    ) -> Result<RemotePage> {
+        Ok(
+            Graph::channel_messages_at(self, team_id, channel_id, next_link)
+                .await?
+                .into(),
+        )
     }
 
     async fn channel_message(

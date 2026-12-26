@@ -632,7 +632,12 @@ impl Remote for Handle {
         )
     }
 
-    async fn channel_messages_at(&self, next_link: &str) -> Result<RemotePage> {
+    async fn channel_messages_at(
+        &self,
+        _team_id: &str,
+        _channel_id: &str,
+        next_link: &str,
+    ) -> Result<RemotePage> {
         let index: usize = next_link.trim_start_matches("page:").parse().unwrap();
         let pages = self.channel_pages.lock().unwrap();
         if *self.channel_link_repeats.lock().unwrap() {

@@ -96,6 +96,101 @@ impl Store {
         Ok((result, changes))
     }
 
+    /// Insert only previously absent messages from an explicit Shared-history
+    /// page. The ordinary Posts cursor and all existing rows (including edits,
+    /// reactions and tombstones) remain untouched. `current` must not call Store.
+    /// Returns None on stale/cancelled or mismatched input, with no writes.
+    pub fn insert_shared_channel_history_if_current(
+        &self,
+        team_id: &str,
+        channel_id: &str,
+        expected_cursor: &str,
+        expected_oldest: Option<DateTime<Utc>>,
+        messages: &[MessageRecord],
+        current: impl Fn() -> bool,
+    ) -> Result<Option<usize>> {
+        const MAX_RECORDS: usize = 2000;
+        if expected_cursor.is_empty() || messages.len() > MAX_RECORDS || !current() {
+            return Ok(None);
+        }
+        let mut ids = HashSet::new();
+        if messages.iter().any(|message| {
+            message.conversation_id != channel_id
+                || message.message_id.is_empty()
+                || !ids.insert(message.message_id.as_str())
+        }) {
+            return Ok(None);
+        }
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let channel_team: Option<String> = transaction
+            .query_row(
+                "SELECT team_id FROM channels WHERE id = ?1",
+                [channel_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if channel_team.as_deref() != Some(team_id)
+            || !read_sync_state(&transaction, channel_id)?.is_some_and(|state| {
+                state.has_more
+                    && state.older_cursor.as_deref() == Some(expected_cursor)
+                    && state.oldest_loaded == expected_oldest
+            })
+            || !current()
+        {
+            return Ok(None);
+        }
+        // Filter *all* existing IDs under the reserved writer, not merely
+        // edited/deleted rows. The fetched page may be older than concurrent
+        // reactions or other metadata that have no ordered version.
+        let mut absent = Vec::new();
+        {
+            let mut existing = transaction.prepare_cached(
+                "SELECT 1 FROM messages WHERE conversation_id = ?1 AND message_id = ?2",
+            )?;
+            for message in messages {
+                if existing
+                    .query_row(params![channel_id, message.message_id], |_| Ok(()))
+                    .optional()?
+                    .is_none()
+                {
+                    absent.push(message.clone());
+                }
+            }
+        }
+        let plain_bodies: Vec<String> = absent
+            .iter()
+            .map(|message| {
+                if message.deleted {
+                    String::new()
+                } else {
+                    plain_text(&message.body_html)
+                }
+            })
+            .collect();
+        if !current() {
+            return Ok(None);
+        }
+        let mut written = HashMap::new();
+        upsert_messages_in_tx(
+            &transaction,
+            &absent,
+            &plain_bodies,
+            true,
+            &mut written,
+            &mut HashSet::new(),
+        )?;
+        let count = written.len();
+        // One final cooperative cancellation/session check before commit.
+        // If commit wins the race, the original account's cached rows are
+        // authoritative; the view may still suppress its stale completion.
+        if !current() {
+            return Ok(None);
+        }
+        transaction.commit()?;
+        Ok(Some(count))
+    }
+
     /// The actual committed changes, including merged optional metadata. Unchanged rows
     /// produce no delta; each changed message is returned once in its final stored version.
     pub fn upsert_message_changes(
@@ -898,6 +993,253 @@ mod tests {
             .unwrap()
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap()
+    }
+
+    fn shared_history_state(store: &Store) -> SyncState {
+        store
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO teams (id, name) VALUES ('t', 'Team'), ('other', 'Other');
+             INSERT INTO channels (id, team_id, name) VALUES ('c', 't', 'Channel');",
+            )
+            .unwrap();
+        let state = SyncState {
+            newest_seen: Some(at(30)),
+            oldest_loaded: Some(at(10)),
+            has_more: true,
+            older_cursor: Some("original-cursor".to_owned()),
+            delta_link: Some("normal-delta".to_owned()),
+        };
+        store.set_sync_state("c", &state).unwrap();
+        state
+    }
+
+    #[test]
+    fn shared_channel_history_inserts_absent_only_and_leaves_sync_state() {
+        let store = Store::open_in_memory().unwrap();
+        let state = shared_history_state(&store);
+        let mut existing = sample_message("existing", 10, "<p>retainedword</p>");
+        existing.reactions_json = r#"[{"reactionType":"like"}]"#.to_owned();
+        let mut tombstone = sample_message("deleted", 11, "");
+        tombstone.deleted = true;
+        store
+            .upsert_messages(&[existing.clone(), tombstone.clone()])
+            .unwrap();
+        let mut changed = existing.clone();
+        changed.edited_at = Some(at(30));
+        changed.body_html = "<p>staleoverwriteword</p>".to_owned();
+        changed.reactions_json = "[]".to_owned();
+        let revived = sample_message("deleted", 11, "<p>revivedword</p>");
+        let new = sample_message("new", 1, "<p>discoveredword</p>");
+        let page = [changed, revived, new.clone()];
+        let insert = || {
+            store
+                .insert_shared_channel_history_if_current(
+                    "t",
+                    "c",
+                    "original-cursor",
+                    state.oldest_loaded,
+                    &page,
+                    || true,
+                )
+                .unwrap()
+        };
+        assert_eq!(insert(), Some(1));
+        assert_eq!(insert(), Some(0));
+        let got = store
+            .messages_by_id("c", &["existing".into(), "deleted".into(), "new".into()])
+            .unwrap();
+        assert_eq!(got["existing"], existing);
+        assert_eq!(got["deleted"], tombstone);
+        assert_eq!(got["new"], new);
+        assert_eq!(store.sync_state("c").unwrap(), Some(state));
+        assert_eq!(
+            store
+                .search_messages("discoveredword", None, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .search_messages("retainedword", None, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            store
+                .search_messages("staleoverwriteword", None, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .search_messages("revivedword", None, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn shared_channel_history_refuses_stale_team_cursor_and_rolls_back() {
+        let store = Store::open_in_memory().unwrap();
+        let state = shared_history_state(&store);
+        let new = sample_message("new", 1, "<p>rollbackword</p>");
+        let page = [new.clone()];
+        assert_eq!(
+            store
+                .insert_shared_channel_history_if_current(
+                    "other",
+                    "c",
+                    "original-cursor",
+                    state.oldest_loaded,
+                    &page,
+                    || true
+                )
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .insert_shared_channel_history_if_current(
+                    "t",
+                    "c",
+                    "wrong-cursor",
+                    state.oldest_loaded,
+                    &page,
+                    || true
+                )
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .insert_shared_channel_history_if_current(
+                    "t",
+                    "c",
+                    "original-cursor",
+                    Some(at(9)),
+                    &page,
+                    || true
+                )
+                .unwrap(),
+            None
+        );
+        let mut foreign = new.clone();
+        foreign.conversation_id = "other".to_owned();
+        assert_eq!(
+            store
+                .insert_shared_channel_history_if_current(
+                    "t",
+                    "c",
+                    "original-cursor",
+                    state.oldest_loaded,
+                    &[foreign],
+                    || true
+                )
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .insert_shared_channel_history_if_current(
+                    "t",
+                    "c",
+                    "original-cursor",
+                    state.oldest_loaded,
+                    &[new.clone(), new],
+                    || true
+                )
+                .unwrap(),
+            None
+        );
+        let checks = std::cell::Cell::new(0);
+        let current = || {
+            checks.set(checks.get() + 1);
+            checks.get() < 4
+        };
+        assert_eq!(
+            store
+                .insert_shared_channel_history_if_current(
+                    "t",
+                    "c",
+                    "original-cursor",
+                    state.oldest_loaded,
+                    &page,
+                    current
+                )
+                .unwrap(),
+            None
+        );
+        assert_eq!(checks.get(), 4);
+        assert!(
+            store
+                .messages_by_id("c", &["new".into()])
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .search_messages("rollbackword", None, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.sync_state("c").unwrap(), Some(state));
+    }
+
+    #[test]
+    fn shared_channel_history_cas_observes_normal_cursor_after_waiting_for_writer() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache.sqlite3");
+        let store = Store::open(&path).unwrap();
+        let other = Store::open(&path).unwrap();
+        let state = shared_history_state(&store);
+        let mut connection = other.lock().unwrap();
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        transaction.execute("UPDATE sync_state SET older_cursor = 'normal-advanced' WHERE conversation_id = 'c'", []).unwrap();
+        let page = [sample_message("new", 1, "<p>mustnotpublishword</p>")];
+        std::thread::scope(|scope| {
+            let (started, waiting) = std::sync::mpsc::channel();
+            let store = &store;
+            let page = &page;
+            let expected_oldest = state.oldest_loaded;
+            let pending = scope.spawn(move || {
+                store.insert_shared_channel_history_if_current(
+                    "t",
+                    "c",
+                    "original-cursor",
+                    expected_oldest,
+                    page,
+                    || {
+                        let _ = started.send(());
+                        true
+                    },
+                )
+            });
+            waiting.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            transaction.commit().unwrap();
+            assert_eq!(pending.join().unwrap().unwrap(), None);
+        });
+        assert!(
+            store
+                .messages_by_id("c", &["new".into()])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .sync_state("c")
+                .unwrap()
+                .unwrap()
+                .older_cursor
+                .as_deref(),
+            Some("normal-advanced")
+        );
     }
 
     #[test]

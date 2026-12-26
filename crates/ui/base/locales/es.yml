@@ -997,6 +997,7 @@ shared_tab:
   cache_previous: "Página anterior"
   cache_next: "Página siguiente"
   access_overview: "Resumen de acceso (solo lectura)"
+  access_upload_blocked: "Cierra la vista general de acceso antes de cargar archivos."
   access_disclaimer: "Muestra los permisos de uso compartido devueltos a su cuenta. Los resultados pueden ser incompletos, faltar permisos heredados y haber vínculos caducados. Aquí no se pueden hacer cambios."
   access_loading: "Cargando información de acceso…"
   access_empty: "No se devolvieron permisos de uso compartido a su cuenta."

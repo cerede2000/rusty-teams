@@ -2983,6 +2983,7 @@ shared_tab:
   cache_previous: "Vorherige Seite"
   cache_next: "Nächste Seite"
   access_overview: "Zugriffsübersicht (schreibgeschützt)"
+  access_upload_blocked: "Schliesse die Zugriffsübersicht, bevor du Dateien hochlädst."
   access_disclaimer: "Zeigt die für Ihr Konto zurückgegebenen Freigabeberechtigungen. Ergebnisse können unvollständig sein, geerbte Berechtigungen fehlen und Links abgelaufen sein. Hier sind keine Änderungen möglich."
   access_loading: "Zugriffsinformationen werden geladen…"
   access_empty: "Für Ihr Konto wurden keine Freigabeberechtigungen zurückgegeben."

@@ -413,6 +413,53 @@ impl Session {
         result
     }
 
+    /// Read exactly one already validated Graph channel continuation, with the
+    /// existing channel-message scope. Never use the page transport, follow
+    /// redirects, or replay a failed request.
+    pub async fn read_channel_history_once(
+        &self,
+        expected_key: (u64, u64),
+        cursor: &crate::ChannelHistoryCursor,
+        stopped: &AtomicBool,
+    ) -> std::result::Result<Value, crate::ChannelHistoryError> {
+        use crate::strict_channel_history::{self, ChannelHistoryError};
+        use crate::strict_content;
+        let current = || strict_content::current(self, expected_key, stopped);
+        if !current() {
+            return Err(ChannelHistoryError::Stopped);
+        }
+        let native = self
+            .native
+            .as_ref()
+            .ok_or(ChannelHistoryError::Unavailable)?;
+        if native.is_down(crate::scope::GRAPH) {
+            return Err(ChannelHistoryError::Unavailable);
+        }
+        let client = strict_content::client().ok_or(ChannelHistoryError::Unavailable)?;
+        let read = async {
+            let scope = Scope::graph("ChannelMessage.Read.All");
+            let Some((_, token)) = native.token(self, &scope, false).await else {
+                return Err(ChannelHistoryError::Unavailable);
+            };
+            if !current() {
+                return Err(ChannelHistoryError::Stopped);
+            }
+            strict_channel_history::read(&client, cursor, &token, current).await
+        };
+        let cancel = async {
+            while current() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancel => Err(ChannelHistoryError::Stopped),
+            result = tokio::time::timeout(strict_channel_history::HISTORY_TIMEOUT, read) => {
+                result.unwrap_or(Err(ChannelHistoryError::Limit))
+            }
+        }
+    }
+
     /// Key shared by clones of the same session/tenant, distinct across [`Session::with_transport`]
     /// and [`Session::in_tenant`], and bumped on [`Session::end_token_cooldowns`] / [`Session::close`].
     pub fn cache_key(&self) -> (u64, u64) {
@@ -1504,6 +1551,44 @@ mod tests {
                 .open_library_content_once(key, "b!drive", "item", 3, &stopped)
                 .await,
             Err(GraphContentError::Stopped)
+        ));
+        assert!(tab.expressions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn strict_channel_history_refuses_stale_and_page_only_before_token_lookup() {
+        use crate::{ChannelHistoryCursor, ChannelHistoryError};
+        let tab = ScriptedTab::answering(vec![]);
+        let page_only = Session::with_transport(tab.clone(), SessionConfig::default())
+            .await
+            .unwrap();
+        let native = native_session(tab.clone()).await;
+        let cursor = ChannelHistoryCursor::parse(
+            "team", "channel",
+            "https://graph.microsoft.com/v1.0/teams/team/channels/channel/messages?$skiptoken=first",
+        ).unwrap();
+        let stopped = AtomicBool::new(false);
+        let key = native.cache_key();
+        assert!(matches!(
+            page_only
+                .read_channel_history_once(page_only.cache_key(), &cursor, &stopped)
+                .await,
+            Err(ChannelHistoryError::Unavailable)
+        ));
+        stopped.store(true, Ordering::Release);
+        assert!(matches!(
+            native
+                .read_channel_history_once(key, &cursor, &stopped)
+                .await,
+            Err(ChannelHistoryError::Stopped)
+        ));
+        stopped.store(false, Ordering::Release);
+        native.end_token_cooldowns();
+        assert!(matches!(
+            native
+                .read_channel_history_once(key, &cursor, &stopped)
+                .await,
+            Err(ChannelHistoryError::Stopped)
         ));
         assert!(tab.expressions().is_empty());
     }
