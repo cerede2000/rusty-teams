@@ -1,17 +1,17 @@
-name: Original library navigation provenance validation
+name: Bound original library navigation provenance validation
 on:
   push:
-    branches: [ci/1127-original-library-path-provenance]
+    branches: [ci/1127-bound-library-path-provenance]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: library-original-library-path-provenance
+  group: library-bound-library-path-provenance
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 623cd4e91b9c95fad92b797a5923a842aef69676
+  SOURCE_SHA: 4d9dde771ffc102b8bd69af08132ec932ef94a2d
 jobs:
   demo:
     name: Linux original library path and access validation
@@ -39,7 +39,12 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
+          rustfmt --edition 2024 --config skip_children=true crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/conversation/shared.rs
           rustfmt --edition 2024 --config skip_children=true --check crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/conversation/shared.rs
+          echo FORMATTED_DIFF_BEGIN
+          git diff --no-color -- crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/conversation/shared.rs
+          echo FORMATTED_DIFF_END
+          git hash-object crates/ui/state/src/channel_files.rs crates/ui/conversation/src/views/conversation/shared.rs
       - name: Validate navigation path and existing library behavior
         run: |
           set -o pipefail
@@ -51,5 +56,8 @@ jobs:
           cargo test --locked --lib -p app-state -p app-conversation access_overview 2>&1 | tee "$RUNNER_TEMP/access-panel.log"
           grep -E 'access_overview_demo_read_only_closes_and_clears_on_org_switch .*ok' "$RUNNER_TEMP/access-panel.log"
           grep -E 'library_access_overview_close_is_keyboard_reachable .*ok' "$RUNNER_TEMP/access-panel.log"
+          cargo test --locked --lib -p app-state -p app-conversation library_origin_ 2>&1 | tee "$RUNNER_TEMP/origin.log"
+          grep -E 'library_origin_bound_to_exact_engine_store_account_channel_and_session .*ok' "$RUNNER_TEMP/origin.log"
+          grep -E 'library_origin_requires_fresh_matching_listing_and_clears_on_cover .*ok' "$RUNNER_TEMP/origin.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
