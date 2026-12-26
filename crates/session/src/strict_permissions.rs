@@ -381,7 +381,7 @@ fn check(
     Ok(())
 }
 
-async fn get_json(
+pub(crate) async fn get_json(
     client: &reqwest::Client,
     session: &Session,
     key: (u64, u64),

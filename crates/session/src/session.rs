@@ -413,6 +413,60 @@ impl Session {
         result
     }
 
+    /// Strict native metadata check of one direct Copy source, destination,
+    /// or completed result. Raw webUrl/downloadUrl/body never leaves Session.
+    pub async fn read_library_copy_origin(
+        &self,
+        expected_key: (u64, u64),
+        target: &crate::CopyItemExpectation<'_>,
+        cancelled: &AtomicBool,
+    ) -> std::result::Result<String, crate::CopyReadError> {
+        use crate::{
+            AccessOverviewError, CopyReadError, strict_content, strict_copy, strict_permissions,
+        };
+        if !strict_content::current(self, expected_key, cancelled) {
+            return Err(CopyReadError::Stopped);
+        }
+        if !target.valid() {
+            return Err(CopyReadError::Changed);
+        }
+        let native = self.native.as_ref().ok_or(CopyReadError::Unsupported)?;
+        if native.is_down(crate::scope::GRAPH) {
+            return Err(CopyReadError::Unavailable);
+        }
+        let client = strict_content::client().ok_or(CopyReadError::Unavailable)?;
+        let deadline = strict_permissions::deadline();
+        let scope = Scope::graph("Files.ReadWrite");
+        // Preflight/result metadata can fail independently of ordinary
+        // downloads or uploads sharing the same native credential cache.
+        let Some((_, token)) =
+            tokio::time::timeout_at(deadline, native.access_overview_token(self, &scope))
+                .await
+                .map_err(|_| CopyReadError::Limit)?
+        else {
+            return Err(CopyReadError::Unavailable);
+        };
+        if !strict_content::current(self, expected_key, cancelled) {
+            return Err(CopyReadError::Stopped);
+        }
+        let result = strict_copy::read_item_origin(
+            client,
+            self,
+            expected_key,
+            target,
+            cancelled,
+            &token,
+            deadline,
+        )
+        .await;
+        if matches!(result, Err(AccessOverviewError::Unauthorized))
+            && strict_content::current(self, expected_key, cancelled)
+        {
+            native.reject_access_overview_token(&scope, &token);
+        }
+        result.map_err(CopyReadError::from)
+    }
+
     /// Submit at most one same-drive file copy using the existing Files.ReadWrite
     /// token. The caller must pass the session key from its fresh item preflight
     /// and an origin obtained from the verified source and destination. Native-only:

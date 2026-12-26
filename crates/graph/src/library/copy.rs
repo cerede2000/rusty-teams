@@ -4,14 +4,15 @@ use std::time::Duration;
 
 use serde_json::Value;
 use session::trusted_url::{sharepoint_copy_monitor_url, sharepoint_copy_origin};
-use session::{CopyMonitorReport, CopySubmission, Scope};
+use session::{
+    CopyItemExpectation, CopyItemKind, CopyMonitorReport, CopyReadError, CopySubmission,
+};
 use tokio::time::{Instant, sleep, timeout_at};
 
-use super::{DriveEntry, same_library_version};
+use super::DriveEntry;
 use crate::client::Graph;
 use crate::error::{Error, Result};
-use crate::files::{DriveFolder, FILES_SCOPE};
-use crate::urls;
+use crate::files::DriveFolder;
 
 /// Read-only preparation for a copy to an immediate child folder in the same
 /// library. A fresh source eTag is not a server-side snapshot of the copied
@@ -144,20 +145,6 @@ fn absent(raw: &Value, facet: &str) -> bool {
     raw.get(facet).is_none_or(Value::is_null)
 }
 
-fn ordinary_file(raw: &Value) -> bool {
-    raw.get("file").is_some_and(Value::is_object)
-        && ["folder", "package", "remoteItem", "root", "deleted"]
-            .iter()
-            .all(|facet| absent(raw, facet))
-}
-
-fn ordinary_folder(raw: &Value) -> bool {
-    raw.get("folder").is_some_and(Value::is_object)
-        && ["file", "package", "remoteItem", "root", "deleted"]
-            .iter()
-            .all(|facet| absent(raw, facet))
-}
-
 fn candidate_children(parent: &DriveFolder, source: &DriveEntry, destination: &DriveEntry) -> bool {
     path_id(&parent.drive_id)
         && path_id(&parent.item_id)
@@ -173,32 +160,19 @@ fn candidate_children(parent: &DriveFolder, source: &DriveEntry, destination: &D
 }
 
 impl LibraryCopyPreparation {
-    fn from_fresh(
+    // The origins are returned only by strict native item verification.
+    // Their equality never authorizes forwarding a credential to SharePoint.
+    fn from_origins(
         parent: &DriveFolder,
         source: &DriveEntry,
         destination: &DriveEntry,
-        source_raw: Value,
-        destination_raw: Value,
+        source_origin: String,
+        destination_origin: String,
     ) -> Result<Self> {
         if !candidate_children(parent, source, destination)
-            || !ordinary_file(&source_raw)
-            || !ordinary_folder(&destination_raw)
-            || source_raw.get("size").and_then(Value::as_u64) != Some(source.size)
+            || source_origin != destination_origin
+            || sharepoint_copy_origin(&source_origin).as_deref() != Some(source_origin.as_str())
         {
-            return Err(Error::LibraryItemChanged);
-        }
-        let fresh_source: DriveEntry =
-            serde_json::from_value(source_raw).map_err(|_| Error::LibraryItemChanged)?;
-        let fresh_destination: DriveEntry =
-            serde_json::from_value(destination_raw).map_err(|_| Error::LibraryItemChanged)?;
-        if !same_library_version(parent, source, &fresh_source)
-            || !same_library_version(parent, destination, &fresh_destination)
-        {
-            return Err(Error::LibraryItemChanged);
-        }
-        let origin =
-            sharepoint_copy_origin(&fresh_source.web_url).ok_or(Error::LibraryItemChanged)?;
-        if sharepoint_copy_origin(&fresh_destination.web_url).as_ref() != Some(&origin) {
             return Err(Error::LibraryItemChanged);
         }
         Ok(Self {
@@ -207,7 +181,7 @@ impl LibraryCopyPreparation {
             destination: destination.folder(),
             name: source.name.clone(),
             size: source.size,
-            origin,
+            origin: source_origin,
         })
     }
 
@@ -254,63 +228,111 @@ impl LibraryCopyPreparation {
             && id != self.destination.item_id
     }
 
-    fn verifies_result(&self, id: &str, raw: Value) -> bool {
-        if !self.new_item_id(id)
-            || !ordinary_file(&raw)
-            || raw.get("size").and_then(Value::as_u64) != Some(self.size)
-        {
-            return false;
-        }
-        let Ok(current) = serde_json::from_value::<DriveEntry>(raw) else {
-            return false;
-        };
-        current.id == id
-            && current.name == self.name
-            && current.drive_id == self.destination.drive_id
-            && current.parent_item_id.as_deref() == Some(self.destination.item_id.as_str())
-            && current.size == self.size
-            && sharepoint_copy_origin(&current.web_url).as_ref() == Some(&self.origin)
+    fn result_expectation<'a>(&'a self, id: &'a str) -> Option<CopyItemExpectation<'a>> {
+        self.new_item_id(id).then_some(CopyItemExpectation {
+            drive: &self.destination.drive_id,
+            parent: &self.destination.item_id,
+            item: id,
+            name: &self.name,
+            kind: CopyItemKind::ResultFile { size: self.size },
+        })
     }
 }
 
+/// Both exact observations must belong to this operation's original session;
+/// a cancelled or replaced session stops before the next read. This pure
+/// orchestration is also used by the tests, with synthetic reader answers.
+async fn prepare_from_reads<'a, R, F>(
+    parent: &'a DriveFolder,
+    source: &'a DriveEntry,
+    destination: &'a DriveEntry,
+    current: impl Fn() -> bool,
+    mut read: R,
+) -> Result<Option<LibraryCopyPreparation>>
+where
+    R: FnMut(CopyItemExpectation<'a>) -> F,
+    F: Future<Output = std::result::Result<String, CopyReadError>>,
+{
+    if !candidate_children(parent, source, destination) {
+        return Err(Error::LibraryItemChanged);
+    }
+    let source_tag = source.e_tag.as_deref().ok_or(Error::LibraryItemChanged)?;
+    let dest_tag = destination
+        .e_tag
+        .as_deref()
+        .ok_or(Error::LibraryItemChanged)?;
+    if !current() {
+        return Ok(None);
+    }
+    let source_result = read(CopyItemExpectation {
+        drive: &parent.drive_id,
+        parent: &parent.item_id,
+        item: &source.id,
+        name: &source.name,
+        kind: CopyItemKind::ListedFile {
+            size: source.size,
+            e_tag: source_tag,
+        },
+    })
+    .await;
+    if !current() {
+        return Ok(None);
+    }
+    let source_origin = match source_result {
+        Ok(origin) => origin,
+        Err(CopyReadError::Changed) => return Err(Error::LibraryItemChanged),
+        Err(_) => return Ok(None),
+    };
+    let dest_result = read(CopyItemExpectation {
+        drive: &parent.drive_id,
+        parent: &parent.item_id,
+        item: &destination.id,
+        name: &destination.name,
+        kind: CopyItemKind::ListedFolder { e_tag: dest_tag },
+    })
+    .await;
+    if !current() {
+        return Ok(None);
+    }
+    let destination_origin = match dest_result {
+        Ok(origin) => origin,
+        Err(CopyReadError::Changed) => return Err(Error::LibraryItemChanged),
+        Err(_) => return Ok(None),
+    };
+    LibraryCopyPreparation::from_origins(
+        parent,
+        source,
+        destination,
+        source_origin,
+        destination_origin,
+    )
+    .map(Some)
+}
+
 impl Graph {
-    /// Read-only GET checks of both selected direct children. This does not
-    /// acquire a lock and makes no promise that an asynchronous copy later
-    /// uses the same revision. The eventual submission must be fail-on-conflict
-    /// and use a strict one-shot transport, not ordinary Session retries.
-    pub async fn prepare_library_copy(
+    /// Read-only, native, fixed Graph GET of both selected direct children.
+    /// No browser path, redirects or raw metadata returned by Session.
+    async fn prepare_library_copy(
         &self,
         parent: &DriveFolder,
         source: &DriveEntry,
         destination: &DriveEntry,
+        expected_key: (u64, u64),
         cancelled: &AtomicBool,
     ) -> Result<Option<LibraryCopyPreparation>> {
-        if !candidate_children(parent, source, destination) {
-            return Err(Error::LibraryItemChanged);
-        }
         let session = self.session();
-        let key = session.cache_key();
-        let stopped = || {
-            cancelled.load(Ordering::Acquire) || session.is_revoked() || session.cache_key() != key
+        let current = || {
+            session.is_native()
+                && !session.is_revoked()
+                && !cancelled.load(Ordering::Acquire)
+                && session.cache_key() == expected_key
         };
-        if stopped() {
-            return Ok(None);
-        }
-        let scope = Scope::graph(FILES_SCOPE);
-        let source_raw = self
-            .get(&urls::drive_item(&parent.drive_id, &source.id), &scope)
-            .await?;
-        if stopped() {
-            return Ok(None);
-        }
-        let destination_raw = self
-            .get(&urls::drive_item(&parent.drive_id, &destination.id), &scope)
-            .await?;
-        if stopped() {
-            return Ok(None);
-        }
-        LibraryCopyPreparation::from_fresh(parent, source, destination, source_raw, destination_raw)
-            .map(Some)
+        prepare_from_reads(parent, source, destination, current, |target| async move {
+            session
+                .read_library_copy_origin(expected_key, &target, cancelled)
+                .await
+        })
+        .await
     }
 
     /// One conservative library-file copy attempt. No UI/Remote caller is
@@ -323,10 +345,11 @@ impl Graph {
         parent: &DriveFolder,
         source: &DriveEntry,
         destination: &DriveEntry,
+        expected_key: (u64, u64),
         cancelled: &AtomicBool,
     ) -> Result<LibraryCopyOutcome> {
         let session = self.session();
-        let key = session.cache_key();
+        let key = expected_key;
         let current = || {
             !cancelled.load(Ordering::Acquire)
                 && !session.is_revoked()
@@ -340,7 +363,7 @@ impl Graph {
         let deadline = Instant::now() + COPY_DEADLINE;
         let Ok(preflight) = timeout_at(
             deadline,
-            self.prepare_library_copy(parent, source, destination, cancelled),
+            self.prepare_library_copy(parent, source, destination, key, cancelled),
         )
         .await
         else {
@@ -382,9 +405,8 @@ impl Graph {
             monitor.initial_retry_after(),
             || monitor.poll(session, cancelled),
             |id| async move {
-                self.verify_library_copy_result(preparation, &id)
+                self.verify_library_copy_result(preparation, &id, key, cancelled)
                     .await
-                    .unwrap_or(false)
             },
         )
         .await)
@@ -394,21 +416,20 @@ impl Graph {
     /// at the validated original monitor URL with a fresh Graph GET.
     /// Never fetch the monitor's resourceLocation.
     /// The size check is a conservative consistency check, not content proof.
-    pub async fn verify_library_copy_result(
+    async fn verify_library_copy_result(
         &self,
         preparation: &LibraryCopyPreparation,
         resource_id: &str,
-    ) -> Result<bool> {
-        if !preparation.new_item_id(resource_id) {
-            return Ok(false);
-        }
-        let raw = self
-            .get(
-                &urls::drive_item(&preparation.destination.drive_id, resource_id),
-                &Scope::graph(FILES_SCOPE),
-            )
-            .await?;
-        Ok(preparation.verifies_result(resource_id, raw))
+        expected_key: (u64, u64),
+        cancelled: &AtomicBool,
+    ) -> bool {
+        let Some(target) = preparation.result_expectation(resource_id) else {
+            return false;
+        };
+        self.session()
+            .read_library_copy_origin(expected_key, &target, cancelled)
+            .await
+            .is_ok_and(|origin| origin == preparation.origin)
     }
 }
 
@@ -441,83 +462,93 @@ mod tests {
         )
     }
 
+    const ORIGIN: &str = "https://contoso.sharepoint.com";
+
     #[test]
     fn library_copy_requires_fresh_ordinary_direct_children() {
-        let (parent, source, destination, s, d) = fixture();
+        let (parent, source, destination, _, _) = fixture();
         assert!(
-            LibraryCopyPreparation::from_fresh(
+            LibraryCopyPreparation::from_origins(
                 &parent,
                 &source,
                 &destination,
-                s.clone(),
-                d.clone()
+                ORIGIN.into(),
+                ORIGIN.into()
             )
             .is_ok()
         );
-        for (facet, value) in [
-            ("file", Value::Null),
-            ("folder", json!({})),
-            ("package", json!({})),
-            ("remoteItem", json!({})),
-            ("deleted", json!({})),
-            ("root", json!({})),
-            ("eTag", json!("\"v2\"")),
-            ("size", json!(99)),
-            ("name", json!("Other.docx")),
-            (
-                "parentReference",
-                json!({"driveId": "different", "id":"parent"}),
-            ),
+        assert!(
+            LibraryCopyPreparation::from_origins(
+                &parent,
+                &source,
+                &destination,
+                ORIGIN.into(),
+                "https://other.sharepoint.com".into()
+            )
+            .is_err()
+        );
+        assert!(
+            LibraryCopyPreparation::from_origins(
+                &parent,
+                &source,
+                &destination,
+                "https://bad.invalid".into(),
+                "https://bad.invalid".into()
+            )
+            .is_err()
+        );
+        for changed in [
+            DriveEntry {
+                child_count: Some(0),
+                ..source.clone()
+            },
+            DriveEntry {
+                parent_item_id: Some("other".into()),
+                ..source.clone()
+            },
+            DriveEntry {
+                drive_id: "foreign".into(),
+                ..source.clone()
+            },
+            DriveEntry {
+                id: parent.item_id.clone(),
+                ..source.clone()
+            },
+            DriveEntry {
+                e_tag: None,
+                ..source.clone()
+            },
         ] {
-            let mut changed = s.clone();
-            changed[facet] = value;
             assert!(
-                LibraryCopyPreparation::from_fresh(
+                LibraryCopyPreparation::from_origins(
                     &parent,
-                    &source,
+                    &changed,
                     &destination,
-                    changed,
-                    d.clone()
+                    ORIGIN.into(),
+                    ORIGIN.into()
                 )
-                .is_err(),
-                "{facet}"
+                .is_err()
             );
         }
-        for (facet, value) in [
-            ("folder", Value::Null),
-            ("file", json!({})),
-            ("remoteItem", json!({})),
-            ("root", json!({})),
-            ("eTag", json!("\"folder2\"")),
-            (
-                "webUrl",
-                json!("https://other.sharepoint.com/sites/Team/Archive"),
-            ),
-            (
-                "parentReference",
-                json!({"driveId":"b!drive", "id":"elsewhere"}),
-            ),
-        ] {
-            let mut changed = d.clone();
-            changed[facet] = value;
-            assert!(
-                LibraryCopyPreparation::from_fresh(
-                    &parent,
-                    &source,
-                    &destination,
-                    s.clone(),
-                    changed
-                )
-                .is_err(),
-                "{facet}"
-            );
-        }
+        let wrong_destination = DriveEntry {
+            child_count: None,
+            ..destination.clone()
+        };
+        assert!(
+            LibraryCopyPreparation::from_origins(
+                &parent,
+                &source,
+                &wrong_destination,
+                ORIGIN.into(),
+                ORIGIN.into()
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn library_copy_monitor_never_treats_acceptance_or_progress_as_success() {
-        let (parent, source, dest, s, d) = fixture();
-        let prep = LibraryCopyPreparation::from_fresh(&parent, &source, &dest, s, d).unwrap();
+        let prep = prepared();
         let monitor = "https://contoso.sharepoint.com/sites/Team/_api/v2.1/monitor/4A3407B5-88FC-4504-8B21-0AABD3412717";
         assert!(prep.accepts_monitor_location(202, monitor));
         assert!(!prep.accepts_monitor_location(200, monitor));
@@ -563,43 +594,22 @@ mod tests {
 
     #[test]
     fn library_copy_result_requires_exact_distinct_new_file_at_destination() {
-        let (parent, source, dest, s, d) = fixture();
-        let prep =
-            LibraryCopyPreparation::from_fresh(&parent, &source, &dest, s.clone(), d).unwrap();
-        let mut result = s;
-        result["id"] = json!("new-id");
-        result["parentReference"]["id"] = json!("folder");
-        result["webUrl"] =
-            json!("https://contoso.sharepoint.com/sites/Team/Library/Archive/Report.docx");
-        assert!(prep.verifies_result("new-id", result.clone()));
-        assert!(!prep.verifies_result("source", result.clone()));
-        for (field, val) in [
-            ("id", json!("different")),
-            ("name", json!("Report 1.docx")),
-            ("size", json!(43)),
-            ("remoteItem", json!({})),
-            ("folder", json!({})),
-            (
-                "parentReference",
-                json!({"driveId":"foreign","id":"folder"}),
-            ),
-            (
-                "parentReference",
-                json!({"driveId":"b!drive","id":"parent"}),
-            ),
-            (
-                "webUrl",
-                json!("https://other.sharepoint.com/Archive/Report.docx"),
-            ),
-        ] {
-            let mut wrong = result.clone();
-            wrong[field] = val;
-            assert!(!prep.verifies_result("new-id", wrong), "{field}");
+        let prep = prepared();
+        let target = prep.result_expectation("new-id").unwrap();
+        assert_eq!(target.drive, "b!drive");
+        assert_eq!(target.parent, "folder");
+        assert_eq!(target.item, "new-id");
+        assert_eq!(target.name, "Report.docx");
+        assert!(target.kind == CopyItemKind::ResultFile { size: 42 });
+        for id in ["", "source", "folder", "parent", "../escape"] {
+            assert!(prep.result_expectation(id).is_none());
         }
     }
+
     fn prepared() -> LibraryCopyPreparation {
-        let (parent, source, dest, s, d) = fixture();
-        LibraryCopyPreparation::from_fresh(&parent, &source, &dest, s, d).unwrap()
+        let (parent, source, dest, _, _) = fixture();
+        LibraryCopyPreparation::from_origins(&parent, &source, &dest, ORIGIN.into(), ORIGIN.into())
+            .unwrap()
     }
 
     fn instant_limits(count: usize) -> PollLimits {
@@ -828,64 +838,79 @@ mod tests {
 
     #[tokio::test]
     async fn library_copy_preflight_reads_only_exact_items_and_honors_cancel() {
+        use std::{cell::RefCell, future::ready};
         for cancel_after_source in [false, true] {
-            let (parent, source, dest, s, d) = fixture();
+            let (parent, source, dest, _, _) = fixture();
             let cancelled = AtomicBool::new(false);
-            let mut tab = session::TabChannel::new(false);
-            let session = session::Session::with_transport(
-                std::sync::Arc::new(ReadTab(tab.control.clone())),
-                session::SessionConfig {
-                    native_http: false,
-                    apps: &[session::App::Teams],
-                    ..session::SessionConfig::default()
+            let observed = RefCell::new(Vec::new());
+            let result = prepare_from_reads(
+                &parent,
+                &source,
+                &dest,
+                || !cancelled.load(Ordering::Acquire),
+                |target| {
+                    observed.borrow_mut().push((
+                        target.drive,
+                        target.parent,
+                        target.item,
+                        target.name,
+                        target.kind,
+                    ));
+                    if cancel_after_source {
+                        cancelled.store(true, Ordering::Release);
+                    }
+                    ready(Ok(ORIGIN.to_owned()))
                 },
             )
             .await
             .unwrap();
-            let graph = Graph::new(session);
-            let serve = async {
-                let expected = vec![(source.id.clone(), s)]
-                    .into_iter()
-                    .chain((!cancel_after_source).then_some((dest.id.clone(), d)));
-                for (id, body) in expected {
-                    let mut command = tab.commands.recv().await.expect("expected read");
-                    assert_eq!(command.method, "Runtime.evaluate");
-                    let expression = command.params["expression"].as_str().unwrap();
-                    let offset = expression.rfind(")({").unwrap() + 2;
-                    let payload: Value =
-                        serde_json::from_str(&expression[offset..expression.len() - 1]).unwrap();
-                    let requests = payload["requests"].as_array().unwrap();
-                    assert_eq!(requests.len(), 1);
-                    assert_eq!(requests[0]["method"], "GET");
-                    assert_eq!(requests[0]["url"], urls::drive_item(&parent.drive_id, &id));
-                    assert_eq!(requests[0]["anonymous"], false);
-                    assert!(command.begin_dispatch());
-                    if cancel_after_source {
-                        cancelled.store(true, Ordering::Release);
+            assert_eq!(result.is_none(), cancel_after_source);
+            let observed = observed.into_inner();
+            assert_eq!(observed.len(), if cancel_after_source { 1 } else { 2 });
+            assert_eq!(
+                (observed[0].0, observed[0].1, observed[0].2, observed[0].3),
+                ("b!drive", "parent", "source", "Report.docx")
+            );
+            assert!(
+                observed[0].4
+                    == CopyItemKind::ListedFile {
+                        size: 42,
+                        e_tag: source.e_tag.as_deref().unwrap()
                     }
-                    command.respond(Ok(json!({
-                        "result": {"value": {"results": [{"status": 200, "body": body}]}}
-                    })));
-                }
-            };
-            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                tokio::join!(
-                    graph.prepare_library_copy(&parent, &source, &dest, &cancelled),
-                    serve
-                )
-            })
-            .await
-            .expect("copy preflight timed out");
-            assert_eq!(result.unwrap().is_none(), cancel_after_source);
-            assert!(matches!(
-                tab.commands.try_recv(),
-                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-            ));
+            );
+            if !cancel_after_source {
+                assert_eq!(
+                    (observed[1].0, observed[1].1, observed[1].2, observed[1].3),
+                    ("b!drive", "parent", "folder", dest.name.as_str())
+                );
+                assert!(
+                    observed[1].4
+                        == CopyItemKind::ListedFolder {
+                            e_tag: dest.e_tag.as_deref().unwrap()
+                        }
+                );
+            }
         }
+        let (parent, source, dest, _, _) = fixture();
+        let observed = RefCell::new(0);
+        let result = prepare_from_reads(
+            &parent,
+            &source,
+            &dest,
+            || true,
+            |_| {
+                *observed.borrow_mut() += 1;
+                ready(Err(CopyReadError::Changed))
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(Error::LibraryItemChanged)));
+        assert_eq!(*observed.borrow(), 1);
     }
     #[tokio::test]
     async fn library_copy_preflight_stale_session_stops_before_destination() {
-        let (parent, source, dest, s, _) = fixture();
+        use std::{cell::Cell, future::ready};
+        let (parent, source, dest, _, _) = fixture();
         let cancelled = AtomicBool::new(false);
         let mut tab = session::TabChannel::new(false);
         let session = session::Session::with_transport(
@@ -899,35 +924,41 @@ mod tests {
         .await
         .unwrap();
         let graph = Graph::new(session.clone());
-        // The write orchestration has no page fallback at all.
+        let key = session.cache_key();
         assert_eq!(
             graph
-                .copy_library_file_once(&parent, &source, &dest, &cancelled)
+                .copy_library_file_once(&parent, &source, &dest, key, &cancelled)
                 .await
                 .unwrap(),
             LibraryCopyOutcome::NotSubmitted
+        );
+        assert!(
+            graph
+                .prepare_library_copy(&parent, &source, &dest, key, &cancelled)
+                .await
+                .unwrap()
+                .is_none()
         );
         assert!(matches!(
             tab.commands.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
         ));
-        let serve = async {
-            let mut command = tab.commands.recv().await.expect("source read");
-            assert!(command.begin_dispatch());
-            session.end_token_cooldowns();
-            command.respond(Ok(json!({
-                "result": {"value": {"results": [{"status": 200, "body": s}]}}
-            })));
-        };
-        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                graph.prepare_library_copy(&parent, &source, &dest, &cancelled),
-                serve
-            )
-        })
+        let observed = Cell::new(0);
+        let result = prepare_from_reads(
+            &parent,
+            &source,
+            &dest,
+            || session.cache_key() == key,
+            |_target| {
+                observed.set(observed.get() + 1);
+                session.end_token_cooldowns();
+                ready(Ok(ORIGIN.to_owned()))
+            },
+        )
         .await
         .unwrap();
-        assert!(result.unwrap().is_none());
+        assert!(result.is_none());
+        assert_eq!(observed.get(), 1);
         assert!(matches!(
             tab.commands.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
@@ -938,69 +969,20 @@ mod tests {
     async fn library_copy_observation_verifies_exact_graph_id_not_resource_location() {
         use std::future::ready;
         for exact in [true, false] {
-            let (parent, source, dest, s, d) = fixture();
-            let preparation =
-                LibraryCopyPreparation::from_fresh(&parent, &source, &dest, s.clone(), d).unwrap();
-            let mut item = s;
-            item["id"] = json!("new-id");
-            item["parentReference"]["id"] = json!(if exact { "folder" } else { "other" });
-            item["webUrl"] =
-                json!("https://contoso.sharepoint.com/sites/Team/Library/Archive/Report.docx");
-            let mut tab = session::TabChannel::new(false);
-            let session = session::Session::with_transport(
-                std::sync::Arc::new(ReadTab(tab.control.clone())),
-                session::SessionConfig {
-                    native_http: false,
-                    apps: &[session::App::Teams],
-                    ..session::SessionConfig::default()
-                },
-            )
-            .await
-            .unwrap();
-            let graph = Graph::new(session);
-            let serve = async {
-                let mut command = tab.commands.recv().await.expect("one independent GET");
-                let expression = command.params["expression"].as_str().unwrap();
-                let offset = expression.rfind(")({").unwrap() + 2;
-                let payload: Value =
-                    serde_json::from_str(&expression[offset..expression.len() - 1]).unwrap();
-                let requests = payload["requests"].as_array().unwrap();
-                assert_eq!(requests.len(), 1);
-                assert_eq!(requests[0]["method"], "GET");
-                assert_eq!(requests[0]["url"], urls::drive_item("b!drive", "new-id"));
-                assert_eq!(requests[0]["anonymous"], false);
-                assert!(command.begin_dispatch());
-                command.respond(Ok(json!({
-                    "result": {"value": {"results": [{"status": 200, "body": item}]}}
-                })));
-            };
-            let graph_ref = &graph;
-            let prep_ref = &preparation;
-            let (outcome, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-                tokio::join!(
-                    observe_copy(
-                        prep_ref,
-                        Instant::now() + Duration::from_secs(4),
-                        instant_limits(1),
-                        || true,
-                        None,
-                        || ready(report(
-                            202,
-                            json!({"status":"completed","resourceId":"new-id",
-                            "resourceLocation":"https://bad.invalid/wrong"})
-                        )),
-                        |id| async move {
-                            graph_ref
-                                .verify_library_copy_result(prep_ref, &id)
-                                .await
-                                .unwrap_or(false)
-                        }
-                    ),
-                    serve,
-                )
-            })
-            .await
-            .unwrap();
+            let preparation = prepared();
+            let observed = std::cell::Cell::new(0);
+            let outcome=observe_copy(
+                &preparation,Instant::now()+Duration::from_secs(4),instant_limits(1),||true,None,
+                ||ready(report(202,json!({"status":"completed","resourceId":"new-id","resourceLocation":"https://bad.invalid/wrong"}))),
+                |id|{
+                    observed.set(observed.get()+1);
+                    let target=preparation.result_expectation(&id).unwrap();
+                    assert_eq!((target.drive,target.parent,target.item,target.name),("b!drive","folder","new-id","Report.docx"));
+                    assert!(target.kind==CopyItemKind::ResultFile{size:42});
+                    ready(exact)
+                }
+            ).await;
+            assert_eq!(observed.get(), 1);
             assert_eq!(
                 outcome,
                 if exact {
@@ -1009,10 +991,6 @@ mod tests {
                     LibraryCopyOutcome::Unconfirmed
                 }
             );
-            assert!(matches!(
-                tab.commands.try_recv(),
-                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-            ));
         }
     }
 }

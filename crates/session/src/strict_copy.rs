@@ -38,6 +38,159 @@ pub struct CopyMonitorReport {
     pub retry_after: Option<Duration>,
 }
 
+/// Exact visible or verified-result metadata expectation for one ordinary
+/// library item. This is not a write capability or a path lookup.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CopyItemKind<'a> {
+    ListedFile { size: u64, e_tag: &'a str },
+    ListedFolder { e_tag: &'a str },
+    ResultFile { size: u64 },
+}
+
+#[derive(Clone, Copy)]
+pub struct CopyItemExpectation<'a> {
+    pub drive: &'a str,
+    pub parent: &'a str,
+    pub item: &'a str,
+    pub name: &'a str,
+    pub kind: CopyItemKind<'a>,
+}
+
+impl CopyItemExpectation<'_> {
+    pub(crate) fn valid(&self) -> bool {
+        [self.drive, self.parent, self.item]
+            .into_iter()
+            .all(path_id)
+            && self.parent != self.item
+            && self.name.len() <= 1024
+            && valid_name(self.name)
+            && match self.kind {
+                CopyItemKind::ListedFile { e_tag, .. } | CopyItemKind::ListedFolder { e_tag } => {
+                    e_tag.len() <= 1024
+                        && !e_tag.trim().is_empty()
+                        && e_tag.trim() != "*"
+                        && !e_tag.chars().any(char::is_control)
+                }
+                CopyItemKind::ResultFile { .. } => true,
+            }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CopyReadError {
+    Unsupported,
+    Stopped,
+    Changed,
+    Unauthorized,
+    Denied,
+    InvalidResponse,
+    Limit,
+    Unavailable,
+}
+
+impl From<crate::AccessOverviewError> for CopyReadError {
+    fn from(error: crate::AccessOverviewError) -> Self {
+        use crate::AccessOverviewError as E;
+        match error {
+            E::Unsupported => Self::Unsupported,
+            E::Stopped => Self::Stopped,
+            E::Changed => Self::Changed,
+            E::Unauthorized => Self::Unauthorized,
+            E::Denied => Self::Denied,
+            E::InvalidResponse => Self::InvalidResponse,
+            E::Limit => Self::Limit,
+            E::Unavailable => Self::Unavailable,
+        }
+    }
+}
+
+const COPY_ITEM_SELECT: &str =
+    "id,name,size,eTag,file,folder,package,remoteItem,root,deleted,parentReference,webUrl";
+
+/// The only value leaving the raw metadata projector is the verified
+/// commercial SharePoint tenant origin, never webUrl or downloadUrl.
+fn verified_item_origin(target: &CopyItemExpectation<'_>, raw: &Value) -> Option<String> {
+    if !target.valid()
+        || raw.get("id").and_then(Value::as_str) != Some(target.item)
+        || raw.get("name").and_then(Value::as_str) != Some(target.name)
+        || raw
+            .pointer("/parentReference/driveId")
+            .and_then(Value::as_str)
+            != Some(target.drive)
+        || raw.pointer("/parentReference/id").and_then(Value::as_str) != Some(target.parent)
+        || ["package", "remoteItem", "root", "deleted"]
+            .iter()
+            .any(|field| raw.get(*field).is_some_and(|value| !value.is_null()))
+    {
+        return None;
+    }
+    let file = raw.get("file").is_some_and(Value::is_object)
+        && raw.get("folder").is_none_or(Value::is_null);
+    let folder = raw.get("folder").is_some_and(Value::is_object)
+        && raw.get("file").is_none_or(Value::is_null);
+    let expected = match target.kind {
+        CopyItemKind::ListedFile { size, e_tag } => {
+            file && raw.get("size").and_then(Value::as_u64) == Some(size)
+                && raw.get("eTag").and_then(Value::as_str) == Some(e_tag)
+        }
+        CopyItemKind::ListedFolder { e_tag } => {
+            folder && raw.get("eTag").and_then(Value::as_str) == Some(e_tag)
+        }
+        CopyItemKind::ResultFile { size } => {
+            file && raw.get("size").and_then(Value::as_u64) == Some(size)
+        }
+    };
+    expected
+        .then(|| {
+            raw.get("webUrl")
+                .and_then(Value::as_str)
+                .and_then(sharepoint_copy_origin)
+        })
+        .flatten()
+}
+
+pub(crate) async fn read_item_origin(
+    client: reqwest::Client,
+    session: &Session,
+    key: (u64, u64),
+    target: &CopyItemExpectation<'_>,
+    cancelled: &AtomicBool,
+    token: &str,
+    deadline: tokio::time::Instant,
+) -> std::result::Result<String, crate::AccessOverviewError> {
+    if !target.valid() {
+        return Err(crate::AccessOverviewError::Changed);
+    }
+    let base = format!("{GRAPH}/v1.0/drives/{}/items/{}", target.drive, target.item);
+    read_item_origin_from(
+        &client, session, key, target, cancelled, token, deadline, &base,
+    )
+    .await
+}
+
+async fn read_item_origin_from(
+    client: &reqwest::Client,
+    session: &Session,
+    key: (u64, u64),
+    target: &CopyItemExpectation<'_>,
+    cancelled: &AtomicBool,
+    token: &str,
+    deadline: tokio::time::Instant,
+    base: &str,
+) -> std::result::Result<String, crate::AccessOverviewError> {
+    let raw = crate::strict_permissions::get_json(
+        client,
+        session,
+        key,
+        cancelled,
+        deadline,
+        &format!("{base}?$select={COPY_ITEM_SELECT}"),
+        token,
+    )
+    .await?;
+    verified_item_origin(target, &raw).ok_or(crate::AccessOverviewError::Changed)
+}
+
 pub(crate) fn path_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 512
@@ -48,6 +201,7 @@ pub(crate) fn path_id(id: &str) -> bool {
 
 pub(crate) fn valid_name(name: &str) -> bool {
     !name.trim().is_empty()
+        && name.len() <= 1024
         && !matches!(name, "." | "..")
         && !name
             .chars()
@@ -280,6 +434,193 @@ mod tests {
             "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    fn expected_file() -> CopyItemExpectation<'static> {
+        CopyItemExpectation {
+            drive: "b!drive",
+            parent: "parent",
+            item: "source",
+            name: "Report.docx",
+            kind: CopyItemKind::ListedFile {
+                size: 42,
+                e_tag: "\"v1\"",
+            },
+        }
+    }
+
+    fn item_metadata() -> Value {
+        json!({"id":"source","name":"Report.docx","size":42,"eTag":"\"v1\"","file":{},
+            "parentReference":{"driveId":"b!drive","id":"parent"},
+            "webUrl":"https://contoso.sharepoint.com/sites/Team/Report.docx",
+            "@microsoft.graph.downloadUrl":"https://fake.invalid/signed-secret"})
+    }
+
+    #[test]
+    fn strict_copy_metadata_only_exact_ordinary_expected_item_and_origin() {
+        let target = expected_file();
+        let raw = item_metadata();
+        assert_eq!(verified_item_origin(&target, &raw).as_deref(), Some(ORIGIN));
+        for (field, value) in [
+            ("id", json!("different")),
+            ("name", json!("Other.docx")),
+            ("size", json!(43)),
+            ("eTag", json!("v2")),
+            ("folder", json!({})),
+            ("package", json!({})),
+            ("remoteItem", json!({})),
+            ("root", json!({})),
+            ("deleted", json!({})),
+            ("file", Value::Null),
+            (
+                "parentReference",
+                json!({"driveId":"foreign","id":"parent"}),
+            ),
+            ("parentReference", json!({"driveId":"b!drive","id":"other"})),
+            ("webUrl", json!("https://fake.invalid/file")),
+        ] {
+            let mut changed = raw.clone();
+            changed[field] = value;
+            assert!(verified_item_origin(&target, &changed).is_none(), "{field}");
+        }
+        let folder = CopyItemExpectation {
+            item: "folder",
+            name: "Archive",
+            kind: CopyItemKind::ListedFolder { e_tag: "folder-v1" },
+            ..target
+        };
+        let folder_raw = json!({"id":"folder","name":"Archive","folder":{},"eTag":"folder-v1","parentReference":{"driveId":"b!drive","id":"parent"},"webUrl":"https://contoso.sharepoint.com/sites/Team/Archive"});
+        assert_eq!(
+            verified_item_origin(&folder, &folder_raw).as_deref(),
+            Some(ORIGIN)
+        );
+        assert!(
+            verified_item_origin(
+                &CopyItemExpectation {
+                    kind: CopyItemKind::ListedFolder { e_tag: "*" },
+                    ..folder
+                },
+                &folder_raw
+            )
+            .is_none()
+        );
+        let result = CopyItemExpectation {
+            item: "new-id",
+            parent: "folder",
+            kind: CopyItemKind::ResultFile { size: 42 },
+            ..target
+        };
+        let mut result_raw = raw.clone();
+        result_raw["id"] = json!("new-id");
+        result_raw["parentReference"]["id"] = json!("folder");
+        result_raw["eTag"] = Value::Null;
+        assert_eq!(
+            verified_item_origin(&result, &result_raw).as_deref(),
+            Some(ORIGIN)
+        );
+        assert!(
+            verified_item_origin(
+                &CopyItemExpectation {
+                    parent: "other",
+                    ..result
+                },
+                &result_raw
+            )
+            .is_none()
+        );
+        assert!(
+            verified_item_origin(
+                &CopyItemExpectation {
+                    kind: CopyItemKind::ResultFile { size: 43 },
+                    ..result
+                },
+                &result_raw
+            )
+            .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn strict_copy_metadata_exact_native_read_only_origin_and_no_redirect() {
+        let session = Session::with_transport(
+            crate::test_tab::ScriptedTab::answering(vec![]),
+            crate::SessionConfig::default(),
+        )
+        .await
+        .unwrap();
+        for (status, headers, raw, expected) in [
+            ("200 OK", "", item_metadata(), Ok(ORIGIN.to_owned())),
+            (
+                "302 Found",
+                "Location: https://fake.invalid/signed\r\n",
+                json!({}),
+                Err(crate::AccessOverviewError::Unavailable),
+            ),
+            (
+                "200 OK",
+                "",
+                json!({"id":"wrong"}),
+                Err(crate::AccessOverviewError::Changed),
+            ),
+        ] {
+            let (base, request) = fixture(response(status, headers, &raw.to_string())).await;
+            let target = expected_file();
+            let origin = read_item_origin_from(
+                &crate::strict_content::client().unwrap(),
+                &session,
+                session.cache_key(),
+                &target,
+                &AtomicBool::new(false),
+                "synthetic-token",
+                crate::strict_permissions::deadline(),
+                &base,
+            )
+            .await;
+            assert_eq!(origin, expected);
+            let request = request.await.unwrap();
+            assert!(request.starts_with(&format!("GET /test?$select={COPY_ITEM_SELECT} ")));
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer synthetic-token")
+            );
+            assert!(!request.to_ascii_lowercase().contains("referer:"));
+        }
+    }
+
+    #[tokio::test]
+    async fn strict_copy_metadata_page_only_stale_or_invalid_before_token_lookup() {
+        let tab = crate::test_tab::ScriptedTab::answering(vec![]);
+        let session = Session::with_transport(tab.clone(), crate::SessionConfig::default())
+            .await
+            .unwrap();
+        let target = expected_file();
+        let cancelled = AtomicBool::new(false);
+        assert_eq!(
+            session
+                .read_library_copy_origin(session.cache_key(), &target, &cancelled)
+                .await,
+            Err(CopyReadError::Unsupported)
+        );
+        let bad = CopyItemExpectation {
+            item: "../source",
+            ..target
+        };
+        assert_eq!(
+            session
+                .read_library_copy_origin(session.cache_key(), &bad, &cancelled)
+                .await,
+            Err(CopyReadError::Changed)
+        );
+        let key = session.cache_key();
+        session.end_token_cooldowns();
+        assert_eq!(
+            session
+                .read_library_copy_origin(key, &target, &cancelled)
+                .await,
+            Err(CopyReadError::Stopped)
+        );
+        assert!(tab.expressions().is_empty());
     }
 
     #[test]
