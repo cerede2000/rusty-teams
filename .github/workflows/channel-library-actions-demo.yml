@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 714e3cd8b14e6d55c128e881ab4e392a0ebb9bae
+  SOURCE_SHA: 79c8655dc556bdebbacf175df9f4f73ec4f1b531
 jobs:
   demo:
     name: Native Session folder creation validation
@@ -38,12 +38,12 @@ jobs:
       - name: Verify source and formatting
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          rustfmt --edition 2024 --config skip_children=true crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs
-          rustfmt --edition 2024 --config skip_children=true --check crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs
+          rustfmt --edition 2024 --config skip_children=true crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/state/src/notice/errors.rs crates/ui/state/src/read_receipt.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs crates/ui/state/src/notice/errors.rs crates/ui/state/src/read_receipt.rs
           echo FORMATTED_DIFF_BEGIN
-          git diff --no-color -- crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs
+          git diff --no-color -- crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/ui/state/src/notice/errors.rs crates/ui/state/src/read_receipt.rs
           echo FORMATTED_DIFF_END
-          git hash-object crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs
+          git hash-object crates/core/src/actions.rs crates/core/src/library.rs crates/core/src/remote.rs crates/graph/src/client.rs crates/ui/conversation/src/views/conversation/shared.rs crates/session/src/file_mutation_admission.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/error.rs crates/graph/src/files.rs crates/graph/src/library.rs crates/ui/state/src/notice/errors.rs crates/ui/state/src/read_receipt.rs
           git diff --exit-code HEAD -- Cargo.lock
       - name: Validate strict native folder creation and existing session
         run: |
@@ -85,5 +85,7 @@ jobs:
           cargo test --locked --lib -p app-base -p app-state -p app-conversation 2>&1 | tee "$RUNNER_TEMP/ordinary-ui-regression.log"
           grep -E 'folder_upload_input_is_bound_to_exact_ready_origin_and_idle_mutation_context .*ok' "$RUNNER_TEMP/ordinary-ui-regression.log"
           grep -E 'ordinary_library_picker_rejects_stale_generation_cover_and_org_reentry .*ok' "$RUNNER_TEMP/ordinary-ui-regression.log"
+          grep -E 'local_file_admission_notices_use_existing_localized_file_messages .*ok' "$RUNNER_TEMP/ordinary-ui-regression.log"
+          grep -E 'local_file_admission_errors_are_not_classified_as_network_or_login_failures .*ok' "$RUNNER_TEMP/ordinary-ui-regression.log"
           cargo test --locked -p chatsvc --test internal_endpoints
           git diff --exit-code HEAD -- Cargo.lock
