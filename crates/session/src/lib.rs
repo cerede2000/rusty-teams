@@ -15,9 +15,9 @@ mod scope;
 mod session;
 mod strict_content;
 // Folder-create prep; only read-only native preflight is exposed.
+mod file_mutation_admission;
 #[allow(dead_code)]
 mod strict_folder_create;
-mod file_mutation_admission;
 pub use file_mutation_admission::OrdinaryFileLease;
 mod strict_permissions;
 #[cfg(test)]
