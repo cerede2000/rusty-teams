@@ -11,7 +11,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: 1.100.1
-  SOURCE_SHA: 5ffffc529a8a4a66493c0de815505f2ba305c223
+  SOURCE_SHA: 854067b63cd2868a26d196a2c1fa3c085c2754fb
 jobs:
   demo:
     name: Linux strict deletion validation
@@ -39,7 +39,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           git diff --exit-code HEAD -- Cargo.lock
-          rustfmt --edition 2024 --config skip_children=true --check crates/session/src/strict_delete.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs
+          rustfmt --edition 2024 --config skip_children=true --check crates/session/src/strict_delete.rs crates/session/src/session.rs crates/session/src/lib.rs crates/session/src/native.rs crates/graph/src/library.rs
       - name: Validate full libraries and strict deletion
         run: |
           set -o pipefail
@@ -49,6 +49,9 @@ jobs:
           grep -E 'strict_delete_lost_response_is_not_replayed .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
           grep -E 'strict_delete_refuses_invalid_or_stale_session_before_token_lookup .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
           grep -E 'strict_delete_cancelled_while_queued_never_looks_up_token .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
+          grep -E 'mixed_delete_requires_explicit_empty_ordinary_folder_and_exact_identity .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
+          grep -E 'mixed_delete_requires_fresh_ordinary_file_and_empty_child_response .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
+          grep -E 'mixed_delete_page_transport_and_stale_session_refuse_before_graph_read .*ok' "$RUNNER_TEMP/strict-delete-tests.log"
           git diff --exit-code HEAD -- Cargo.lock
       - name: Verify Microsoft host registry
         run: cargo test --locked -p chatsvc --test internal_endpoints
