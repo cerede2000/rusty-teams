@@ -1,0 +1,60 @@
+name: Archive settlement Windows validation
+on:
+  push:
+    branches: [ci/1127-archive-settlement-windows]
+permissions:
+  contents: read
+concurrency:
+  group: archive-settlement-windows
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.100.1
+  SOURCE_SHA: e19f579891d97257d168d1b4257867f5c98c6a71
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: test
+          cache-on-failure: true
+      - uses: ./.github/actions/setup-windows
+      - name: Verify source formatting
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          rustfmt --edition 2024 --config skip_children=true --check crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/ui/state/src/folder_archive.rs crates/ui/state/src/download_actions.rs crates/ui/sidebar/src/views/downloads_dialog.rs
+      - name: Windows archive, AppState and sidebar
+        run: |
+          set -o pipefail
+          cargo test --lib -p app-base folder_zip --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\"" 2>&1 | tee "$RUNNER_TEMP/archive-base.log"
+          grep -E 'folder_zip_bridge_reports_stopping_before_real_worker_settles .*ok' "$RUNNER_TEMP/archive-base.log"
+          cargo test --lib -p app-state folder_archive --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
+          cargo check --lib -p app-sidebar --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\""
+          git diff -- Cargo.lock
+          python - <<'PY'
+          import subprocess,tomllib,pathlib
+          before=tomllib.loads(subprocess.check_output(['git','show','HEAD:Cargo.lock']).decode())
+          after=tomllib.loads(pathlib.Path('Cargo.lock').read_text(encoding='utf-8'))
+          def normalized(doc):
+              packages=[]
+              for p in doc['package']:
+                  p=dict(p)
+                  if p['name']=='gpui-pre-windows':
+                      p.pop('source',None); p.pop('checksum',None)
+                  packages.append(p)
+              return sorted(packages,key=lambda p:(p['name'],p['version'],p.get('source','')))
+          assert normalized(before)==normalized(after), 'unexpected dependency change beyond local gpui patch'
+          PY
