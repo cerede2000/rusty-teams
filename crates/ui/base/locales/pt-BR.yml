@@ -3042,6 +3042,7 @@ share_bar:
   keep_visible: "Manter a barra visível"
   unpin: "Desafixar a barra"
 shared_tab:
+  folder_archive_stopping: "Interrompendo… aguardando o sistema de arquivos"
   folder_archive_download: "Baixar pasta (ZIP)"
   folder_archive_destination: "Escolha uma pasta para o ZIP (%{count} arquivos, %{size})"
   folder_archive_busy: "Um arquivo de pasta já está sendo preparado ou baixado."

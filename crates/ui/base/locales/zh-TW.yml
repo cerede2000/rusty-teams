@@ -3042,6 +3042,7 @@ share_bar:
   keep_visible: "保持工具列顯示"
   unpin: "取消釘選工具列"
 shared_tab:
+  folder_archive_stopping: "正在停止… 等待檔案系統回應"
   folder_archive_download: "下載資料夾 (ZIP)"
   folder_archive_destination: "選擇 ZIP 儲存資料夾（%{count} 個檔案，%{size}）"
   folder_archive_busy: "正在準備或下載另一個資料夾封存檔。"

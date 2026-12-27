@@ -3042,6 +3042,7 @@ share_bar:
   keep_visible: "도구 모음 고정"
   unpin: "도구 모음을 고정 해제"
 shared_tab:
+  folder_archive_stopping: "중지 중… 파일 시스템 응답 대기 중"
   folder_archive_download: "폴더 다운로드 (ZIP)"
   folder_archive_destination: "ZIP 저장 폴더 선택 (%{count}개 파일, %{size})"
   folder_archive_busy: "폴더 아카이브를 이미 준비하거나 다운로드하고 있습니다."

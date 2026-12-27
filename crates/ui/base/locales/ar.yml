@@ -3042,6 +3042,7 @@ share_bar:
   keep_visible: "إبقاء الشريط ظاهرًا"
   unpin: "إلغاء تثبيت الشريط"
 shared_tab:
+  folder_archive_stopping: "جارٍ الإيقاف… في انتظار نظام الملفات"
   folder_archive_download: "تنزيل المجلد (ZIP)"
   folder_archive_destination: "اختر مجلدًا لملف ZIP (%{count} ملفات، %{size})"
   folder_archive_busy: "يتم بالفعل إعداد أرشيف مجلد أو تنزيله."

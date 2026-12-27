@@ -3042,6 +3042,7 @@ share_bar:
   keep_visible: "Не скрывать панель"
   unpin: "Открепить панель"
 shared_tab:
+  folder_archive_stopping: "Остановка… ожидание файловой системы"
   folder_archive_download: "Скачать папку (ZIP)"
   folder_archive_destination: "Выберите папку для ZIP (%{count} файлов, %{size})"
   folder_archive_busy: "Архив папки уже подготавливается или скачивается."

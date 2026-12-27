@@ -3042,6 +3042,7 @@ share_bar:
   keep_visible: "Keep the bar visible"
   unpin: "Unpin the bar"
 shared_tab:
+  folder_archive_stopping: "Stopping… waiting for the filesystem"
   folder_archive_download: "Download folder (ZIP)"
   folder_archive_destination: "Choose a folder for the ZIP (%{count} files, %{size})"
   folder_archive_busy: "Another folder is being downloaded."
