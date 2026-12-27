@@ -1,0 +1,1 @@
+Actual demo file row menu Access overview opened and closed. Visible synthetic person/group and organization link verified. Opened and cancelled both upstream Copy and Move pickers, application stayed alive and source row remained; no transfer submitted. No live SharePoint data used.
