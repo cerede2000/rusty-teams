@@ -1,0 +1,61 @@
+name: Archive settlement validation
+on:
+  push:
+    branches: [ci/1127-archive-settlement]
+permissions:
+  contents: read
+concurrency:
+  group: archive-settlement
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.100.1
+  SOURCE_SHA: 38d7ea8b9ff685328db70ad1e581544c1652f556
+jobs:
+  settlement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CC: clang-21
+      CXX: clang++-21
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang-21
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: library-actions-demo
+          cache-on-failure: true
+      - name: Verify source and print formatting-only patch
+        run: |
+          set -o pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          rustfmt --edition 2024 --config skip_children=true crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/ui/state/src/folder_archive.rs crates/ui/state/src/download_actions.rs crates/ui/sidebar/src/views/downloads_dialog.rs
+          git diff --stat
+          git diff -- crates/ui
+      - name: Archive worker and AppState tests
+        run: |
+          set -o pipefail
+          cargo test --locked --lib -p app-base folder_zip 2>&1 | tee "$RUNNER_TEMP/archive-base.log"
+          grep -E 'folder_zip_bridge_reports_stopping_before_real_worker_settles .*ok' "$RUNNER_TEMP/archive-base.log"
+          cargo test --locked --lib -p app-state folder_archive
+          cargo check --locked --lib -p app-sidebar
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Locale keys
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          paths = sorted(pathlib.Path("crates/ui/base/locales").glob("*.yml"))
+          assert len(paths) == 18, len(paths)
+          assert all(p.read_text().count("  folder_archive_stopping:") == 1 for p in paths)
+          print("18 locale keys present")
+          PY
+      - name: Verify Microsoft host registry
+        run: cargo test --locked -p chatsvc --test internal_endpoints
