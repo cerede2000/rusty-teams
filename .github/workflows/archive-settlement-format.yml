@@ -1,0 +1,22 @@
+name: Archive settlement exact formatting
+on:
+  push:
+    branches: [ci/1127-archive-settlement-format]
+permissions:
+  contents: read
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e19f579891d97257d168d1b4257867f5c98c6a71
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.1
+          components: rustfmt
+      - run: |
+          test "$(git rev-parse HEAD)" = "e19f579891d97257d168d1b4257867f5c98c6a71"
+          rustfmt --edition 2024 --config skip_children=true --check crates/ui/base/src/downloads/folder_zip.rs crates/ui/base/src/downloads/folder_zip/bridge.rs crates/ui/state/src/folder_archive.rs crates/ui/state/src/download_actions.rs crates/ui/sidebar/src/views/downloads_dialog.rs
+          git diff --exit-code HEAD
