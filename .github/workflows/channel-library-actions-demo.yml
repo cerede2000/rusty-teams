@@ -1,0 +1,23 @@
+name: Access final exact formatting
+on:
+  push:
+    branches: [ci/1127-access-copy-final-format-dec27]
+permissions:
+  contents: read
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 09957cf5869c46d918fdb3c1722b639a6dfb217b
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.1
+          components: rustfmt
+      - run: |
+          test "$(git rev-parse HEAD)" = "09957cf5869c46d918fdb3c1722b639a6dfb217b"
+          test "$(git hash-object crates/ui/conversation/src/views/conversation/shared.rs)" = "bef4c7ae9c30f685381f0a7bd215052ab68df0a2"
+          rustfmt --check --edition 2024 --config skip_children=true crates/ui/conversation/src/views/conversation/shared.rs
+          git diff --exit-code HEAD
