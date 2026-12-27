@@ -1,0 +1,41 @@
+name: Camera loopback check on unchanged Access candidate
+on:
+  push:
+    branches: [ci/1127-access-camera-loopback]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: f3829d9f087305d926388a6ae0422535965fbfaa
+  RUST_TOOLCHAIN: 1.100.1
+  CARGO_TERM_COLOR: always
+jobs:
+  camera:
+    name: Linux exact camera loopback
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CC: clang-21
+      CXX: clang++-21
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang-21
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: library-actions-demo
+          cache-on-failure: true
+      - name: Validate camera loopback with workspace-equivalent Tokio test utility
+        run: |
+          set -o pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          so="$(scripts/fetch-onnxruntime.sh)"
+          CALLING_ONNXRUNTIME_SO="$so" cargo test --locked -p calling --lib --features tokio/test-util the_camera_shows_whichever_announced_stream_id_teams_sends 2>&1 | tee "$RUNNER_TEMP/camera-test.log"
+          grep -E 'the_camera_shows_whichever_announced_stream_id_teams_sends .*ok' "$RUNNER_TEMP/camera-test.log"
+          git diff --exit-code HEAD -- Cargo.lock
