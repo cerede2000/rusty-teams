@@ -295,7 +295,9 @@ impl AppState {
                             let _ = sender.send(DownloadEvent::Progress(percent));
                         }
                     },
-                    || { let _ = sender.send(DownloadEvent::Stopping); },
+                    || {
+                        let _ = sender.send(DownloadEvent::Stopping);
+                    },
                 )
                 .await
                 .map_err(|error| folder_archive_error_message(&error));
@@ -342,7 +344,10 @@ impl AppState {
         self.folder_archive_cancellations
             .get(key)
             .is_some_and(|flag| flag.0.load(Ordering::Acquire))
-            && matches!(self.downloads.state(key), Some(downloads::DownloadState::Saving(_)))
+            && matches!(
+                self.downloads.state(key),
+                Some(downloads::DownloadState::Saving(_))
+            )
     }
 
     pub fn cancel_folder_archive(&mut self, key: &DownloadKey, cx: &mut Context<Self>) {
@@ -527,7 +532,7 @@ impl AppState {
                         state.set_download_progress(&key, percent, cx)
                     }
                     // Only folder archive workers emit settlement notifications.
-                    DownloadEvent::Stopping => {},
+                    DownloadEvent::Stopping => {}
                     DownloadEvent::Finished(outcome) => state.finish_download(&key, outcome, cx),
                 });
                 if updated.is_err() {

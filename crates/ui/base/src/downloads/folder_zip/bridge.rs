@@ -226,8 +226,9 @@ async fn pump<S: FolderZipSource>(
                     result = source.verify_final() => result.map_err(FolderZipBridgeError::Source)?,
                 };
                 current(source, cancelled)?;
-                let guarded: ZipPublicationCheck =
-                    Box::new(move || Instant::now() < deadline && check() && Instant::now() < deadline);
+                let guarded: ZipPublicationCheck = Box::new(move || {
+                    Instant::now() < deadline && check() && Instant::now() < deadline
+                });
                 if !guarded() {
                     return Err(FolderZipBridgeError::Cancelled);
                 }
@@ -266,8 +267,16 @@ pub async fn download_folder_zip<S: FolderZipSource>(
     progress: impl FnMut(u64, u64) + Send,
 ) -> Result<PathBuf, FolderZipBridgeError<S::Error>> {
     download_folder_zip_with_stopping(
-        plan, target, destination, cancelled, deadline, source, progress, || {},
-    ).await
+        plan,
+        target,
+        destination,
+        cancelled,
+        deadline,
+        source,
+        progress,
+        || {},
+    )
+    .await
 }
 
 /// Report that the source has stopped and the local writer must settle.
@@ -690,21 +699,39 @@ mod tests {
         let job = tokio::spawn(async move {
             let _permit = permit;
             download_folder_zip_with_stopping(
-                plan(None), target_for_job, destination, cancel_for_job,
+                plan(None),
+                target_for_job,
+                destination,
+                cancel_for_job,
                 Instant::now() + Duration::from_secs(10),
-                ParkedGate { entered: Some(entered_tx), release: Some(release_rx) },
+                ParkedGate {
+                    entered: Some(entered_tx),
+                    release: Some(release_rx),
+                },
                 |_, _| {},
-                || { let _ = stopping_tx.send(()); },
-            ).await
+                || {
+                    let _ = stopping_tx.send(());
+                },
+            )
+            .await
         });
-        tokio::time::timeout(Duration::from_secs(3), entered_rx).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
         cancelled.store(true, Ordering::Release);
-        tokio::time::timeout(Duration::from_secs(3), stopping_rx.recv()).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), stopping_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert!(!job.is_finished());
         assert!(semaphore.clone().try_acquire_owned().is_err());
         assert!(!target.exists());
         release_tx.send(()).unwrap();
-        let outcome = tokio::time::timeout(Duration::from_secs(5), job).await.unwrap().unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), job)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(matches!(outcome, Err(FolderZipBridgeError::Cancelled)));
         assert!(stopping_rx.recv().await.is_none());
         assert!(semaphore.try_acquire_owned().is_ok());

@@ -209,7 +209,16 @@ impl PreparedFolderArchive {
         cancelled: Arc<AtomicBool>,
         progress: impl FnMut(u64, u64) + Send,
     ) -> Result<PathBuf, FolderArchiveError> {
-        self.save_with_stopping(demo, engine, target, destination, cancelled, progress, || {}).await
+        self.save_with_stopping(
+            demo,
+            engine,
+            target,
+            destination,
+            cancelled,
+            progress,
+            || {},
+        )
+        .await
     }
 
     pub async fn save_with_stopping(
