@@ -319,10 +319,8 @@ mod tests {
         let sid = UserSid::current().unwrap().string().unwrap();
         // Current user full control; Everyone has inheritable read.
         // Ordinary staging is the positive control for inheritance.
-        let desc = Descriptor::new(&format!(
-            "O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;GR;;;WD)"
-        ))
-        .unwrap();
+        let desc =
+            Descriptor::new(&format!("O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;GR;;;WD)")).unwrap();
         let parent_name = wide(parent.as_os_str());
         unsafe { CreateDirectoryW(PCWSTR(parent_name.as_ptr()), Some(&desc.attributes())) }
             .unwrap();
@@ -335,8 +333,7 @@ mod tests {
         );
         drop(ordinary);
 
-        let mut archive =
-            PartFile::create_private_archive(&target, destination.clone()).unwrap();
+        let mut archive = PartFile::create_private_archive(&target, destination.clone()).unwrap();
         check(archive.file.as_file()).unwrap();
         archive.write(b"synthetic payload").unwrap();
         let part_path = archive.file.path().to_owned();
