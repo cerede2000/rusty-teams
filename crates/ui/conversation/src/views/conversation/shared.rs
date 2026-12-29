@@ -1410,7 +1410,7 @@ impl ConversationView {
             }
             SharedCommand::DownloadSelectedArchive(generation) => {
                 if !window.has_active_dialog(cx) {
-                    self.download_selected_archive(generation, cx);
+                    self.download_selected_archive(generation, window, cx);
                 }
             }
             SharedCommand::ConfirmSelectedArchive(request) => {
@@ -2443,7 +2443,12 @@ impl ConversationView {
         }
     }
 
-    fn download_selected_archive(&mut self, generation: u64, cx: &mut Context<Self>) {
+    fn download_selected_archive(
+        &mut self,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.current_library_generation(generation) || !self.selected_archive_available(cx) {
             return;
         }
@@ -2536,6 +2541,8 @@ impl ConversationView {
                 choosing_destination: false,
             }),
         });
+        // The toolbar button is replaced by the panel; keep Escape routed to the conversation.
+        window.focus(&self.focus_handle, cx);
         cx.notify();
         let watch_flag = cancelled.clone();
         let watch_context = context.clone();
@@ -4678,9 +4685,8 @@ fn open_new_link_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if view.read(cx).selected_archive_blocks_upload() {
-        return;
-    }
+    // The synchronous caller already checks library_mutation_allowed on the
+    // updated view. Reading the same entity here would reenter its update.
     let url_input = localized_input(|| tr("shared_tab.new_link_url"), window, cx);
     let name_input = localized_input(|| tr("shared_tab.new_link_name"), window, cx);
     let error_state: Entity<Option<String>> = cx.new(|_| None);
@@ -7364,6 +7370,7 @@ mod tests {
     ) {
         use super::{ChannelPane, ConversationView, Listing, SharedCommand};
         use crate::app_state::{AppState, Mode, Selection};
+        use gpui_kit::component::WindowExt as _;
         use gpui_kit::{AppContext as _, WindowOptions};
         use std::sync::{Arc, atomic::Ordering};
         use store::Store;
@@ -7458,7 +7465,10 @@ mod tests {
                 assert_eq!(panel.prepared.as_ref().unwrap().total_bytes(), 1_088_200);
                 assert!(!panel.choosing_destination);
                 assert!(view.selected_archive_panel_active(cx));
+                assert!(view.focus_handle.is_focused(window));
                 assert!(!view.library_mutation_allowed(cx));
+                view.ask_for_library_link(window, cx);
+                assert!(!window.has_active_dialog(cx));
                 view.open_access_overview(file, generation, window, cx);
                 assert!(view.shared.access_overview.is_none());
                 view.run_shared(
@@ -7483,7 +7493,7 @@ mod tests {
                 );
                 assert_eq!(view.shared.uploads_running, 0);
                 assert!(!flag.load(Ordering::Acquire));
-                view.run_shared(SharedCommand::CancelSelectedArchive(request), window, cx);
+                assert!(view.escape_selected_archive(window, cx));
                 assert!(flag.load(Ordering::Acquire));
                 assert!(view.shared.pending_folder_archive.is_none());
                 view.run_shared(
