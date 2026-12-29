@@ -1,0 +1,1 @@
+Exact production UI built from 697b59c193286343de695a18c15f8c452a933aea; a bounded demo-only worker gate fixture parks the synthetic final verification, not the UI. Actual Cancel clicked; stopping shown while worker parked, then released and cancelled. No archive or part left. No real tenant.
