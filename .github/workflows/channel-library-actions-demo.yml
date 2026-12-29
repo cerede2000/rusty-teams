@@ -1,0 +1,37 @@
+name: Exact Manage access macOS validation
+on:
+  push:
+    branches: [ci/1127-manage-access-exact-macos15-dec29]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: library-manage-access-exact-macos15-dec29
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.100.1
+  SOURCE_SHA: b6aae4946ca894099e791f8796977a9fdd4925c2
+jobs:
+  macos:
+    name: macOS check on exact candidate
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: test-run
+      - name: Verify source and build
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          cargo check --locked --all-targets -p app -p app-base -p app-desktop -p app-demo -p app-ui-kit -p app-widgets -p app-viewers -p app-cards -p app-people -p app-agents -p app-agents-state -p app-calendar -p app-calendar-state -p app-composer -p app-conversation -p app-call -p app-notify -p app-sidebar -p app-settings
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Loaded org tests
+        run: cargo test --locked -p app loaded_orgs
