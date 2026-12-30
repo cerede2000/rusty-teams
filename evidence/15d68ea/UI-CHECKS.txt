@@ -1,0 +1,1 @@
+Actual synthetic demo Shared > In messages shows a single continuous list before and after scrolling, and Files/Links filters. This small existing demo conversation is not proof of expanding beyond 5000 cached messages; regression tests exercise that separately. No live SharePoint data.
