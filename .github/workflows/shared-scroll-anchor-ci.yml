@@ -1,0 +1,131 @@
+name: Continuous Shared history integration validation
+on:
+  push:
+    branches: [ci/1127-shared-scroll-anchor]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: shared-scroll-anchor-ci
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: 1.100.1
+  SOURCE_SHA: 355fb0f889d670ea6c017673210663876a655ff2
+jobs:
+  demo:
+    name: Linux cached Shared history and integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CC: clang-21
+      CXX: clang++-21
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang-21
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: library-actions-demo
+          cache-on-failure: true
+      - name: Verify source and formatting
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Full conversation and state suites, including Shared cache, Access and ZIP
+        env:
+          RUST_BACKTRACE: "1"
+        run: |
+          set -o pipefail
+          cargo test --locked --lib -p app-conversation -p app-state 2>&1 | tee "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'manage_access_demo_changes_and_confirms_removal_through_real_menu .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'a_mixed_selection_downloads_as_one_zip_without_another_question .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'escape_in_the_upload_dialog_asks_about_the_next_file .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_cache_extends_continuously_and_rejects_stale_rows .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_cache_auto_expansion_stops_at_failure_pending_or_limit .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_message_list_keeps_anchor_when_older_root_enriches_metadata .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_message_list_anchor_preserves_exact_duplicate_occurrence .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_message_actions_reject_stale_hidden_and_replaced_rows .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_cache_window_finds_older_attachment_and_keeps_timestamp_ties_local .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_result_groups_preserve_indices_across_the_continuous_list .*ok' "$RUNNER_TEMP/selected-regression.log"
+          git diff --exit-code HEAD -- Cargo.lock
+      - name: Check locale keys and placeholders
+        run: |
+          python - <<'PY'
+          import pathlib,re
+          keys = ['messages_loading','messages_error']
+          locales = list(pathlib.Path('crates/ui/base/locales').glob('*.yml'))
+          assert len(locales)==19, len(locales)
+          for p in locales:
+              section=p.read_text(encoding='utf-8').split('\nshared_tab:\n',1)[1]
+              section=re.split(r'\n[^ ]',section,1)[0]
+              assert not re.search(r'^  cache_(?:scanned|more|end|limit|error|loading|page|previous|next):',section,re.M),p
+              for key in keys:
+                  lines=re.findall(r'^  '+key+r': (.*)$',section,re.M)
+                  assert len(lines)==1, (p,key,lines)
+                  expected=[]
+                  assert sorted(re.findall(r'%\{([^}]+)\}',lines[0]))==sorted(expected),(p,key,lines[0])
+          PY
+      - name: Check formatting of changed Rust sources
+        run: |
+          rustfmt --check --edition 2024 --config skip_children=true crates/ui/conversation/src/views/conversation.rs crates/ui/conversation/src/views/conversation/{shared,channel_details,recap,paging}.rs crates/ui/conversation/src/views/shared_tab.rs crates/ui/state/src/channel_files.rs
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: test
+          cache-on-failure: true
+      - uses: ./.github/actions/setup-windows
+      - name: Verify exact source
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - name: Full conversation and state suites, including Shared cache, Access and ZIP
+        env:
+          RUST_BACKTRACE: "1"
+        run: |
+          set -o pipefail
+          cargo test --lib -p app-conversation -p app-state --config "patch.crates-io.gpui-pre-windows.path=\"$GPUI_PRE_WINDOWS_PATCHED\"" 2>&1 | tee "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'manage_access_demo_changes_and_confirms_removal_through_real_menu .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'a_mixed_selection_downloads_as_one_zip_without_another_question .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'escape_in_the_upload_dialog_asks_about_the_next_file .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_cache_extends_continuously_and_rejects_stale_rows .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_cache_auto_expansion_stops_at_failure_pending_or_limit .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_message_list_keeps_anchor_when_older_root_enriches_metadata .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_message_list_anchor_preserves_exact_duplicate_occurrence .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_message_actions_reject_stale_hidden_and_replaced_rows .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_cache_window_finds_older_attachment_and_keeps_timestamp_ties_local .*ok' "$RUNNER_TEMP/selected-regression.log"
+          grep -E 'shared_result_groups_preserve_indices_across_the_continuous_list .*ok' "$RUNNER_TEMP/selected-regression.log"
+          git diff -- Cargo.lock
+          python - <<'PY'
+          import subprocess,tomllib,pathlib
+          before=tomllib.loads(subprocess.check_output(['git','show','HEAD:Cargo.lock']).decode())
+          after=tomllib.loads(pathlib.Path('Cargo.lock').read_text(encoding='utf-8'))
+          def normalized(doc):
+              packages=[]
+              for p in doc['package']:
+                  p=dict(p)
+                  if p['name']=='gpui-pre-windows':
+                      p.pop('source',None); p.pop('checksum',None)
+                  packages.append(p)
+              return sorted(packages,key=lambda p:(p['name'],p['version'],p.get('source','')))
+          assert normalized(before)==normalized(after), 'unexpected dependency change beyond local gpui patch'
+          PY
